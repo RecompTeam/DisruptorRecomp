@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum { GPU_TEMPORAL_SPRITE_ACTOR_BASE = 2 };
 
@@ -23,12 +24,72 @@ typedef struct GpuTemporalTriangle {
     int sprite; /* a CPU-projected billboard: one depth, no model */
     /* Nonzero: x and y are numerators over this weight. Zero: a plain screen position. */
     float w[3];
+    uint64_t model_material;
 } GpuTemporalTriangle;
 
 #define GPU_TEMPORAL_MAX_TRIANGLES 16384 /* a dense corridor filled 8558 at a 1.25x draw distance: at 8192 most frames fell back */
 #define GPU_TEMPORAL_MAX_PROBES 256
 #define GPU_TEMPORAL_MAX_MOTION 32.0
 #define GPU_TEMPORAL_MIN_AREA 0.5
+
+static inline uint64_t gpu_temporal_material_hash(uint64_t hash, const void *data, size_t size) {
+    const unsigned char *bytes = (const unsigned char *)data;
+    size_t index = 0;
+    for (; index + sizeof(uint32_t) <= size; index += sizeof(uint32_t)) {
+        uint32_t word;
+        memcpy(&word, bytes + index, sizeof word);
+        hash = (hash ^ word) * UINT64_C(1099511628211);
+    }
+    for (; index < size; ++index) hash = (hash ^ bytes[index]) * UINT64_C(1099511628211);
+    return hash;
+}
+
+/* Detail fog is tagged on the room's mesh before its moving objects are drawn. */
+static inline int gpu_temporal_static_fog(uint32_t raw) {
+    return (raw & 0x200002u) == 0x200000u;
+}
+
+static inline uint32_t gpu_temporal_material_raw(uint32_t raw) {
+    return gpu_temporal_static_fog(raw) ? raw & ~(511u << 2) : raw;
+}
+
+static inline uint64_t gpu_temporal_texture_state(uint64_t hash, const float *vertex, uint32_t raw) {
+    hash = gpu_temporal_material_hash(hash, vertex + 8, 5 * sizeof(float));
+    hash = gpu_temporal_material_hash(hash, &raw, sizeof raw);
+    return gpu_temporal_material_hash(hash, vertex + 14, 5 * sizeof(float));
+}
+
+static inline uint64_t gpu_temporal_textured_material(uint64_t hash, const float *first, size_t stride,
+                                                      uint64_t *model_material) {
+    const float *second = first + stride, *third = second + stride;
+    const uint32_t packed[3] = {(uint32_t)first[13], (uint32_t)second[13], (uint32_t)third[13]};
+    const uint32_t raw[3] = {gpu_temporal_material_raw(packed[0]), gpu_temporal_material_raw(packed[1]),
+                             gpu_temporal_material_raw(packed[2])};
+    const int shared = raw[0] == raw[1] && raw[0] == raw[2] &&
+                       memcmp(first + 8, second + 8, 5 * sizeof(float)) == 0 &&
+                       memcmp(first + 8, third + 8, 5 * sizeof(float)) == 0 &&
+                       memcmp(first + 14, second + 14, 5 * sizeof(float)) == 0 &&
+                       memcmp(first + 14, third + 14, 5 * sizeof(float)) == 0;
+    const uint32_t states = shared ? 1u : 3u;
+    if (shared) {
+        hash = gpu_temporal_material_hash(hash, first + 2, 2 * sizeof(float));
+        hash = gpu_temporal_material_hash(hash, second + 2, 2 * sizeof(float));
+        hash = gpu_temporal_material_hash(hash, third + 2, 2 * sizeof(float));
+        hash = gpu_temporal_texture_state(hash, first, raw[0]);
+    } else {
+        const float *vertices[3] = {first, second, third};
+        for (int corner = 0; corner < 3; ++corner) {
+            hash = gpu_temporal_material_hash(hash, vertices[corner] + 2, 2 * sizeof(float));
+            hash = gpu_temporal_texture_state(hash, vertices[corner], raw[corner]);
+        }
+    }
+    hash = gpu_temporal_material_hash(hash, &states, sizeof states);
+    if (model_material)
+        *model_material = gpu_temporal_static_fog(packed[0]) && gpu_temporal_static_fog(packed[1]) &&
+                          gpu_temporal_static_fog(packed[2]) ? hash : 0;
+    const uint32_t fog[3] = {packed[0] ^ raw[0], packed[1] ^ raw[1], packed[2] ^ raw[2]};
+    return (fog[0] | fog[1] | fog[2]) ? gpu_temporal_material_hash(hash, fog, sizeof fog) : hash;
+}
 
 typedef struct GpuTemporalIndex {
     const GpuTemporalTriangle *triangles;

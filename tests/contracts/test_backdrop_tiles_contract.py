@@ -262,7 +262,9 @@ require(
     "    } else {\n        *place = (float)x + offset + s_tile.moved;\n        *mark = -2.0f;\n        *slide = *want = 0.0f;\n    }\n"
     in renderer
     and "            if (!visual_flags && tile_placed()) {\n" in renderer
-    and "                tile_corner(xs[i], (float)us[i], (float)(high - low), sky_finds(&s_sky, vp[8], vp[9], vp[14], vp[15], vp[12], s_yaw_center_y_relative - 120.0f, s_sky_column),\n"
+    and "                tile_corner(xs[i], (float)us[i], (float)(high - low),\n"
+    "                            sky_finds(&s_sky, vp[8], vp[9], vp[14], vp[15], vp[12], s_yaw_center_y_relative - 120.0f,\n"
+    "                                      s_sky_column, presentation_focal_scale()),\n"
     "                            &vp[20], &vp[19], &vp[22], &vp[21]);  /* y's slot: the mirror takes a_pos.y */\n"
     in renderer,
     "a tile's placement is for its own rectangle and only with geometry correction: a free edge moves with the panorama, an "
@@ -301,6 +303,7 @@ require(
     "            s->sky_frame[2]=s_yaw_focal_x; s->sky_frame[3]=s_yaw_center_y_relative-120.0f;\n        }\n"
     in presenter
     and "    s->active = 1; s->bad = 0; s->nv = s->nt = s->nc = 0;\n"
+    "    s->static_fog_origin_state = 0;\n"
     "    s->backdrop = 0; s->backdrop_back = 0.0f; s->sky_known = 0; s->sky_frame[3] = 0.0f;\n"
     in presenter
     and "    s->origin_y=y; s->height=h; s->matched=s->world=s->moving=0;\n    s->ddgi=s_ddgi_frame_now;\n"
@@ -323,7 +326,8 @@ require(
     and "            if (!(v[19]<-1.5f)) continue;\n" in presenter
     and "                if (corner[19]>-2.5f) { corner[0]=corner[20]=corner[0]+moved; continue; }\n"
     "                const int end=corner[19]<-3.5f;\n"
-    "                const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],s->sky_frame[3]+s_temp_sky_moved,corner[27]);  /* as tile_corner */\n"
+    "                const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],\n"
+    "                                       s->sky_frame[3]+s_temp_sky_moved,corner[27],s->focal_scale);\n"
     "                const float room=any ? 1.0e6f : psx_ws_screen_tile_room(corner[2],s->backdrop_column,end);\n"
     "                float carried=0.0f;\n"
     "                if (end ? moved>0.0f : moved<0.0f) {\n"

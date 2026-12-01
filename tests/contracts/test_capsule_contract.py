@@ -409,10 +409,14 @@ require(
     and "s_shown_meta[s_shown_count].script = script;" in renderer
     and "    const uint64_t cycle = rth_replaying() ? s_rthx_cycle : psx_get_cycle_count();\n" in renderer
     and renderer.count("        const uint64_t cycle = psx_get_cycle_count();\n") == 2
-    and "        if (rth_rec_call(RTH_PRESENT_VRAM, v, 13)) return;\n" in renderer
-    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 15)) return;\n" in renderer
-    and "        s_rthx_cycle = (uint64_t)(uint32_t)v[11] | (uint64_t)(uint32_t)v[12] << 32;\n" in temporal_thread
-    and "        s_rthx_cycle = (uint64_t)(uint32_t)v[10] | (uint64_t)(uint32_t)v[11] << 32;\n" in temporal_thread
+    and "        if (rth_rec_call(RTH_PRESENT_VRAM, v, 11)) {\n"
+    "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
+    in renderer
+    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 13)) {\n"
+    "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
+    in renderer
+    and "        s_rthx_cycle = (uint64_t)(uint32_t)v[9] | (uint64_t)(uint32_t)v[10] << 32;\n" in temporal_thread
+    and "        s_rthx_cycle = (uint64_t)(uint32_t)v[8] | (uint64_t)(uint32_t)v[9] << 32;\n" in temporal_thread
     and "    job.cycle = cycle;\n" in renderer
     and "job->presented, job->cycle);\n" in renderer,
     "every game frame reaches the presenter with the emulated clock of its present, whichever thread draws it, and each "

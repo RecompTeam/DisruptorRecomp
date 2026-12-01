@@ -7,9 +7,11 @@
  * against the level while the view turns. A painted skyline shows that most. */
 namespace disruptor::sky_look {
 
+enum class Sampling { kOriginal, kSmooth, kBlendTiles };
+
 struct Look {
     int32_t size_per_mille = 1000;  /* of the game's lay, rows and columns about the horizon */
-    bool smooth = false;            /* texels blended whatever the texture filter */
+    Sampling sampling = Sampling::kOriginal;
 };
 
 struct Pick {
@@ -18,9 +20,10 @@ struct Pick {
 };
 
 /* Mission 1's city: 191 texels a radian over the middle third of 16:9, so 160/191 of its size, smoothed. */
-inline constexpr std::array<Pick, 2> kPicks = {{
-    {0xA6A30DE71D65100Dull, {838, true}},
-    {0x4CAEF66DF7CE8E2Dull, {1000, true}},
+inline constexpr std::array<Pick, 3> kPicks = {{
+    {0xA6A30DE71D65100Dull, {838, Sampling::kSmooth}},
+    {0x4CAEF66DF7CE8E2Dull, {1000, Sampling::kSmooth}},
+    {0x30776B002F9D32F5ull, {1000, Sampling::kBlendTiles}},
 }};
 
 inline Look look(uint64_t picture) {

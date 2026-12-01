@@ -1,5 +1,8 @@
 #include "game/render/precision_routes.h"
 
+#include "game/guest.h"
+#include "game/render/blast_wave.h"
+#include "game/render/teleport_warp.h"
 #include "gte_precision.h"
 
 #include <cstddef>
@@ -17,6 +20,10 @@
 int disruptor_precision_routes_configure(const char *game_id, size_t length) {
     gte_precision_store_pc_routes_reset();
     if (std::string_view(game_id, length) != "SLUS-00224") return 1;
+    gte_precision_set_screen_warp_match([](uint32_t projected, uint32_t stored) -> int {
+        const disruptor::Guest guest;
+        return disruptor::blast_wave::matches(guest, projected, stored) || disruptor::teleport_warp::matches(guest, projected, stored);
+    });
     static const uint32_t mfc2_pcs[] = {
         0x8004633Cu,
         0x8004795Cu,

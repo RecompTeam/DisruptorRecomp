@@ -8,9 +8,11 @@
 namespace disruptor::shot_lights {
 
 inline constexpr uint32_t kKindByte = 26u;
-inline constexpr uint32_t kStageByte = 29u; /* 0 in flight, then the hit's frame (0x8003C554) */
+inline constexpr uint32_t kStageByte = 29u; /* 0 in flight, then the impact variant (0x8003C554) */
 inline constexpr uint32_t kKinds = 0x80076DE8u;
 inline constexpr uint32_t kNoKind = 255u;
+inline constexpr uint32_t kFirstPlayerKind = 12u;
+inline constexpr uint32_t kPlayerImpactStage = 1u;
 inline constexpr uint32_t kKeyFrom = 8u, kKeyBytes = 48u; /* past the description's pointer to its frames */
 inline constexpr uint32_t kLevelFrom = 40u, kLevelBytes = 4u; /* the level's own: 43 43 43 on mission 9, 44 44 44 at level byte 4 */
 inline constexpr uint32_t kRamStart = 0x80000000u, kRamEnd = 0x80200000u;
@@ -23,6 +25,8 @@ struct Light {
 
 inline constexpr Light kLights[] = {
     {0x746B8DC4u, 10.0f, 4.0f}, /* the robot's bolt: kind 4 on mission 9 (capsule 1792805320) and at level byte 4 (1792808933) */
+    {0x2CCAD423u, 8.0f, 1.0f}, /* the green enemy bolt in capsule 1795906032 */
+    {0x3A4EBF69u, 4.0f, 1.0f}, /* the flying robot's bolt in capsule 1796054349 */
 };
 
 inline bool in_ram(uint32_t address, uint32_t bytes) {
@@ -37,7 +41,7 @@ uint32_t description_key(const Memory &memory, uint32_t description) {
     return key;
 }
 
-/* The gain for the light of the shot whose record is at `record`, 1 for what its picture gives. */
+/* 0 for a direct hit on the player, 1 for what the picture gives. */
 template <class Memory>
 float gain(const Memory &memory, uint32_t record) {
     if (!in_ram(record, kStageByte + 1u)) return 1.0f;
@@ -45,9 +49,12 @@ float gain(const Memory &memory, uint32_t record) {
     if (kind == kNoKind) return 1.0f;
     const uint32_t description = memory.word(kKinds + 4u * kind);
     if (!in_ram(description, kKeyFrom + kKeyBytes)) return 1.0f;
+    const uint32_t stage = memory.byte(record + kStageByte) & 0xFFu;
+    /* Enemy shots only enter stage 1 on collision result 6. Result 5 also sets it for player shots hitting an actor. */
+    if (kind < kFirstPlayerKind && stage == kPlayerImpactStage) return 0.0f;
     const uint32_t key = description_key(memory, description);
     for (const Light &light : kLights)
-        if (light.key == key) return (memory.byte(record + kStageByte) & 0xFFu) == 0u ? light.flying : light.hit;
+        if (light.key == key) return stage == 0u ? light.flying : light.hit;
     return 1.0f;
 }
 

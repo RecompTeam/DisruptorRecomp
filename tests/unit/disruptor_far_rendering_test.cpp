@@ -149,6 +149,7 @@ void psx_mod_write_word(std::uint32_t address, std::uint32_t value) {
 namespace {
 int g_smooth_fade = 0;
 int g_arena_relocated = 0;
+bool g_portal_projection = false;
 int g_published = 0;
 std::uint32_t g_published_far = 0u;
 std::int32_t g_published_fade = 0;
@@ -158,6 +159,7 @@ extern "C" int gl_renderer_smooth_fade(void) { return g_smooth_fade; }
 int g_geometry_correction = 1;
 extern "C" int gpu_geometry_correction_enabled(void) { return g_geometry_correction; }
 extern "C" int psx_ws_project_x(int x) { return x; }
+extern "C" void gpu_geometry_camera_portal_projection(int on) { g_portal_projection = on != 0; }
 extern "C" int disruptor_render_arena_relocated(void) { return g_arena_relocated; }
 
 static int floor_draws;
@@ -1439,7 +1441,9 @@ void test_rooms_reach_past_their_portals() {
     enter(&cpu);
     walk_with(&cpu, -1448, 1448, 1448, 1448);
     expect(cpu.gpr[4] == static_cast<std::uint32_t>(-1448), "into the retail arena the walk is the game's");
+    expect(g_portal_projection, "the stock room walk also projects through the active FoV");
     reach_visible_loop(&cpu, 2u);
+    expect(!g_portal_projection, "object projection starts outside the room walk's FoV scope");
     expect(load_word(kReviewedVisibleSpanBase) == kNarrow, "and so are the spans");
     exit_renderer(&cpu);
 
@@ -1640,6 +1644,67 @@ void drop_test(CPUState *cpu, std::uint32_t packet, std::array<std::int32_t, 4> 
     cpu->gpr[25] = packet;
     cpu->gpr[1] = sides;
     disruptor_far_rendering_instruction_hook(cpu, 0x80046C18u, 0x3021003Fu, DISRUPTOR_FAR_RENDERING_AFTER_INSTRUCTION);
+}
+
+void test_listed_camera_side_uses_normal_depth_and_objects() {
+    using namespace disruptor::portal_reach;
+    namespace reach = disruptor::sector_reach;
+    const AllowedWrites allowed{__func__, {entries(2u), kListEnd, kStackSpanSides}};
+    reset_state();
+    CPUState cpu{};
+    seed_live_game(&cpu);
+    cpu.read_word = psx_mod_read_word;
+    g_arena_relocated = 1;
+    seed_byte(kPlayerSectorAddress, 1u);
+    seed_word(reach::kCamera, 4248u);
+    seed_word(reach::kCamera + 4u, 5434u);
+    seed_word(kCosines, 256u);
+    for (std::uint32_t room = 1u; room <= 3u; ++room) seed_room(room, true);
+
+    constexpr std::uint32_t kDoor = kSectorData + 0x100u, kDoorTable = 0x800A1000u, kDoorObject = 0x800A2000u;
+    constexpr std::uint32_t kGates = kPortals + 16u * 4u;
+    seed_byte(kDoor + kSectorDoor, 0u);
+    seed_word(kObjects, kDoorTable);
+    seed_word(kDoorTable, kDoorObject);
+    seed_word(kDoor + kSectorPortals, kGates);
+    seed_word(kGates, 4160u | 5440u << 16);
+    seed_word(kGates + 4u, 4352u | 5440u << 16);
+    seed_byte(kGates + reach::kPortalSector, 2u);
+    seed_word(kGates + kPortalStride, 4352u | 5344u << 16);
+    seed_word(kGates + kPortalStride + 4u, 4160u | 5344u << 16);
+    seed_byte(kGates + kPortalStride + reach::kPortalSector, 3u);
+    seed_byte(kGates + kPortalStride + kPortalLast, 0xFFu);
+
+    constexpr std::uint32_t kRoomEntry = kReviewedVisibleSpanBase + kVisibleSpanStride;
+    constexpr std::uint32_t kPickups = kObjectTables[0] + 4u * 2u, kPickup = 0x800A3000u;
+    seed_word(kReviewedVisibleSpanBase, kFullSpan);
+    seed_word(kReviewedVisibleSpanBase + kRoomByte, 1u);
+    seed_word(kRoomEntry, kFullSpan);
+    seed_word(kRoomEntry + kRoomByte, 2u);
+    seed_word(kVisibleEnd, kRoomEntry + kVisibleSpanStride);
+    seed_word(kPickups, kPickup);
+    seed_byte(kListedAt + 2u, 1u);
+
+    enter(&cpu);
+    walk_into(&cpu, 0u, portal_of(1u), kScreenWedge);
+    reach_visible_loop(&cpu, 2u);
+    expect(!g_sight.seen(2u) && g_beside.camera_side(2u) && g_beside.added() == 0u && load_word(kPickups) == kPickup,
+           "the prelisted camera-side room stays visible with its pickups after the closed walk");
+
+    g_admitted.clear();
+    constexpr std::uint32_t kPackets = 0x800A4000u;
+    cpu.gpr[5] = kStackSpan;
+    cpu.gpr[17] = kRoomEntry;
+    g_sector_callback(&cpu, 0x80046134u);
+    drop_test(&cpu, kPackets, {150, 160, 170, 180});
+    seed_word(kPrimitivePointer, kPackets + 52u);
+    g_objects_callback(&cpu, 0x8003B78Cu);
+    expect(g_admitted.empty(), "the camera-side room's regular mesh packets need no supplemental depth tag");
+
+    hook_after(&cpu, kAfterVisibleLoop, kAfterVisibleLoopOpcode);
+    expect(load_word(kVisibleEnd) == kRoomEntry && load_word(kPickups) == kPickup,
+           "gameplay reads the original walk's list while the pickup stays in its own sector");
+    exit_renderer(&cpu);
 }
 
 void test_faces_only_the_wider_walk_admits() {
@@ -2289,8 +2354,349 @@ void test_the_split_quarters_meet_at_texel_16() {
     seed_word(kTable + 12u, 0x008E205Fu);
 }
 
+void test_fortress_pillar_materials() {
+    constexpr std::uint32_t mesh = 0x80090000u, room = 0x800A4000u, textures = 0x800A6000u;
+    constexpr std::uint32_t first = mesh + 0xAA0u, second = mesh + 0x1048u;
+    const AllowedWrites allowed{__func__, {word_at(first), word_at(first + 4u), word_at(second), word_at(second + 4u)}};
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.write_word = psx_mod_write_word;
+    cpu.gpr[4] = mesh;
+    g_geometry_correction = 0;
+    seed_byte(0x80071354u, 13u);
+    seed_word(disruptor::sector_reach::kSectors + 19u * 4u, room);
+    seed_word(room + 0x10u, mesh);
+    seed_word(room + 0x18u, 2808u);
+    seed_word(room + 0x1Cu, 7916u);
+    seed_word(room + 0x20u, 1126u);
+    seed_word(mesh, 0xDC0Fu);
+    seed_word(mesh + 0x2D0u, 0xE9CFFu);
+    seed_word(mesh + 0x2D4u, 0x16Cu);
+    seed_word(first, 0x0F83B000u);
+    seed_word(first + 4u, 0x10845300u);
+    seed_word(second, 0x4A123000u);
+    seed_word(second + 4u, 0x4B131600u);
+    seed_word(0x8007162Cu, textures);
+    seed_word(0x800717B4u, 286u);
+    seed_word(textures + 205u * 8u, 0x3914A000u);
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(load_word(first) == 0x0F83B000u && load_word(second) == 0x4A123000u,
+           "an unrecognised texture table leaves both pillar faces alone");
+    seed_word(textures + 205u * 8u + 4u, 0x009AA01Fu);
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(load_word(first) == 0x0F83B334u && load_word(second) == 0x4A123334u,
+           "both blank joins receive the same material as their neighbours");
+    expect(load_word(first + 4u) == 0x10845100u && load_word(second + 4u) == 0x4B131400u,
+           "both joins face outward and keep their original corner indices and triangle selection");
+    const auto writes = g_writes.size();
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.size() == writes, "drawing a repaired pillar again leaves its mesh alone");
+    seed_word(first + 4u, 0x10845300u);
+    seed_word(second, 0x4A123000u);
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.size() == writes + 2 && load_word(first + 4u) == 0x10845100u && load_word(second) == 0x4A123334u,
+           "partially repaired faces receive just their missing material or winding update");
+    g_geometry_correction = 1;
+}
+
+void test_fortress_ceiling_seam() {
+    constexpr uint32_t outer_mesh = 0x80090000u, inner_mesh = 0x80094000u;
+    constexpr uint32_t outer_room = 0x80098000u, inner_room = 0x80098100u;
+    constexpr uint32_t pillar_bevel = outer_mesh + 0xC48u;
+    constexpr uint32_t outer_corner = outer_mesh + 0x8DCu;
+    constexpr uint32_t inner_copy = inner_mesh + 0xB8u, inner_first = inner_mesh + 0x1398u;
+    constexpr uint32_t inner_middle = inner_mesh + 0x139Cu, inner_last = inner_mesh + 0x13BCu;
+    constexpr uint32_t opposite_first = outer_mesh + 0x8D0u, opposite_middle = outer_mesh + 0x908u;
+    constexpr uint32_t opposite_last = outer_mesh + 0x92Cu, opposite_copy = inner_mesh + 0x108u;
+    struct Corner {
+        uint32_t address, original, repaired;
+    };
+    constexpr std::array<Corner, 5> arch_corners{{
+        {inner_mesh + 0x1350u, 0x149148B8u, 0x149144B7u},
+        {inner_mesh + 0x135Cu, 0x127134BCu, 0x127130BBu},
+        {inner_mesh + 0x1380u, 0x0BF104C6u, 0x0BF100C5u},
+        {inner_mesh + 0x1388u, 0x0E2114C3u, 0x0E2110C2u},
+        {inner_mesh + 0x1468u, 0x104124BFu, 0x104120BEu},
+    }};
+    AllowedWrites allowed{__func__, {
+        word_at(pillar_bevel + 4u), word_at(outer_corner), word_at(inner_copy), word_at(inner_first),
+        word_at(inner_middle), word_at(inner_last),
+        word_at(opposite_first), word_at(opposite_middle), word_at(opposite_last), word_at(opposite_copy),
+    }};
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.write_word = psx_mod_write_word;
+    g_geometry_correction = 0;
+    seed_byte(0x80071354u, 13u);
+    seed_word(disruptor::sector_reach::kSectors + 13u * 4u, outer_room);
+    seed_word(outer_room + 0x10u, outer_mesh);
+    seed_word(outer_room + 0x18u, 2930u);
+    seed_word(outer_room + 0x1Cu, 9736u);
+    seed_word(outer_room + 0x20u, 1098u);
+    seed_word(outer_mesh, 0xB400u);
+    seed_word(outer_mesh + 0x2DCu, 0xF68FFu);
+    seed_word(outer_mesh + 0x2E0u, 0x1F4u);
+    seed_word(pillar_bevel, 0x24895344u);
+    seed_word(pillar_bevel + 4u, 0x2448E700u);
+    seed_word(outer_corner, 0x9080A8u);
+    seed_word(opposite_first, 0x18D208ABu);
+    seed_word(opposite_middle, 0x194194A7u);
+    seed_word(opposite_last, 0x19B11CA4u);
+    seed_word(disruptor::sector_reach::kSectors + 14u * 4u, inner_room);
+    seed_word(inner_room + 0x10u, inner_mesh);
+    seed_word(inner_room + 0x18u, 2938u);
+    seed_word(inner_room + 0x1Cu, 9376u);
+    seed_word(inner_room + 0x20u, 1098u);
+    seed_word(inner_mesh, 0x22C0Du);
+    seed_word(inner_mesh + 0x11CCu, 0x684FFu);
+    seed_word(inner_mesh + 0x11D0u, 0xA8u);
+    seed_word(inner_copy, 0x5350A8u);
+    seed_word(opposite_copy, 0x1973ECA4u);
+    seed_word(inner_first, 0x5350A8u);
+    seed_word(inner_middle, 0x82E4ABu);
+    seed_word(inner_last, 0u);
+    for (const auto &corner : arch_corners) {
+        allowed.ranges.push_back(word_at(corner.address));
+        seed_word(corner.address, corner.original);
+    }
+
+    cpu.gpr[4] = inner_mesh;
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.empty(), "an unrecognised corner leaves the entire mesh alone");
+    seed_word(inner_last, 0xB27CAFu);
+    g_netplay = true;
+    g_sector_callback(&cpu, 0x80046134u);
+    g_netplay = false;
+    expect(g_writes.empty(), "the ceiling stays unchanged in netplay");
+    g_sector_callback(&cpu, 0x80046134u);
+    cpu.gpr[4] = outer_mesh;
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(load_word(outer_corner) == 0x8080A7u &&
+               load_word(inner_copy) == 0x4350A7u && load_word(inner_first) == 0x4350A7u &&
+               load_word(inner_middle) == 0x72E4AAu && load_word(inner_last) == 0xA27CAEu,
+           "each copy of the first ceiling edge closes the gap at the wall");
+    expect(load_word(pillar_bevel + 4u) == 0x2448EF00u, "the original front bevel is visible on a grazing view");
+    constexpr std::size_t repaired_words = 10u + arch_corners.size();
+    expect(g_writes.size() == repaired_words && load_word(opposite_first) == 0x18E208AAu &&
+               load_word(opposite_middle) == 0x195194A5u && load_word(opposite_last) == 0x19C11CA3u &&
+               load_word(opposite_copy) == 0x1983ECA3u,
+           "each copy of the opposite ceiling edge closes the gap at the second wall");
+    expect(std::all_of(arch_corners.begin(), arch_corners.end(), [](const Corner &corner) {
+               return load_word(corner.address) == corner.repaired;
+           }), "the ceiling meets the wall along the edge above the arch");
+
+    g_sector_callback(&cpu, 0x80046134u);
+    cpu.gpr[4] = inner_mesh;
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.size() == repaired_words, "drawing the repaired room again leaves the mesh alone");
+    const auto &corner = arch_corners.back();
+    seed_word(corner.address, corner.original);
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.size() == repaired_words + 1u && load_word(corner.address) == corner.repaired,
+           "a saved mesh with a mix of repaired and original corners gets only the missing change");
+    seed_word(pillar_bevel, 0x24895334u);
+    seed_word(pillar_bevel + 4u, 0x2448E700u);
+    cpu.gpr[4] = outer_mesh;
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.size() == repaired_words + 1u && load_word(pillar_bevel + 4u) == 0x2448E700u,
+           "a different face at the same offset is untouched");
+    g_geometry_correction = 1;
+}
+
+void test_fortress_wall_bases() {
+    const auto check = [](const auto &corners, bool inner) {
+        const uint32_t mesh = inner ? 0x80144000u : 0x80140000u;
+        const uint32_t room = inner ? 0x80148100u : 0x80148000u;
+        AllowedWrites allowed{__func__, {}};
+        for (const auto &corner : corners) {
+            allowed.ranges.push_back(word_at(mesh + corner.offset));
+            seed_word(mesh + corner.offset, corner.original);
+        }
+        CPUState cpu{};
+        cpu.read_word = psx_mod_read_word;
+        cpu.write_word = psx_mod_write_word;
+        cpu.gpr[4] = mesh;
+        seed_word(disruptor::sector_reach::kSectors + (inner ? 14u : 13u) * 4u, room);
+        seed_word(room + 0x10u, mesh);
+        seed_word(room + 0x18u, inner ? 2938u : 2930u);
+        seed_word(room + 0x1Cu, inner ? 9376u : 9736u);
+        seed_word(room + 0x20u, 1098u);
+        seed_word(mesh, inner ? 0x22C0Du : 0xB400u);
+        const uint32_t qualifier = mesh + (inner ? 0x2A8u : 0x1248u);
+        if (inner) {
+            seed_word(mesh + 4u, 0x50u);
+            seed_word(mesh + 0x2A4u, 0xF28FFu);
+            seed_word(mesh + 0x11CCu, 0x684FFu);
+            seed_word(mesh + 0x11D0u, 0xA8u);
+        } else {
+            seed_word(mesh + 0xB4u, 0x2280Eu);
+            seed_word(mesh + 0xB8u, 0x54u);
+            seed_word(mesh + 0x2DCu, 0xF68FFu);
+            seed_word(mesh + 0x2E0u, 0x1F4u);
+            seed_word(mesh + 0x1244u, 0x524FFu);
+        }
+        seed_word(qualifier, 0u);
+        g_sector_callback(&cpu, 0x80046134u);
+        expect(g_writes.empty(), "another part layout leaves the wall bases alone");
+        seed_word(qualifier, inner ? 0x1B4u : 0xA8u);
+
+        const auto &last = corners.back();
+        seed_word(mesh + last.offset, last.original ^ 4u);
+        g_sector_callback(&cpu, 0x80046134u);
+        expect(g_writes.empty(), "an unknown last corner leaves the whole wall base alone");
+        seed_word(mesh + last.offset, last.original);
+        g_sector_callback(&cpu, 0x80046134u);
+        expect(g_writes.size() == corners.size() &&
+                   load_word(mesh + (inner ? 0x114u : 0x1D4u)) == (inner ? 0x19832C10u : 0x0130C009u) &&
+                   load_word(mesh + last.offset) == last.repaired,
+               "the confirmed wall bases close the gaps independently of the ceiling");
+        g_sector_callback(&cpu, 0x80046134u);
+        expect(g_writes.size() == corners.size(), "the wall base is repaired only once");
+        seed_word(mesh + last.offset, last.original);
+        g_sector_callback(&cpu, 0x80046134u);
+        expect(g_writes.size() == corners.size() + 1u && load_word(mesh + last.offset) == last.repaired,
+               "a partially repaired wall base gets only the missing adjustment");
+    };
+
+    g_geometry_correction = 0;
+    seed_byte(0x80071354u, 13u);
+    check(kFortressOuterWallBases, false);
+    check(kFortressInnerWallBases, true);
+    g_geometry_correction = 1;
+}
+
+void test_fortress_door_jamb() {
+    constexpr uint32_t mesh = 0x80090000u, room = 0x80098000u, face = mesh + 0x378u;
+    const AllowedWrites allowed{__func__, {word_at(face + 4u)}};
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.write_word = psx_mod_write_word;
+    cpu.gpr[4] = mesh;
+    g_geometry_correction = 0;
+    seed_byte(0x80071354u, 13u);
+    seed_word(disruptor::sector_reach::kSectors, room);
+    seed_word(room + 0x10u, mesh);
+    seed_word(room + 0x18u, 3162u);
+    seed_word(room + 0x1Cu, 10132u);
+    seed_word(room + 0x20u, 1152u);
+    seed_word(mesh, 0xE80Du);
+    seed_word(mesh + 0xE8u, 0x584FFu);
+    seed_word(mesh + 0xECu, 0xA8u);
+    seed_word(face, 0x0300D354u);
+    seed_word(face + 4u, 0x01C06610u);
+
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.empty(), "a different face at the same offset is untouched");
+    seed_word(face, 0x0300D350u);
+    g_netplay = true;
+    g_sector_callback(&cpu, 0x80046134u);
+    g_netplay = false;
+    expect(g_writes.empty(), "the jamb keeps the original flags in netplay");
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.size() == 1u && load_word(face + 4u) == 0x01C06E10u,
+           "the original narrow jamb keeps its geometry and becomes two-sided");
+    g_sector_callback(&cpu, 0x80046134u);
+    expect(g_writes.size() == 1u, "drawing the jamb again leaves its repaired flags alone");
+    g_geometry_correction = 1;
+}
+
+void test_training_alcove_seam() {
+    constexpr uint32_t mesh = 0x80090000u, room = 0x80098000u;
+    constexpr std::array<std::pair<uint32_t, uint32_t>, 15> originals{{
+        {0x2A0u, 0x0F7209C0u}, {0x2D4u, 0x0BE2E9C0u}, {0x2D8u, 0x0CF2A5C0u},
+        {0x2E4u, 0x0E0261C0u}, {0x2F0u, 0x0B0321C0u}, {0x344u, 0x4641F1C0u},
+        {0x348u, 0x069209C0u}, {0x364u, 0x05B211C0u}, {0x36Cu, 0x0912A5C0u},
+        {0x370u, 0x0A22E9C0u}, {0x37Cu, 0x080261C0u}, {0x388u, 0x050241C0u},
+        {0x5A0u, 0x044211C0u}, {0x5B0u, 0x05B26DC0u}, {0x668u, 0x10526DC0u},
+    }};
+    AllowedWrites allowed{__func__, {}};
+    reset_state();
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.write_word = psx_mod_write_word;
+    cpu.gpr[4] = mesh;
+    g_geometry_correction = 0;
+    seed_byte(0x80071354u, 1u);
+    seed_byte(0x80071518u, 1u);
+    seed_word(disruptor::sector_reach::kSectors + 4u, room);
+    seed_word(room + 0x10u, mesh);
+    seed_word(room + 0x18u, 832u);
+    seed_word(room + 0x1Cu, 5120u);
+    seed_word(mesh, 0x1034FFu);
+    seed_word(mesh + 4u, 0x250u);
+    seed_word(mesh + 0x1034u, 0x370FFu);
+    seed_word(mesh + 0x1038u, 0x5Cu);
+    for (const auto &[offset, original] : originals) {
+        allowed.ranges.push_back(word_at(mesh + offset));
+        seed_word(mesh + offset, original);
+    }
+
+    const auto [last_offset, last_original] = originals.back();
+    seed_word(mesh + last_offset, last_original + 0x400u);
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.empty(), "an unexpected corner leaves the entire alcove untouched");
+    seed_word(mesh + last_offset, last_original);
+    g_netplay = true;
+    g_sector_callback(&cpu, kDrawSector);
+    g_netplay = false;
+    expect(g_writes.empty(), "netplay keeps the original alcove");
+
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.size() == originals.size() &&
+           std::all_of(originals.begin(), originals.end(), [&](const auto &corner) {
+               return load_word(mesh + corner.first) == corner.second + 2u;
+           }), "only the wall tops rise four units into the ceiling");
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.size() == originals.size(), "drawing the alcove again leaves the repaired vertices alone");
+    g_geometry_correction = 1;
+}
+
+void test_training_opposite_ceiling_seam() {
+    constexpr uint32_t mesh = 0x80090000u, room = 0x80098000u;
+    constexpr uint32_t first_flags = mesh + 0x11A8u, second_flags = mesh + 0x1248u;
+    constexpr uint32_t original_first = 0x3C61E101u, original_second = 0x4791C201u;
+    constexpr uint32_t two_sided = disruptor::quad_visibility::kTwoSided;
+    const AllowedWrites allowed{__func__, {word_at(first_flags), word_at(second_flags)}};
+    reset_state();
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.write_word = psx_mod_write_word;
+    cpu.gpr[4] = mesh;
+    g_geometry_correction = 0;
+    seed_byte(0x80071354u, 1u);
+    seed_byte(0x80071518u, 1u);
+    seed_word(disruptor::sector_reach::kSectors + 8u, room);
+    seed_word(room + 0x10u, mesh);
+    seed_word(room + 0x18u, 832u);
+    seed_word(room + 0x1Cu, 4288u);
+    seed_word(room + 0x20u, 640u);
+    seed_word(mesh, 0x23400u);
+    seed_word(mesh + 4u, 0x74u);
+    seed_word(mesh + 0x234u, 0x1044FFu);
+    seed_word(mesh + 0x238u, 0x240u);
+    seed_word(mesh + 0x11A4u, 0x338D0054u);
+    seed_word(first_flags, original_first);
+    seed_word(second_flags, original_second);
+
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.empty(), "both ceiling faces must match before repairing either");
+    seed_word(mesh + 0x1244u, 0x4DE31044u);
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.size() == 2u && load_word(first_flags) == (original_first | two_sided) &&
+           load_word(second_flags) == (original_second | two_sided), "both thin ceiling faces bypass integer winding culling");
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.size() == 2u, "drawing the repaired alcove again leaves its flags alone");
+    g_geometry_correction = 1;
+}
+
 int main() {
     test_upper_deck_floor();
+    test_fortress_pillar_materials();
+    test_fortress_ceiling_seam();
+    test_fortress_wall_bases();
+    test_fortress_door_jamb();
+    test_training_alcove_seam();
+    test_training_opposite_ceiling_seam();
     test_a_sector_span_reaches_past_the_frame_edge();
     test_the_split_middle_moves_to_the_diagonal();
     test_a_face_with_a_marked_corner_is_tested_on_its_real_sides();
@@ -2319,6 +2725,7 @@ int main() {
     test_far_plane_kept_inside_the_ordering_table();
     test_rooms_reach_past_their_portals();
     test_rooms_only_the_wider_walk_reaches();
+    test_listed_camera_side_uses_normal_depth_and_objects();
     test_portals_seen_edge_on();
     test_visibility_recursion_and_packet_stages();
     test_portal_and_object_decision_observers();

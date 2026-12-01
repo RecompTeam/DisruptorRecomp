@@ -125,6 +125,8 @@ require(
     "        ws_hud_held_seen = 1;\n    }\n"
     in held
     and "    PsxWsHeldPlace place;\n    ws_hud_held_sided = psx_ws_hud_held_place(*x, w, ws_hud_held_pivot, ws_xnum, ws_xden, &place);\n"
+    "    if (ws_hud_held_sided)\n"
+    "        psx_ws_hud_held_clip_right(&place, *x, w, ws_disp_x() + ws_disp_w());\n"
     "    ws_hud_held_sides[0] = place.sides[0];\n    ws_hud_held_sides[1] = place.sides[1];\n    *x = place.left;\n    return place.width;"
     in held
     and "ws_hud_user_scale" not in held

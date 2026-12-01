@@ -14,28 +14,36 @@
 namespace fs = std::filesystem;
 namespace disruptor::launcher {
 namespace {
-constexpr const wchar_t* pages[] = {L"Display", L"Enhancements", L"Controls", L"Audio", L"Experimental", L"Troubleshooting",
-                                    L"Achievements"};
+constexpr const wchar_t* pages[] = {L"Display", L"Enhancements", L"Controls", L"Movies", L"Audio", L"Experimental",
+                                    L"Troubleshooting", L"Achievements"};
 constexpr const char* rate_key = "video.frame_interpolation_fps";
+
+constexpr const char* automatic_parent(std::string_view key) {
+    if (key == "disruptor.high_precision_camera") return "disruptor.mouse_aim";
+    if (key == "disruptor.probe_lighting") return "disruptor.shot_lights";
+    if (key == "disruptor.sun_lighting") return "disruptor.dynamic_shadows";
+    return nullptr;
+}
 
 constexpr Placement placed[] = {
     {"video.fullscreen", Page::display},
+    {"video.vsync", Page::display},
     {"disruptor.resolution", Page::display},
     {"video.aspect_ratio", Page::display},
     {"video.supersampling", Page::display},
-    {"disruptor.dynamic_resolution", Page::display},
     {"disruptor.render_thread", Page::display},
-    {"video.vsync", Page::display},
     {"disruptor.hud_scale", Page::display},
+    {"disruptor.dynamic_resolution", Page::display},
     {"disruptor.frame_unlock", Page::enhancements, "Frame rate"},
     {"video.frame_interpolation", Page::enhancements},
     {"video.frame_interpolation_fps", Page::enhancements, nullptr, 1},
-    {"disruptor.geometry_correction", Page::enhancements, "Picture"},
+    {"disruptor.geometry_correction", Page::enhancements},
     {"disruptor.perspective_textures", Page::enhancements},
     {"disruptor.gap_filling", Page::enhancements},
     {"disruptor.smooth_fade", Page::enhancements},
-    {"disruptor.fog_shape", Page::enhancements, nullptr, 1},
-    {"disruptor.draw_distance", Page::enhancements},
+    {"disruptor.fog_shape", Page::enhancements},
+    {"disruptor.draw_distance", Page::enhancements, "Picture"},
+    {"disruptor.camera_sway", Page::enhancements},
     {"disruptor.depth_sorted_world", Page::enhancements},
     {"disruptor.multisampling", Page::enhancements},
     {"disruptor.texture_filtering", Page::enhancements},
@@ -43,12 +51,10 @@ constexpr Placement placed[] = {
     {"disruptor.ambient_occlusion", Page::enhancements, "Shading"},
     {"disruptor.occlusion_reach", Page::enhancements, nullptr, 1},
     {"disruptor.occlusion_strength", Page::enhancements, nullptr, 1},
-    {"disruptor.movie_filter", Page::enhancements, "Movies"},
     {"disruptor.skip_intro", Page::enhancements, "Startup"},
     {"disruptor.modern_controls", Page::controls, "Scheme"},
     {"disruptor.number_keys", Page::controls, "Weapons and psionics"},
     {"disruptor.psionic_keys_use", Page::controls, nullptr, 1},
-    {"disruptor.selection_wheels", Page::controls},
     {"disruptor.mouse_aim", Page::controls, "Mouse look"},
     {"disruptor.high_precision_camera", Page::controls, nullptr, 1},
     {"disruptor.invert_horizontal", Page::controls, nullptr, 1},
@@ -70,27 +76,33 @@ constexpr Placement placed[] = {
     {"controller.deadzone", Page::controls},
     {"disruptor.analog_movement", Page::controls},
     {"disruptor.vibration", Page::controls},
+    {"disruptor.movie_filter", Page::movies},
+    {"disruptor.movie_fill", Page::movies},
     {"audio.master_volume", Page::audio},
+    {"disruptor.music_volume", Page::audio},
+    {"disruptor.sound_volume", Page::audio},
     {"disruptor.bass_cut", Page::audio},
     {"disruptor.mute_in_background", Page::audio},
     {"audio.muted", Page::audio},
-    {"disruptor.probe_lighting", Page::experimental, "Lighting"},
-    {"disruptor.probe_strength", Page::experimental, nullptr, 1},
+    {"disruptor.field_of_view", Page::experimental, "Camera"},
+    {"disruptor.shot_lights", Page::experimental, "Dynamic shadows and lighting"},
+    {"disruptor.shot_light_strength", Page::experimental, nullptr, 1},
+    {"disruptor.probe_lighting", Page::experimental, nullptr, 1},
+    {"disruptor.probe_strength", Page::experimental, nullptr, 2},
     {"disruptor.dynamic_shadows", Page::experimental},
     {"disruptor.shadow_strength", Page::experimental, nullptr, 1},
     {"disruptor.shadow_fill", Page::experimental, nullptr, 1},
     {"disruptor.shadow_underneath", Page::experimental, nullptr, 1},
-    {"disruptor.shot_lights", Page::experimental},
-    {"disruptor.shot_light_strength", Page::experimental, nullptr, 1},
-    {"disruptor.sun_lighting", Page::experimental},
-    {"disruptor.sun_turn", Page::experimental, nullptr, 1},
-    {"disruptor.sun_raise", Page::experimental, nullptr, 1},
+    {"disruptor.sun_lighting", Page::experimental, nullptr, 1},
+    {"disruptor.sun_turn", Page::experimental, nullptr, 2},
+    {"disruptor.sun_raise", Page::experimental, nullptr, 2},
     {"disruptor.air_light", Page::experimental},
     {"disruptor.air_open", Page::experimental, nullptr, 1},
     {"disruptor.air_haze", Page::experimental, nullptr, 1},
     {"disruptor.air_sun", Page::experimental, nullptr, 1},
     {"disruptor.air_lamps", Page::experimental, nullptr, 1},
     {"disruptor.air_shots", Page::experimental, nullptr, 1},
+    {"disruptor.selection_wheels", Page::experimental, "Controls"},
     {"disruptor.detailed_logging", Page::troubleshooting, "Logging"},
     {"disruptor.achievements", Page::achievements, "Unlocks"},
     {"disruptor.achievements_encore", Page::achievements},
@@ -110,18 +122,16 @@ bool listed(const std::vector<std::string>& discs, const std::string& path) {
 ControlsTab controls_tab_of(std::string_view group) {
     if (group == "Mouse look") return ControlsTab::mouse;
     if (group == "Gamepad") return ControlsTab::gamepad;
-    if (group == "Weapons and psionics") return ControlsTab::weapons;
     return ControlsTab::keys;
 }
 
 std::span<const Placement> layout() { return placed; }
+bool row_shown(std::string_view key) {
+    return !settings::always_enabled(key) && !settings::fixed_lighting_amount(key) && !automatic_parent(key) &&
+           (settings::kAirLightControlsVisible || !key.starts_with("disruptor.air_")) &&
+           key != "disruptor.sun_turn" && key != "disruptor.sun_raise";
+}
 std::span<const wchar_t* const> page_labels() { return pages; }
-bool page_rows_shown(Page page, bool dev_tools) { return dev_tools || page != Page::experimental; }
-#if DISRUPTOR_DEV_TOOLS
-bool page_rows_shown(Page page) { return page_rows_shown(page, true); }
-#else
-bool page_rows_shown(Page page) { return page_rows_shown(page, false); }
-#endif
 
 std::wstring wide(std::string_view utf8_text) {
     std::wstring text;
@@ -233,6 +243,8 @@ int SettingsFile::highest(const Option& option) const {
 }
 
 int SettingsFile::shown(const Option& option) const {
+    if (settings::always_enabled(option.key)) return 1;
+    if (const char* parent = automatic_parent(option.key)) return shown(*find_option(parent));
     const int value = stored(settings_, option);
     if (option.kind == Kind::toggle) return value != 0;
     if (option.kind == Kind::choice) return value >= 0 && value <= option.highest ? value : -1;
@@ -255,6 +267,7 @@ template <typename Change> bool SettingsFile::change(Change&& alter) {
 }
 
 bool SettingsFile::set(const Option& option, int value) {
+    if (settings::always_enabled(option.key) || settings::fixed_lighting_amount(option.key) || automatic_parent(option.key)) return false;
     return change([&](Settings& settings) { option.set(settings, value); });
 }
 
@@ -262,14 +275,9 @@ bool SettingsFile::reset(Page page) {
     return change([page](Settings& settings) {
         for (const auto& option : options()) {
             const auto row = std::ranges::find_if(placed, [&](const Placement& one) { return std::string_view(one.key) == option.key; });
-            if (row != std::end(placed) && row->page == page) option.set(settings, option.initial);
+            if (row != std::end(placed) && row->page == page && row_shown(row->key)) option.set(settings, option.initial);
         }
     });
-}
-
-bool experimental(const Option& option) {
-    const std::string_view key = option.key;
-    return key == "disruptor.selection_wheels";
 }
 
 std::vector<std::string> SettingsFile::language_discs() const {

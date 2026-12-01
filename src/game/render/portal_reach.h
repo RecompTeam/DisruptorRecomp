@@ -5,6 +5,7 @@
 #include <bitset>
 #include <cmath>
 #include <cstdint>
+#include <numeric>
 #include <span>
 
 #include "game/render/sector_reach.h"
@@ -23,11 +24,12 @@ inline constexpr int32_t kLargestRay = 16384;  /* the walk's rays reached 1934 o
 inline constexpr uint32_t kFrameEdge = 320u;
 inline constexpr int32_t kTurnGuard = 8;  /* squashed pixels a half heading step brings in at the frame's edge: 4.0 at 4:3, 6.2 at 32:9 */
 
-/* The mesh renderer drops a polygon wholly beside its sector's span, and a part-step turn of smooth mouse aim carries
- * what lies just past the frame's edge into view: an end of the span at the frame's edge reaches past it. */
-inline uint32_t turn_guarded_left(uint32_t left) { return left == 0u ? static_cast<uint32_t>(-kTurnGuard) : left; }
+/* A span's end at the frame's edge reaches its guard; an inner end stays where its portal put it. */
+inline uint32_t turn_guarded_left(uint32_t left) {
+    return left == 0u ? static_cast<uint32_t>(-kTurnGuard) : left;
+}
 inline uint32_t turn_guarded_right(uint32_t right) {
-    return right == kFrameEdge ? kFrameEdge + static_cast<uint32_t>(kTurnGuard) : right;
+    return right == kFrameEdge ? kFrameEdge + kTurnGuard : right;
 }
 inline constexpr uint32_t kRoomByte = 4u;      /* of a visible list entry, the span word before it */
 /* The heads the visible loop's object passes walk for a room: 0x8003BBE0, 0x8003C000, 0x8003CB38, a word a room each. */
@@ -119,6 +121,24 @@ Span measured(const Wedge &wedge, const View &view, Project project) {
     return {left.x, right.x};
 }
 
+template <typename Project>
+Ray fit_screen_edge(Ray inner, Ray outer, const View &view, int32_t centre, int32_t edge, Project project) {
+    if (column(inner, view, centre, project).x == edge || column(outer, view, centre, project).x != edge) return inner;
+    for (;;) {
+        const Ray middle{std::midpoint(inner.x, outer.x), std::midpoint(inner.z, outer.z)};
+        if (middle.x == inner.x && middle.z == inner.z) return outer;
+        if (column(middle, view, centre, project).x == edge) outer = middle;
+        else inner = middle;
+    }
+}
+
+// The guest rounds the root's yaw to table entries, so fit any inset ray within the already widened walk.
+template <typename Project>
+Wedge viewport_wedge(const Wedge &root, const Wedge &wider, const View &view, Project project) {
+    return {fit_screen_edge(root.left, wider.left, view, 160, 0, project),
+            fit_screen_edge(root.right, wider.right, view, 162, static_cast<int32_t>(kFullSpan), project)};
+}
+
 /* Whether the walk lists a room it meets first with this wedge: not when the wedge lies wholly beside the screen (0x8003A69C). */
 template <typename Project>
 bool listed(const Wedge &wedge, const View &view, Project project) {
@@ -152,6 +172,26 @@ bool console_wall(uint32_t first, uint32_t second, uint32_t next_face, Read read
                read(part) == 0x760FFu && read(part + 4u) == 0xE8u;
     }
     return false;
+}
+
+template <typename Read>
+bool triton_arch_mesh(uint32_t mesh, Read read) {
+    return ram_word(mesh) && mesh <= 0x80200000u - 0xA80u &&
+           read(mesh) == 0xA80FFu && read(mesh + 4u) == 0x128u &&
+           read(mesh + 0x494u) == 0x00002174u && read(mesh + 0x9F8u) == 0x1C08D300u;
+}
+
+constexpr bool triton_arch_face(uint32_t mesh, uint32_t next_face) {
+    const uint32_t offset = next_face - mesh;
+    return mesh != 0u && (offset & 7u) == 4u &&
+           ((offset >= 0x49Cu && offset <= 0x674u) || (offset >= 0x9A4u && offset <= 0x9FCu));
+}
+
+// The Prison slope extends beyond the portal that lists it and needs ordinary depth against the sky.
+template <typename Read>
+bool prison_road_slope(uint32_t room, uint32_t mesh, Read read) {
+    return room == 130u && ram_word(mesh) && mesh <= 0x80200000u - 0x478u && (read(0x80071518u) & 0xFFu) == 14u &&
+           read(mesh) == 0x6C01u && read(mesh + 4u) == 0x10u && read(mesh + 0x474u) == 0x07C20368u;
 }
 
 /* Pinned corners cannot prove that a precisely projected near face stays inside its room. */
@@ -250,7 +290,8 @@ public:
                 kept = true;
         }
         if (kept) {
-            list(room, reach == Reach::Open ? measure(own) : kWholeSpan);
+            // The camera's room has no portal edge to clip against.
+            list(room, depth != 0u && reach == Reach::Open ? measure(own) : kWholeSpan);
             for (const uint32_t companion : visit.companions)
                 if (visit.door_open && companion < kMostRooms && companion != sector_reach::kNoSector) list(companion, kWholeSpan);
             if (!visit.door_open) reach = Reach::Shut;
@@ -370,19 +411,28 @@ inline constexpr uint32_t kPortalLast = 14u;    /* a portal's byte: 255 on its r
 inline constexpr uint32_t kMostPortals = 64u;
 inline constexpr int64_t kBesideReach = 128;     /* floor-plan units, the walk's near-eye region; 12 measured at a wall */
 
-/* Whether the camera is within `reach` floor-plan units of a portal's segment, exactly: the across term squared is
- * compared with reach squared times the length squared, both inside 64 bits. */
-inline bool near_segment(const sector_reach::Portal &portal, int32_t x, int32_t z, int64_t reach) {
-    const int64_t dx = int64_t{portal.second_x} - portal.first_x, dz = int64_t{portal.second_z} - portal.first_z;
-    const int64_t px = int64_t{x} - portal.first_x, pz = int64_t{z} - portal.first_z;
-    const int64_t length = dx * dx + dz * dz, along = px * dx + pz * dz;
-    if (length == 0 || along <= 0) return px * px + pz * pz <= reach * reach;
+struct SegmentDistance {
+    double squared, scale;
+    bool within(double reach) const { return squared <= reach * reach * scale; }
+};
+
+// Store the squared distance as a ratio so the per-portal reach test needs no division.
+inline SegmentDistance segment_distance(const sector_reach::Portal &portal, int32_t x, int32_t z) {
+    const double dx = static_cast<double>(portal.second_x) - portal.first_x;
+    const double dz = static_cast<double>(portal.second_z) - portal.first_z;
+    const double px = static_cast<double>(x) - portal.first_x, pz = static_cast<double>(z) - portal.first_z;
+    const double length = dx * dx + dz * dz, along = px * dx + pz * dz;
+    if (along <= 0.0) return {px * px + pz * pz, 1.0};
     if (along >= length) {
-        const int64_t qx = int64_t{x} - portal.second_x, qz = int64_t{z} - portal.second_z;
-        return qx * qx + qz * qz <= reach * reach;
+        const double qx = px - dx, qz = pz - dz;
+        return {qx * qx + qz * qz, 1.0};
     }
-    const int64_t across = px * dz - pz * dx, magnitude = across < 0 ? -across : across;
-    return magnitude <= (int64_t{1} << 31) && magnitude * magnitude <= reach * reach * length;
+    const double across = px * dz - pz * dx;
+    return {across * across, length};
+}
+
+inline bool near_segment(const sector_reach::Portal &portal, int32_t x, int32_t z, double reach) {
+    return segment_distance(portal, x, z).within(reach);
 }
 
 /* Whether a portal runs past the camera: one end ahead of the eye, the other at or behind it, within reach. The walk
@@ -395,20 +445,45 @@ inline bool beside(const sector_reach::Portal &portal, int32_t x, int32_t z, con
            near_segment(portal, x, z, kBesideReach);
 }
 
+// The two opposed portals bound the threshold that the player can still occupy after its door shuts.
+template <class Memory>
+uint32_t closed_door_camera_side(const Memory &memory, uint32_t sector, int32_t x, int32_t z) {
+    const uint32_t first_gate = memory.word(sector + kSectorPortals);
+    if (!ram_word(first_gate) || first_gate > 0x80200000u - 2u * kPortalStride ||
+        memory.byte(first_gate + kPortalLast) == 0xFFu) return sector_reach::kNoSector;
+    const uint32_t second_gate = first_gate + kPortalStride;
+    if (memory.byte(second_gate + kPortalLast) != 0xFFu) return sector_reach::kNoSector;
+    const auto first = sector_reach::portal_at(memory, first_gate), second = sector_reach::portal_at(memory, second_gate);
+    const Ray edge{first.second_x - first.first_x, first.second_z - first.first_z};
+    const Ray opposite{second.second_x - second.first_x, second.second_z - second.first_z};
+    if (cross(edge, opposite) != 0 || int64_t{edge.x} * opposite.x + int64_t{edge.z} * opposite.z >= 0)
+        return sector_reach::kNoSector;
+    if (cross(edge, {first.first_x, first.first_z}) == cross(edge, {second.first_x, second.first_z}))
+        return sector_reach::kNoSector;
+    const SegmentDistance first_distance = segment_distance(first, x, z), second_distance = segment_distance(second, x, z);
+    const double first_squared = first_distance.squared * second_distance.scale;
+    const double second_squared = second_distance.squared * first_distance.scale;
+    if (first_squared == second_squared) return sector_reach::kNoSector;
+    const bool first_side = first_squared < second_squared;
+    if (!(first_side ? first_distance : second_distance).within(kBesideReach)) return sector_reach::kNoSector;
+    return memory.byte((first_side ? first_gate : second_gate) + sector_reach::kPortalSector);
+}
+
 /* Rooms behind a portal of a listed room that runs past the camera, added to the visible list while the visible loop
- * draws, each with its gate byte set as the walk sets it (0x80076E64). As the walk, a shut door stops the way out of a
- * room, not the way in. Closing takes them out again. */
+ * draws, each with its gate byte set as the walk sets it (0x80076E64). If the camera is in a closed doorway, its room
+ * on the camera side is added for drawing. Closing takes the added entries out again. */
 class Beside {
 public:
     /* The list's new end. */
     template <class Memory, typename Write, typename WriteByte>
-    uint32_t add(uint32_t first, uint32_t end, uint32_t stride, int32_t x, int32_t z, const View &view, const Memory &memory,
-                 Write write, WriteByte write_byte, std::span<const uint8_t> exterior = {}) {
-        count_ = 0u;
-        if (stride == 0u || end < first || (end - first) % stride != 0u || (end - first) / stride >= kMostRooms) return end;
+    uint32_t add(uint32_t first, uint32_t end, uint32_t stride, int32_t x, int32_t z, const View &view, uint32_t camera_room,
+                 const Memory &memory, Write write, WriteByte write_byte, std::span<const uint8_t> exterior = {}) {
+        forget();
+        if (stride == 0u || end < first || (end - first) % stride != 0u || (end - first) / stride > sector_reach::kNoSector)
+            return end;
         std::bitset<kMostRooms> listed;
         for (uint32_t entry = first; entry < end; entry += stride) listed.set(memory.byte(entry + kRoomByte) & 0xFFu);
-        const uint32_t limit = first + kMostRooms * stride;
+        const uint32_t limit = first + sector_reach::kNoSector * stride;
         uint32_t at = end;
         const auto can_add = [&](uint32_t room) { return room != sector_reach::kNoSector && !listed.test(room) && at < limit; };
         const auto add_loaded = [&](uint32_t room) {
@@ -423,8 +498,17 @@ public:
         };
         for (uint32_t entry = first; entry < end; entry += stride) {
             const uint32_t source = memory.byte(entry + kRoomByte) & 0xFFu;
+            if (source == sector_reach::kNoSector) continue;
             const uint32_t sector = memory.word(sector_reach::kSectors + 4u * source);
-            if (!ram_word(sector) || !door_open_at(memory, sector)) continue;
+            if (!ram_word(sector)) continue;
+            if (!door_open_at(memory, sector)) {
+                if (source != camera_room) continue;
+                const uint32_t room = closed_door_camera_side(memory, sector, x, z);
+                if (room == sector_reach::kNoSector || !ram_word(memory.word(sector_reach::kSectors + 4u * room))) continue;
+                if (can_add(room)) add_loaded(room);
+                if (listed.test(room)) camera_side_room_ = room;
+                continue;
+            }
             uint32_t gate = memory.word(sector + kSectorPortals);
             for (uint32_t walked = 0u; ram_word(gate) && walked < kMostPortals; ++walked, gate += kPortalStride) {
                 const uint32_t room = memory.byte(gate + sector_reach::kPortalSector) & 0xFFu;
@@ -458,12 +542,13 @@ public:
                 write(added_[index].address + kRoomByte, added_[index].room_word);
             }
         }
-        count_ = 0u;
+        forget();
     }
 
     /* After a state load the list is the loaded one: nothing is taken out. */
-    void forget() { count_ = 0u; }
+    void forget() { count_ = 0u; camera_side_room_ = sector_reach::kNoSector; }
     uint32_t added() const { return count_; }
+    bool camera_side(uint32_t room) const { return room != sector_reach::kNoSector && room == camera_side_room_; }
     /* Whether a visible list entry is one this frame added. */
     bool added_at(uint32_t entry) const { return count_ != 0u && entry >= old_end_ && entry < new_end_; }
 
@@ -473,6 +558,7 @@ private:
     };
     std::array<Added, kMostRooms> added_{};
     uint32_t count_ = 0u, old_end_ = 0u, new_end_ = 0u;
+    uint32_t camera_side_room_ = sector_reach::kNoSector;
 };
 
 /* The visible list's spans while the visible loop draws with them opened: every way a frame ends puts them back. */

@@ -1,5 +1,6 @@
 #include "cpu_state.h"
 #include "gte_precision.h"
+#include "gpu_ddgi.h"
 #include "gpu_temporal_sprite.h"
 
 #include <algorithm>
@@ -108,6 +109,27 @@ extern "C" void gpu_temporal_effect_sprite(std::uint32_t) {}
 std::vector<std::pair<std::uint32_t, float>> g_lights;
 
 extern "C" void gpu_temporal_light_sprite(std::uint32_t packet, float gain) { g_lights.push_back({packet, gain}); }
+
+struct Muzzle {
+    std::uint32_t packet;
+    float u, v, power;
+};
+std::vector<Muzzle> g_muzzles;
+
+extern "C" void gpu_ddgi_muzzle_sprite(std::uint32_t packet, float u, float v, float power) {
+    g_muzzles.push_back({packet, u, v, power});
+}
+
+struct Contact {
+    std::uint32_t packet;
+    GpuDdgiContact shape;
+    std::array<float, 2> axis;
+};
+std::vector<Contact> g_contacts;
+
+extern "C" void gpu_ddgi_contact_sprite(std::uint32_t packet, GpuDdgiContact shape, const float axis[2]) {
+    g_contacts.push_back({packet, shape, {axis[0], axis[1]}});
+}
 
 extern "C" void gpu_temporal_place_sprite(std::uint32_t packet, std::int32_t x, std::int32_t dy) {
     g_places.push_back({packet, x, dy});
@@ -315,6 +337,34 @@ void run(CPUState &cpu, const TestFunnel &funnel, std::uint32_t site) {
     disruptor_sprite_depth_packet(&cpu, site, kPacket);
 }
 
+void test_weapon_pickup_contact_shape() {
+    const TestFunnel &pickup = kTestFunnels[1];
+    CPUState cpu = ready(pickup);
+    cpu.gpr[18] = kPictures;
+    cpu.gpr[20] = kActor;
+
+    auto draw = [&](std::uint8_t type, std::uint8_t wide, std::uint8_t tall) {
+        put(kActor + 0xAu, type, 1);
+        put(kPictures + 8u, wide, 1);
+        put(kPictures + 9u, tall, 1);
+        g_contacts.clear();
+        run(cpu, pickup, pickup.packets[0]);
+        g_sizes.clear();
+        g_places.clear();
+        g_notes.clear();
+    };
+
+    draw(2u, 96u, 48u);
+    expect(g_contacts.size() == 1 && g_contacts[0].packet == kPacket &&
+           g_contacts[0].shape == GPU_DDGI_CONTACT_WEAPON,
+           "the wide weapon carries its contact shape to the pickup packet");
+    draw(2u, 32u, 32u);
+    expect(g_contacts.empty(), "a compact weapon uses the round contact shadow");
+    draw(10u, 96u, 48u);
+    expect(g_contacts.empty(), "a wide non-weapon pickup uses the round contact shadow");
+    g_memory.clear();
+}
+
 /* An actor of the fourth funnel: picture 28 x 7 at scales 1024 and 2048 over 64, which is 448 x 224 before the depth. */
 void fourth_actor(CPUState &cpu, std::uint32_t kind, std::uint32_t frame, std::uint32_t turned) {
     g_memory.clear();
@@ -334,24 +384,29 @@ void fourth_actor(CPUState &cpu, std::uint32_t kind, std::uint32_t frame, std::u
     cpu.gpr[19] = 55u;   /* (224 * 160 * 102) >> 16 */
 }
 
-void test_visor_soldier_keeps_death_art() {
-    CPUState cpu = ready(kTestFunnels[3]);
-    fourth_actor(cpu, 7u, 107u, 0u);
-    put(kBody + kShadowDrop, 0u, 4);
-    constexpr std::uint32_t payload = 0x80160000u;
-    put(kPictures, payload, 4);
-    put(kPictures + 4u, 0x080013BCu, 4);
-    put(kPictures + 8u, 72u | 128u << 8, 2);
-    const std::uint32_t signature = payload + (0x13BCu / 2u & ~3u);
-    put(signature, 0xF30E0117u, 4);
-    const std::uint32_t dying = projected(cpu, kFunnels[3]).pose_actor;
-    put(kActor + 0x3Au, 4u, 1);
-    const std::uint32_t alive = projected(cpu, kFunnels[3]).pose_actor;
-    expect(alive && dying == (alive | GPU_TEMPORAL_SPRITE_KEEP_ART) && dying != alive,
-           "the visor soldier uses one identity and keeps the artwork in its death animation");
-    put(kActor + 0x3Au, 7u, 1);
-    put(signature, 0xF30E0116u, 4);
-    expect(!projected(cpu, kFunnels[3]).pose_actor, "matching dimensions alone do not identify the visor soldier");
+void test_known_bodies_keep_death_art() {
+    namespace poses = disruptor::soldier_pose;
+    for (const auto& [first, death_frame] : {std::pair{poses::visor_soldier_first, 107u},
+                                             std::pair{poses::robot_attack.front(), 112u}}) {
+        CPUState cpu = ready(kTestFunnels[3]);
+        fourth_actor(cpu, 7u, death_frame, 0u);
+        put(kBody + kShadowDrop, 0u, 4);
+        constexpr std::uint32_t payload = 0x80160000u;
+        const std::uint32_t picture_bytes = first.packed_size_and_duration & 0x00FFFFFFu;
+        const std::uint32_t signature = payload + (picture_bytes / 2u & ~3u);
+        put(kPictures, payload, 4);
+        put(kPictures + 4u, first.packed_size_and_duration, 4);
+        put(kPictures + 8u, first.width | first.height << 8, 2);
+        put(signature, first.middle_word, 4);
+        const std::uint32_t dying = projected(cpu, kFunnels[3]).pose_actor;
+        put(kActor + 0x3Au, 4u, 1);
+        const std::uint32_t alive = projected(cpu, kFunnels[3]).pose_actor;
+        expect(alive && dying == (alive | GPU_TEMPORAL_SPRITE_KEEP_ART) && dying != alive,
+               "the visor soldier and the robot each keep their own art and identity while dying");
+        put(kActor + 0x3Au, 7u, 1);
+        put(signature, first.middle_word ^ 1u, 4);
+        expect(!projected(cpu, kFunnels[3]).pose_actor, "matching dimensions alone do not identify a body");
+    }
     g_memory.clear();
 }
 
@@ -373,6 +428,75 @@ void test_reactor_soldier_keeps_art_between_bursts() {
            "the Reactor soldier keeps its art and identity across walking and firing poses");
     put(signature, 0x1C1C1C1Du, 4);
     expect(!projected(cpu, kFunnels[3]).pose_actor, "a different payload does not identify the Reactor soldier");
+    g_memory.clear();
+}
+
+void test_shotgun_muzzle_follows_the_firing_packet() {
+    const TestFunnel &funnel = kTestFunnels[3];
+    CPUState cpu = ready(funnel);
+    fourth_actor(cpu, 4u, 64u, 0u);
+    constexpr std::uint32_t idle_packed = 0x06001640u, shot_packed = 0x06001388u;
+    constexpr std::uint32_t idle_data = 0x80160000u, shot_data = 0x80162000u;
+    constexpr std::uint32_t picture = kPictures + 20u * 64u;
+    put(kBody + 0x84u, 64u, 4);
+    put(kBody + 0x18u, 512u, 4);
+    put(kPictures, idle_data, 4);
+    put(kPictures + 4u, idle_packed, 4);
+    put(kPictures + 8u, 112u | 160u << 8, 2);
+    put(idle_data + 0xB20u, 0x73737373u, 4);
+    put(picture, shot_data, 4);
+    put(picture + 4u, shot_packed, 4);
+    put(picture + 8u, 58u | 162u << 8, 2);
+    put(shot_data + 0x9C4u, 0xFABFBF37u, 4);
+    cpu.gpr[18] = 231u;
+    cpu.gpr[19] = 322u;
+
+    const auto draw = [&](std::uint32_t remaining) {
+        at_the_seam(cpu, funnel, 100, 37, 640);
+        put(kActor + 0x3Cu, remaining, 1);
+        disruptor_sprite_depth_instruction_hook(&cpu, funnel.projection, kStoreWord, 1);
+        cpu.gpr[3] = 20u * 6u;
+        disruptor_sprite_depth_instruction_hook(&cpu, kTestRecordSite, kTestRecordWord, 1);
+        cpu.gpr[22] = 6u;
+        disruptor_sprite_depth_packet(&cpu, kTestDeferredSite, kPacket);
+        cpu.gpr[22] = kBody;
+        g_sizes.clear();
+        g_places.clear();
+        g_notes.clear();
+    };
+
+    draw(6u);
+    draw(5u);
+    draw(4u);
+    draw(3u);
+    draw(2u);
+    expect(g_muzzles.size() == 4 && g_muzzles[0].packet == kPacket && g_muzzles[3].packet == kPacket &&
+           g_muzzles[0].u == 0.10f && g_muzzles[0].v == 0.50f && g_muzzles[0].power == 38000.0f &&
+           g_muzzles[1].power == 19000.0f && g_muzzles[2].power == 9500.0f && g_muzzles[3].power == 4750.0f,
+           "the muzzle flashes at the shot and decays on the deferred actor packet");
+    g_muzzles.clear();
+
+    put(kActor + 0x3Au, 7u, 1);
+    put(kBody + kShadowDrop, 0u, 4);
+    put(kActor + 0x49u, 64u, 1);
+    put(0x80057798u + 2u * 64u, 256u, 2);
+    put(0x80057998u + 2u * 64u, 0u, 2);
+    const std::array<float, 2> facing{0.0f, 1.0f};
+    g_contacts.clear();
+    draw(6u);
+    expect(g_contacts.size() == 1u && g_contacts[0].packet == kPacket &&
+           g_contacts[0].shape == GPU_DDGI_CONTACT_BODY && g_contacts[0].axis == facing,
+           "the corpse contact shadow uses the actor's facing even if the game draws no blob for it");
+    g_contacts.clear();
+    put(kActor + 0x3Au, 4u, 1);
+    put(kActor + 0x3Bu, 63u, 1);
+    cpu.gpr[16] = 1u;
+    draw(6u);
+    put(kActor + 0x3Bu, 64u, 1);
+    cpu.gpr[16] = 0u;
+    put(shot_data + 0x9C4u, 0xFABFBF38u, 4);
+    draw(6u);
+    expect(g_muzzles.empty(), "the same pose only lights a live attack with the verified shotgun artwork");
     g_memory.clear();
 }
 
@@ -420,6 +544,13 @@ void test_a_known_shot_lights_brighter() {
         run(cpu, kTestFunnels[2], site);
         expect(g_lights.size() == 1u && g_lights[0].first == kPacket && g_lights[0].second == 10.0f,
                "the robot's bolt, at either packet of the effect funnel, hands the renderer its gain with its packet");
+        effect(cpu, 0u, false, 640);
+        robots_bolt(kActor);
+        put(kActor + 29u, 1u, 1);
+        g_lights.clear();
+        run(cpu, kTestFunnels[2], site);
+        expect(g_lights.size() == 1u && g_lights[0].first == kPacket && g_lights[0].second == 0.0f,
+               "either effect packet suppresses the light of a direct player impact");
     }
     CPUState cpu = ready(kTestFunnels[2]);
     effect(cpu, 0u, false, 640);
@@ -1719,8 +1850,10 @@ int main() {
     test_only_the_reviewed_instructions_count();
     test_deferred_actor_waits_under_its_record();
     test_an_actor_hands_its_ground_over();
-    test_visor_soldier_keeps_death_art();
+    test_known_bodies_keep_death_art();
     test_reactor_soldier_keeps_art_between_bursts();
+    test_shotgun_muzzle_follows_the_firing_packet();
+    test_weapon_pickup_contact_shape();
     test_sizes_run_after_places();
     test_a_body_sorts_in_front_of_its_floor();
     test_a_body_that_cannot_move_stays();

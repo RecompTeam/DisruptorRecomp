@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu_render.c b/runtime/src/gpu_render.c
-index e1fbe0f34a0755a07c6afc740dbae278042a517e..62efacee37cbaeb70d30c095e9c57bc87737d5fd 100644
+index e1fbe0f34a0755a07c6afc740dbae278042a517e..3b3021165b86e3574b6a4ac753e3c1339058ee19 100644
 --- a/runtime/src/gpu_render.c
 +++ b/runtime/src/gpu_render.c
 @@ -11,6 +11,7 @@
@@ -40,8 +40,8 @@ index e1fbe0f34a0755a07c6afc740dbae278042a517e..62efacee37cbaeb70d30c095e9c57bc8
 +void gr_set_world_triangle(int world) {
 +    if (g_b->set_world_triangle) g_b->set_world_triangle(world);
 +}
-+void gr_set_column_band(int low, int high, int canonical) {
-+    if (g_b->set_column_band) g_b->set_column_band(low, high, canonical);
++void gr_set_column_band(int low, int high, int target) {
++    if (g_b->set_column_band) g_b->set_column_band(low, high, target);
 +}
 +int gr_has_column_band(void) { return g_b->set_column_band != NULL; }
 +void gr_set_sky_cells(int rows, int columns, int tall, int period, int focal, const int32_t *cells, int irregular) {
@@ -97,10 +97,10 @@ index e1fbe0f34a0755a07c6afc740dbae278042a517e..62efacee37cbaeb70d30c095e9c57bc8
 +}
 +void gr_set_presentation_yaw(double yaw_units, double full_turn,
 +                             double center_x, double center_y,
-+                             double focal_x) {
++                             double focal_x, double focal_y) {
 +    if (g_b->set_presentation_yaw)
 +        g_b->set_presentation_yaw(yaw_units, full_turn,
-+                                  center_x, center_y, focal_x);
++                                  center_x, center_y, focal_x, focal_y);
 +}
  void gr_set_precise_triangle(int enabled, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                               int32_t x2, int32_t y2) {

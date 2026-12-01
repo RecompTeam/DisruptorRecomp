@@ -310,7 +310,9 @@ def main() -> int:
     )
     consume = function_body(gl, "take_visual_triangle")
     require(
-        "exact && s_next_temporal_depth" in consume and "s_next_temporal_depth = 0" in consume,
+        "exact && s_next_temporal_depth" in consume
+        and "clear_visual_triangle();" in consume
+        and "s_next_temporal_depth = 0" in function_body(gl, "clear_visual_triangle"),
         "temporal depth must require exact provenance and be consumed once",
     )
     for name in ("gpu_flat_rect", "gpu_textured_rect", "gpu_geometry", "glb_set_geometry_correction"):

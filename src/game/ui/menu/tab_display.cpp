@@ -15,6 +15,14 @@ void draw_fullscreen_controls() {
             mark_fullscreen(mode);
     }
     draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
+
+    const int vsync = psx_host_video_get_vsync();
+    int vsync_index = std::clamp(vsync + 1, 0, 2);
+    if (option_list("video.vsync", &vsync_index)) {
+        const int requested = vsync_index - 1;
+        if (psx_host_video_set_vsync(requested)) mark_vsync(requested);
+    }
+
     int width = 0, height = 0;
     psx_host_video_get_resolution(&width, &height);
     const std::string asked = width > 0 ? std::to_string(width) + "x" + std::to_string(height) : std::string();
@@ -112,14 +120,6 @@ void draw_aspect_controls() {
         "4:3 disables widescreen\nFixed 16:9, 21:9 and 32:9 choices or "
         "live window matching (capped at 32:9) apply after the current "
         "frame and are saved");
-
-    int hud_scale = gpu_ws_hud_scale();
-    ImGui::SetNextItemWidth(260.0f);
-    if (option_slider("disruptor.hud_scale", &hud_scale)) {
-        gpu_ws_set_hud_scale(hud_scale);
-        mark_hud_scale(hud_scale);
-    }
-    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
 }
 
 void draw_internal_resolution_controls() {
@@ -136,12 +136,6 @@ void draw_internal_resolution_controls() {
             mark_supersampling(requested);
     }
     draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-    bool dynamic = disruptor_adaptive_resolution_enabled() != 0;
-    if (option_toggle("disruptor.dynamic_resolution", &dynamic)) {
-        disruptor_adaptive_resolution_set_enabled(dynamic ? 1 : 0);
-        mark_dynamic_resolution(dynamic);
-    }
-    if (dynamic) ImGui::TextDisabled("Drawn at %dx now", psx_host_video_get_internal_scale());
     if (g_menu.internal_scale_apply_failed) {
         ImGui::TextColored(
             ImVec4(1.0f, 0.35f, 0.25f, 1.0f),
@@ -153,28 +147,27 @@ void draw_internal_resolution_controls() {
         "apply immediately and are saved");
 }
 
-void draw_sync_controls() {
-    ImGui::SeparatorText("Synchronisation");
-    int vsync = psx_host_video_get_vsync();
-    int vsync_index = std::clamp(vsync + 1, 0, 2);
-    if (option_list("video.vsync", &vsync_index)) {
-        const int requested = vsync_index - 1;
-        if (psx_host_video_set_vsync(requested)) mark_vsync(requested);
-    }
-    bool threaded = gl_renderer_render_thread_active() != 0;
-    if (option_toggle("disruptor.render_thread", &threaded)) {
-        gl_renderer_render_thread_request(threaded ? 1 : 0);
-        mark_render_thread(threaded);
-    }
-}
-
 }  // namespace
 
 void draw_display_tab() {
     draw_fullscreen_controls();
     draw_aspect_controls();
     draw_internal_resolution_controls();
-    draw_sync_controls();
+
+    int hud_scale = gpu_ws_hud_scale();
+    ImGui::SetNextItemWidth(260.0f);
+    if (option_slider("disruptor.hud_scale", &hud_scale)) {
+        gpu_ws_set_hud_scale(hud_scale);
+        mark_hud_scale(hud_scale);
+    }
+    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
+
+    bool dynamic = disruptor_adaptive_resolution_enabled() != 0;
+    if (option_toggle("disruptor.dynamic_resolution", &dynamic)) {
+        disruptor_adaptive_resolution_set_enabled(dynamic ? 1 : 0);
+        mark_dynamic_resolution(dynamic);
+    }
+    if (dynamic) ImGui::TextDisabled("Drawn at %dx now", psx_host_video_get_internal_scale());
 }
 
 }  // namespace disruptor::menu

@@ -62,6 +62,9 @@ extern "C" int disruptor_language_disc_sound_start(uint32_t movie) {
     return g_start;
 }
 
+static unsigned g_movie_frames = 0;
+extern "C" void gpu_depth24_note_movie_frame(void) { ++g_movie_frames; }
+
 #include "../../src/game/language/language_movie_sound.cpp"
 
 namespace disruptor::diagnostics {
@@ -290,6 +293,23 @@ int main() {
     expect(after_vsync(kShown, 0, 2, kHeld) == kHeld && disruptor_language_movie_sound_save_deferred() == 1,
            "the hold it carries is this run's from its next movie frame");
     expect(after_vsync(kShown, 0, 3, kHeld) == 0, "let go at the start");
+
+    const unsigned notes = g_movie_frames;
+    (void)after_vsync(kElsewhere, 0, 3, 1);
+    (void)after_vsync(kShown, 1, 3, 1);
+    expect(g_movie_frames == notes, "ordinary VSync calls do not mark a 24-bit movie");
+    (void)after_vsync(kShown, 0, 3, 1);
+    expect(g_movie_frames == notes + 1, "the video player's decoded frame marks the movie even without PAL audio work");
+
+    CPUState logo{};
+    logo.gpr[31] = 0x80020B6Cu;
+    g_hook(&logo, g_hooked_at);
+    expect(g_movie_frames == notes + 1, "the opening copyright text keeps its own framing");
+    for (const uint32_t studio : {1u, 2u}) {
+        logo.gpr[17] = studio;
+        g_hook(&logo, g_hooked_at);
+    }
+    expect(g_movie_frames == notes + 3, "both studio logos use the 24-bit movie framing");
 
     for (int which = 0; which < 4; ++which) {
         g_netplay = which == 0;

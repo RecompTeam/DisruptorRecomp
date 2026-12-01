@@ -1,8 +1,16 @@
 diff --git a/runtime/include/gpu_gl_renderer.h b/runtime/include/gpu_gl_renderer.h
-index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..97ab5eccf3a6e3a6efd1b9908cb9fd5585825519 100644
+index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..291b3294aafb024579bbb2267da45757e2d6358b 100644
 --- a/runtime/include/gpu_gl_renderer.h
 +++ b/runtime/include/gpu_gl_renderer.h
-@@ -48,7 +48,7 @@
+@@ -9,6 +9,7 @@
+ 
+ #include <stdint.h>
+ #include <stddef.h>
++#include "display_scanout.h"
+ #include "gpu_projective_clip.h"
+ 
+ struct SDL_Window;
+@@ -48,7 +49,7 @@
   * most recent stable display images on the owning render thread/context; this
   * does not generate motion vectors or true intermediate object positions. */
  void gl_renderer_set_interpolation(int enabled, double host_hz, double target_hz,
@@ -11,7 +19,7 @@ index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..97ab5eccf3a6e3a6efd1b9908cb9fd55
  void gl_renderer_set_interpolation_suspended(int suspended);
  /* Change only the blend mode (0 linear, 1 change-adaptive, 2 hold), keeping
   * the history and schedule; takes effect at the next present. */
-@@ -182,12 +182,10 @@
+@@ -182,12 +183,10 @@
   * are authored 4:3 and get no GTE squash to compensate the stretch).
   * content_w: if 0 < content_w < src_w, only columns [0, content_w) are shown
   * (left-aligned in the letterbox; the rest stays cleared black). Used to hide
@@ -23,11 +31,11 @@ index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..97ab5eccf3a6e3a6efd1b9908cb9fd55
 -                         uint64_t guest_frame, uint64_t guest_epoch,
 -                         uint64_t stream_generation, int stream_lba, int delivered_lba,
 -                         uint32_t decode_serial);
-+                         int force_4_3, int content_w, int movie);
++                         int force_4_3, int content_w, int movie, const PsxMovieArea *movie_fill);
  
  /* Bezel art shown in the letterbox/pillarbox margins. Takes RGBA8 pixels; the
   * caller owns them and may free them on return. Passing NULL clears it.
-@@ -581,6 +579,19 @@
+@@ -581,6 +580,19 @@
   * sets/frame avg, [17]=wide FBO creations/frame avg. GPU phases are true
   * GL_TIME_ELAPSED times (CPU-overhead independent). Returns the count. */
  int gl_renderer_perf_aggregate(int wide_filter, double out[18]);

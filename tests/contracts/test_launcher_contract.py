@@ -26,6 +26,8 @@ NOT_OFFERED = {
     "video.low_latency_input",
     "video.frame_interpolation_blend",
     "disruptor.diagnostic_view",
+    "disruptor.settings_menu_size",
+    "disruptor.sky_light_offsets",
     # Withdrawn for now on the user's word: the game keeps both off whatever the file says.
     "disruptor.downscale_averaging",
     "disruptor.edge_smoothing",
@@ -85,15 +87,21 @@ loader = read("psxrecomp/recompiler/src/config_loader.cpp")
 game_section = read("src/game/settings/saved.cpp")
 menu = menu_text(ROOT) + read("src/game/frame/present_rate.cpp")
 
-ROW = r'\b(toggle|choice|slider)(?:<[^>]*>)?\(\s*"([\w.]+)", "([^"]+)", (-?\d+)'
+ROW = r'\b(toggle|choice|slider)(?:<[^>]*>)?\(\s*"([\w.]+)", "([^"]+)", (-?\d+|PSXRecompV4::\w+)'
 rows = re.findall(ROW, options)
 keys = [key for _, key, _, _ in rows]
-initial = {key: int(value) for _, key, _, value in rows}
-require(len(rows) == 81 and len(set(keys)) == 81, "the shared table must hold its 81 options, each key once")
+constants = dict(re.findall(r"inline constexpr int (\w+) = (-?\d+);", read("src/game/settings/game_user_settings.h")))
+initial = {key: int(constants[value.split("::")[1]] if "::" in value else value) for _, key, _, value in rows}
+require(len(rows) == 86 and len(set(keys)) == 86, "the shared table must hold its 86 options, each key once")
+require(
+    initial["disruptor.music_volume"] == initial["disruptor.sound_volume"] == 5,
+    "the volumes start at their retail defaults",
+)
 require(
     initial["disruptor.analog_movement"] == 1 and initial["disruptor.vibration"] == 0,
     "the launcher must show analog movement on and controller vibration off by default",
 )
+require(initial["disruptor.movie_fill"] == 1, "movie fill starts on")
 bass_default = re.search(r"kDisruptorBassCutDefault = (\d+);", read("src/game/settings/game_user_settings.h"))
 require(
     bass_default is not None and initial["disruptor.bass_cut"] == int(bass_default.group(1)) == 1,
@@ -170,7 +178,29 @@ require(
 drawn = set(re.findall(r'\boption_(?:toggle|slider|list)\("([\w.]+)"', menu)) | set(
     re.findall(r'find_option\("([\w.]+)"\)->label', menu)
 )
-require(drawn == set(keys), f"the in-game menu must draw every row by its key: {sorted(set(keys) ^ drawn)}")
+fixed_light_amounts = {
+    "disruptor.probe_strength",
+    "disruptor.shadow_strength",
+    "disruptor.shadow_fill",
+    "disruptor.shadow_underneath",
+    "disruptor.shot_light_strength",
+}
+automatic_settings = {
+    "disruptor.probe_lighting",
+    "disruptor.sun_lighting",
+    "disruptor.render_thread",
+    "disruptor.geometry_correction",
+    "disruptor.perspective_textures",
+    "disruptor.gap_filling",
+    "disruptor.depth_sorted_world",
+    "disruptor.high_precision_camera",
+    "disruptor.smooth_fade",
+}
+editable_keys = set(keys) - fixed_light_amounts - automatic_settings
+require(
+    drawn == editable_keys,
+    f"the in-game menu must draw the editable rows by their keys: {sorted(editable_keys ^ drawn)}",
+)
 for kind, key, label, _ in rows:
     require(f'"{label}"' not in menu, f"the in-game menu must take the name of {key} from the shared table")
 

@@ -131,11 +131,11 @@ require(
     "a pinned corner must reach the in-between frames without a depth, in a whole polygon and in one that falls back",
 )
 require(
-    returns(resolve) == ["return 0;", "return 0;", "return 0;", "return 1;"]
+    returns(resolve) == ["return 0;", "return 0;", "return 0;", "return 0;", "return 1;"]
     and resolve.index("        return 0;\n    }\n\n    int32_t precise_x[4]")
     < resolve.index("    for (int i = 0; i < count; ++i) {")
     and "    if (resolved != count) {\n        if (resolved != 0) {\n" in resolve,
-    "the resolution must leave only where it did: with the correction off, without a command source, on a fallback, and at its end",
+    "resolution exits for correction off, no command source, no drawable near triangle, partial fallback or success",
 )
 queue = body(gpu, "static void queue_precise_triangle(int exact,")
 require(

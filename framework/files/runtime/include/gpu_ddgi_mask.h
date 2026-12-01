@@ -84,12 +84,14 @@ static inline void psx_ddgi_card_look(const uint16_t *vram, GpuDdgiCard *card, i
         const float fy = lo[1] + ((float)row + 0.5f) / (float)GPU_DDGI_MASK_ROWS * (hi[1] - lo[1]);
         const int v = card->uv[1] + (int)floorf(fy * dv);
         uint32_t bits = 0;
-        for (int column = 0; column < 32; ++column)
-            if (psx_ddgi_blocks(psx_ddgi_texel(vram, us[column], v, card->texpage, card->clut), semi)) {
+        for (int column = 0; column < 32; ++column) {
+            const uint16_t texel = psx_ddgi_texel(vram, us[column], v, card->texpage, card->clut);
+            if (psx_ddgi_blocks(texel, semi)) {
                 bits |= 1u << column;
                 first_column = column < first_column ? column : first_column;
                 last_column = column > last_column ? column : last_column;
             }
+        }
         card->mask[row] = bits;
         if (bits) {
             first_row = row < first_row ? row : first_row;

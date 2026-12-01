@@ -13,6 +13,7 @@ runtime/chd_dependency.cmake
 runtime/include/cdrom.h
 runtime/include/crash_trace.h
 runtime/include/dirty_ram_interp.h
+runtime/include/display_scanout.h
 runtime/include/dynamic_resolution.h
 +runtime/include/game_host.h
 runtime/include/gpu.h
@@ -32,6 +33,7 @@ runtime/include/gpu_render.h
 +runtime/include/gpu_sky_fog.h
 +runtime/include/gpu_supplemental.h
 runtime/include/gpu_sw_renderer.h
+runtime/include/gpu_vk_renderer.h
 +runtime/include/gpu_temporal_match.h
 +runtime/include/gpu_temporal_mesh.h
 +runtime/include/gpu_temporal_sprite.h
@@ -64,6 +66,7 @@ runtime/include/overlay_dispatch_preamble.c.inc
 runtime/include/psx_cyc.h
 +runtime/include/psx_cyc_overclock.h
 runtime/include/psx_native_span.h
+runtime/include/psx_sdl.h
 runtime/include/psx_sdl_audio.h
 runtime/include/render_thread.h
 runtime/include/savestate.h
@@ -90,6 +93,7 @@ runtime/src/gpu.c
 +runtime/src/gpu_gl_factory_water.c.inc
 +runtime/src/gpu_gl_render_thread.c.inc
 runtime/src/gpu_gl_renderer.c
+runtime/src/gpu_vk_renderer.c
 +runtime/src/gpu_gl_temporal.c.inc
 runtime/src/gpu_render.c
 runtime/src/gte.cpp

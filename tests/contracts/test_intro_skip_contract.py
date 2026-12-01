@@ -3,6 +3,7 @@
 
 import struct
 import sys
+import tomllib
 from pathlib import Path
 
 from menu_sources import menu_text
@@ -209,6 +210,12 @@ require(
 )
 
 runtime_main = read("psxrecomp/runtime/src/main.cpp")
+for profile in ("game.toml", "game-widescreen.toml"):
+    boot = tomllib.loads(read(profile))["runtime"]
+    require(
+        boot["fast_boot"] is True and boot["bios_hle"] is False,
+        f"{profile} skips the BIOS animation with the real BIOS kernel",
+    )
 require(
     "        if (psx_game_settings_loaded(us)) fast_boot = true;\n" in runtime_main
     and "        if (psx_game_fast_boot_forced()) fast_boot = true;\n" in runtime_main

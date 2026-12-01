@@ -1,4 +1,6 @@
 #include "cpu_state.h"
+#include "game/render/blast_wave.h"
+#include "game/render/teleport_warp.h"
 #include "gte_precision.h"
 #include "mod_memory.h"
 
@@ -1413,9 +1415,111 @@ int test_two_arenas_keep_every_word() {
     return 0;
 }
 
+struct BlastWaveMemory {
+    uint32_t mode = 3;
+    uint32_t word(uint32_t address) const {
+        switch (address) {
+        case 0x80071368u: return mode;
+        case 0x800717D8u: return 160;
+        case 0x800712FCu: return 120;
+        case 0x80071304u: return 40;
+        default: return 0;
+        }
+    }
+    uint32_t half(uint32_t address) const { return address == 0x80057E98u + 98u * 2u ? 668u : 0u; }
+};
+
+int test_blast_warp_retains_projection_depth() {
+    constexpr uint32_t projected = 0x00460050u, warped = 0x00370038u;
+    if (!disruptor::blast_wave::matches(BlastWaveMemory{}, projected, warped) ||
+        disruptor::blast_wave::matches(BlastWaveMemory{0}, projected, warped) ||
+        disruptor::blast_wave::matches(BlastWaveMemory{}, projected, warped + 1u))
+        return fail("the mode-three warp must match the retail packed coordinate exactly");
+
+    reset_fixture();
+    constexpr uint32_t destination = 0x80004120u, scratch_input = 0x00460046u;
+    if (!add_capture() || !add_store() || !add_scratch_store() ||
+        !gte_precision_scratch_store_pc_route_clamp(kScratchStorePc, kStoreInsn, 80, 576, -256, 496) ||
+        !add_copy(kScratchCopyRoutes[0])) return fail("Blast projection routes missing");
+    gte_precision_set_screen_warp_match([](uint32_t expected, uint32_t actual) -> int {
+        return disruptor::blast_wave::matches(BlastWaveMemory{}, expected, actual);
+    });
+    gte_test_seed_precise_projection(2, projected, 80 * 65536, 70 * 65536, kZ);
+    capture(kMfc2Pc, projected);
+    store(kStorePc, destination + 8u, warped);
+    if (gte_precision_load_word(destination + 8u, warped, nullptr, nullptr, nullptr))
+        return fail("a valid screen warp cannot be published without a committed write");
+    commit((destination + 12u) & 0x1FFFFFu);
+    store(kStorePc, destination + 8u, warped);
+    if (gte_precision_load_word(destination + 8u, warped, nullptr, nullptr, nullptr))
+        return fail("a valid screen warp needs a committed write at the same address");
+    commit(destination & 0x1FFFFFu);
+    store(kStorePc, destination, warped);
+    if (!lookup(destination, warped, 56 * 65536, 55 * 65536, kZ) || lookup(destination, projected))
+        return fail("the displaced vertex must retain the same depth at its actual packed location");
+    gte_test_seed_precise_projection(2, scratch_input, 70 * 65536, 70 * 65536, kZ);
+    capture(kMfc2Pc, scratch_input);
+    scratch_commit(kScratchFirst);
+    scratch_store(kScratchFirst, warped);
+    copy_read(kScratchCopyRoutes[0], kScratchFirst, warped);
+    commit((destination + 4u) & 0x1FFFFFu);
+    copy_store(kScratchCopyRoutes[0], destination + 4u, warped);
+    if (!lookup(destination + 4u, warped, 56 * 65536, 55 * 65536, kZ))
+        return fail("the split face must warp the coordinate after its stock guard-band clamp");
+    return 0;
+}
+
+struct TeleportWarpMemory {
+    uint32_t mode = 1u;
+    uint32_t word(uint32_t address) const {
+        if (address == 0x80071368u) return mode;
+        return address == 0x800717D8u ? 0xFFFFFFF8u : 0u;
+    }
+};
+
+int test_teleport_warp_retains_projection_depth() {
+    constexpr uint32_t projected = 0x009500CCu, warped = 0x009600CEu;
+    if (!disruptor::teleport_warp::matches(TeleportWarpMemory{}, projected, warped) ||
+        !disruptor::teleport_warp::matches(TeleportWarpMemory{}, 0x008B00C1u, 0x008B00C3u) ||
+        !disruptor::teleport_warp::matches(TeleportWarpMemory{}, 0x000F00AEu, 0x000E00AEu) ||
+        disruptor::teleport_warp::matches(TeleportWarpMemory{2u}, projected, warped) ||
+        disruptor::teleport_warp::matches(TeleportWarpMemory{3u}, projected, warped) ||
+        disruptor::teleport_warp::matches(TeleportWarpMemory{}, projected, warped + 1u))
+        return fail("teleport projection must match the game within its screen bounds");
+    constexpr uint32_t boundaries[] = {0x00780000u, 0x00780140u, 0x000000A0u, 0x00F000A0u};
+    for (const uint32_t boundary : boundaries)
+        if (disruptor::teleport_warp::matches(TeleportWarpMemory{}, boundary, boundary))
+            return fail("a coordinate on the screen boundary must not be warped");
+
+    reset_fixture();
+    constexpr uint32_t destination = 0x80004120u;
+    if (!add_capture() || !add_store() || !add_scratch_store() ||
+        !gte_precision_scratch_store_pc_route_clamp(kScratchStorePc, kStoreInsn, -256, 576, -256, 496) ||
+        !add_copy(kScratchCopyRoutes[0]))
+        return fail("teleport projection routes missing");
+    gte_precision_set_screen_warp_match([](uint32_t expected, uint32_t actual) -> int {
+        return disruptor::teleport_warp::matches(TeleportWarpMemory{}, expected, actual);
+    });
+    gte_test_seed_precise_projection(2, projected, 204 * 65536, 149 * 65536, kZ);
+    capture(kMfc2Pc, projected);
+    commit(destination & 0x1FFFFFu);
+    store(kStorePc, destination, warped);
+    scratch_commit(kScratchFirst);
+    scratch_store(kScratchFirst, warped);
+    copy_read(kScratchCopyRoutes[0], kScratchFirst, warped);
+    commit((destination + 4u) & 0x1FFFFFu);
+    copy_store(kScratchCopyRoutes[0], destination + 4u, warped);
+    if (!lookup(destination, warped, 206 * 65536, 150 * 65536, kZ) ||
+        !lookup(destination + 4u, warped, 206 * 65536, 150 * 65536, kZ))
+        return fail("both teleport paths must keep the original depth at the displaced position");
+    return 0;
+}
+
 }  // namespace
 
 int main() {
+    if (int rc = test_blast_warp_retains_projection_depth()) return rc;
+    if (int rc = test_teleport_warp_retains_projection_depth()) return rc;
     if (int rc = test_enhancement_packet_provenance()) return rc;
     if (int rc = test_two_arenas_keep_every_word()) return rc;
     if (int rc = test_registration_and_committed_store()) return rc;

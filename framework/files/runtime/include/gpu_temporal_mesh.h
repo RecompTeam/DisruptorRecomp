@@ -558,6 +558,23 @@ static inline GpuTemporalTwinEntry *gpu_temporal_twin_find(GpuTemporalTwinEntry 
     return &table[slot];
 }
 
+static inline void gpu_temporal_twin_index(GpuTemporalTwinEntry *faces, unsigned mask,
+                                          const GpuTemporalTriangle *prev, int prev_n) {
+    static const int zero[3] = {0, 0, 0};
+    for (int triangle = 0; triangle < prev_n; ++triangle) {
+        if (!prev[triangle].world || !prev[triangle].modelled) continue;
+        const uint64_t key = gpu_temporal_twin_key(&prev[triangle], zero);
+        GpuTemporalTwinEntry *entry = gpu_temporal_twin_find(faces, mask, key);
+        if (entry->key && !gpu_temporal_twin_same(&prev[entry->index], &prev[triangle], zero)) {
+            entry->count = 2;
+            continue;
+        }
+        entry->key = key;
+        entry->index = triangle;
+        ++entry->count;
+    }
+}
+
 /* Each pass uses a fresh claim number, followed by one for multiple claimants. */
 static inline int gpu_temporal_twin_count(GpuTemporalTwinEntry *table, unsigned mask,
                                           const GpuTemporalTriangle *prev,
@@ -587,18 +604,97 @@ static inline int gpu_temporal_twin_count(GpuTemporalTwinEntry *table, unsigned 
     return found;
 }
 
+typedef struct GpuTemporalTwinCandidate {
+    int shift[3], votes;
+} GpuTemporalTwinCandidate;
+
+static inline int gpu_temporal_twin_candidates(const GpuTemporalTriangle *prev, int prev_n,
+                                               const GpuTemporalTriangle *curr, int curr_n,
+                                               const int *pairs, GpuTemporalTwinCandidate *candidates) {
+    int count = 0;
+    for (int triangle = 0; triangle < curr_n; ++triangle) {
+        const int previous = pairs[triangle];
+        int proposed[3], known = -1;
+        if (previous < 0 || previous >= prev_n || !curr[triangle].modelled || !prev[previous].modelled) continue;
+        for (int axis = 0; axis < 3; ++axis)
+            proposed[axis] = prev[previous].model[0][axis] - curr[triangle].model[0][axis];
+        if (!gpu_temporal_twin_same(&prev[previous], &curr[triangle], proposed)) continue;
+        for (int index = 0; index < count && known < 0; ++index)
+            if (!memcmp(candidates[index].shift, proposed, sizeof proposed)) known = index;
+        if (known < 0 && count < GPU_TEMPORAL_TWIN_CANDIDATES) {
+            known = count++;
+            memcpy(candidates[known].shift, proposed, sizeof proposed);
+            candidates[known].votes = 0;
+        }
+        if (known >= 0) ++candidates[known].votes;
+    }
+    return count;
+}
+
+/* Preserve the full-key shift and pairs; painted fog may only recover free faces of the same static model. */
+static inline int gpu_temporal_fog_twins(GpuTemporalTwinEntry *faces, unsigned mask,
+                                         const GpuTemporalTriangle *prev, int prev_n,
+                                         const GpuTemporalTriangle *curr, int curr_n, int *pairs, int *trusted,
+                                         int *shift, int strict_twins, const int *camera_shift) {
+    const int known = strict_twins >= GPU_TEMPORAL_TWIN_MINIMUM;
+    if (!camera_shift || (known && memcmp(shift, camera_shift, 3 * sizeof(int)))) return 0;
+    const int minimum = known ? 1 : GPU_TEMPORAL_TWIN_MINIMUM;
+    int available = 0, recovered = 0;
+    for (int triangle = 0; triangle < curr_n && available < minimum; ++triangle)
+        available += pairs[triangle] < 0 && curr[triangle].world &&
+                     curr[triangle].modelled && curr[triangle].model_material != 0;
+    if (available < minimum) return 0;
+
+    const size_t total = (size_t)prev_n + (size_t)curr_n;
+    GpuTemporalTriangle *model = (GpuTemporalTriangle *)malloc(total * sizeof(*model));
+    int *slots = (int *)malloc((size_t)curr_n * sizeof(*slots));
+    if (!model || !slots) { free(model); free(slots); return 0; }
+    GpuTemporalTriangle *now = model + prev_n;
+    memcpy(model, prev, (size_t)prev_n * sizeof(*model));
+    memcpy(now, curr, (size_t)curr_n * sizeof(*model));
+    for (size_t index = 0; index < total; ++index) {
+        model[index].world = model[index].world && model[index].modelled && model[index].model_material != 0;
+        model[index].material = model[index].model_material;
+    }
+    for (int triangle = 0; triangle < curr_n; ++triangle) {
+        if (pairs[triangle] < 0) continue;
+        now[triangle].world = 0;
+        if (pairs[triangle] < prev_n) model[pairs[triangle]].world = 0;
+    }
+    memset(faces, 0, ((size_t)mask + 1u) * sizeof(*faces));
+    gpu_temporal_twin_index(faces, mask, model, prev_n);
+    gpu_temporal_twin_count(faces, mask, model, now, curr_n, camera_shift, NULL, slots, 1);
+    for (int triangle = 0; triangle < curr_n; ++triangle) {
+        if (slots[triangle] < 0) continue;
+        const GpuTemporalTriangle *before = &prev[faces[slots[triangle]].index];
+        if (before->material == curr[triangle].material || !gpu_temporal_camera_pair_valid(before, &curr[triangle]))
+            slots[triangle] = -1;
+        else ++recovered;
+    }
+    if (recovered >= minimum) {
+        for (int triangle = 0; triangle < curr_n; ++triangle) {
+            if (slots[triangle] < 0) continue;
+            pairs[triangle] = faces[slots[triangle]].index;
+            trusted[triangle] = 1;
+        }
+        memcpy(shift, camera_shift, 3 * sizeof(int));
+    } else recovered = 0;
+    free(slots);
+    free(model);
+    return recovered;
+}
+
 /* trusted: 1 may vote for the camera, 2 a twin under a second shift (moving object), 3 a rider. With twins, a modelled
  * face without one has no previous self. `shift` carries the last interval's in and this one's out. */
 static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int prev_n,
                                           const GpuTemporalTriangle *curr, int curr_n,
                                           const int *matches, int *pairs, int *trusted,
-                                          int *shift) {
+                                          int *shift, const int *fog_shift) {
     typedef struct { uint64_t material; int before, now, index, used; } Entry;
-    typedef struct { int shift[3], votes; } Candidate;
     static const int zero[3] = {0, 0, 0};
     Entry *table;
     GpuTemporalTwinEntry *faces;
-    Candidate candidates[GPU_TEMPORAL_TWIN_CANDIDATES];
+    GpuTemporalTwinCandidate candidates[GPU_TEMPORAL_TWIN_CANDIDATES];
     int candidate_count = 0, best_twins = 0, best_shift[3] = {0, 0, 0}, claim_pass = 0;
     unsigned mask = 1, face_mask = 1;
     for (int triangle = 0; triangle < curr_n; ++triangle) {
@@ -638,37 +734,8 @@ static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int p
     }
     free(table);
 
-    for (int triangle = 0; triangle < prev_n; ++triangle) {
-        GpuTemporalTwinEntry *entry;
-        if (!prev[triangle].world || !prev[triangle].modelled) continue;
-        const uint64_t key = gpu_temporal_twin_key(&prev[triangle], zero);
-        entry = gpu_temporal_twin_find(faces, face_mask, key);
-        if (entry->key && !gpu_temporal_twin_same(&prev[entry->index], &prev[triangle], zero)) {
-            entry->count = 2; /* two different faces under one key: neither can be a twin */
-            continue;
-        }
-        entry->key = key;
-        entry->index = triangle;
-        ++entry->count;
-    }
-    for (int triangle = 0; triangle < curr_n; ++triangle) {
-        const int previous = pairs[triangle];
-        int proposed[3], consistent = 1, known = -1;
-        if (previous < 0 || previous >= prev_n || !curr[triangle].modelled || !prev[previous].modelled) continue;
-        for (int axis = 0; axis < 3; ++axis)
-            proposed[axis] = prev[previous].model[0][axis] - curr[triangle].model[0][axis];
-        consistent = gpu_temporal_twin_same(&prev[previous], &curr[triangle], proposed);
-        if (!consistent) continue;
-        for (int index = 0; index < candidate_count && known < 0; ++index)
-            if (candidates[index].shift[0] == proposed[0] && candidates[index].shift[1] == proposed[1] &&
-                candidates[index].shift[2] == proposed[2]) known = index;
-        if (known < 0 && candidate_count < GPU_TEMPORAL_TWIN_CANDIDATES) {
-            known = candidate_count++;
-            memcpy(candidates[known].shift, proposed, sizeof(proposed));
-            candidates[known].votes = 0;
-        }
-        if (known >= 0) ++candidates[known].votes;
-    }
+    gpu_temporal_twin_index(faces, face_mask, prev, prev_n);
+    candidate_count = gpu_temporal_twin_candidates(prev, prev_n, curr, curr_n, pairs, candidates);
     /* No pair proposed a shift (fast turn, repeated textures): ask a few faces against each look-alike. */
     for (int triangle = 0, asked = 0; !candidate_count && triangle < curr_n && asked < 8; ++triangle) {
         if (!curr[triangle].world || !curr[triangle].modelled) continue;
@@ -752,6 +819,8 @@ static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int p
         best_twins = 0;
         shift[0] = shift[1] = shift[2] = 0;
     }
+    best_twins += gpu_temporal_fog_twins(faces, face_mask, prev, prev_n, curr, curr_n, pairs, trusted,
+                                        shift, best_twins, fog_shift);
     free(faces);
     return best_twins;
 }
@@ -1250,7 +1319,7 @@ static inline int gpu_temporal_mesh_prepare_scene(
         const int *matches, GpuTemporalTriangle *from,
         GpuTemporalMeshStats *stats,
         GpuTemporalTriangle *departed_from, GpuTemporalTriangle *departed_to, int *departed,
-        GpuTemporalCamera *prior, GpuTemporalMeshWorkspace *workspace) {
+        GpuTemporalCamera *prior, GpuTemporalMeshWorkspace *workspace, const int *fog_shift) {
     GpuTemporalMeshNode *nodes = NULL;
     uint64_t *major = NULL, *minor = NULL;
     int *order = NULL, *spare = NULL;
@@ -1338,7 +1407,7 @@ static inline int gpu_temporal_mesh_prepare_scene(
     }
 
     if (prior) memcpy(shift, prior->shift, sizeof(shift));
-    twins = gpu_temporal_mesh_pairs(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift);
+    twins = gpu_temporal_mesh_pairs(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift);
     gpu_temporal_mesh_sort(major, minor, order, spare, point_count);
     /* The world goes by a rider: a corner of one that meets a corner of the other is not welded to it. */
     for (int point = 0, last[2] = {-1, -1}; point < point_count; ++point) {
@@ -1424,6 +1493,14 @@ static inline int gpu_temporal_mesh_prepare_scene(
         stats->camera_inliers = has_camera ? camera.inliers : 0;
     }
     if (!has_camera) {
+        if (fog_shift) for (int triangle = 0; triangle < curr_n; ++triangle) {
+            const int previous = pairs[triangle];
+            if (trusted[triangle] == 1 && previous >= 0 && previous < prev_n &&
+                prev[previous].material != curr[triangle].material) {
+                pairs[triangle] = -1;
+                trusted[triangle] = 0;
+            }
+        }
         gpu_temporal_mesh_anchor_junctions(curr, vertex_count, nodes, edges, edge_count, links, stats);
     } else {
         for (int triangle = 0; triangle < prev_n; ++triangle) reverse[triangle] = -1;
@@ -1451,6 +1528,13 @@ static inline int gpu_temporal_mesh_prepare_scene(
             px -= prev[previous].x[vertex]; py -= prev[previous].y[vertex];
             dynamic = px * px + py * py >
                       GPU_TEMPORAL_CAMERA_TOLERANCE * GPU_TEMPORAL_CAMERA_TOLERANCE;
+        }
+        if (has_camera && dynamic && trusted[triangle] == 1 &&
+            prev[previous].material != curr[triangle].material) {
+            pairs[triangle] = -1;
+            trusted[triangle] = 0;
+            reverse[previous] = -1;
+            continue;
         }
         if (has_camera && dynamic && !trusted[triangle]) {
             const int rematched = gpu_temporal_camera_rematch_in(&prev_faces, prev, prev_n, &camera, &curr[triangle]);
@@ -1713,7 +1797,7 @@ static inline int gpu_temporal_mesh_prepare(
         const int *matches, GpuTemporalTriangle *from,
         GpuTemporalMeshStats *stats) {
     return gpu_temporal_mesh_prepare_scene(prev, prev_n, curr, curr_n, matches,
-                                           from, stats, NULL, NULL, NULL, NULL, NULL);
+                                           from, stats, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 #endif /* PSXRECOMP_GPU_TEMPORAL_MESH_H */

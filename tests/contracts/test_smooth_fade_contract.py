@@ -69,6 +69,46 @@ require(
     "Chemical Factory tint applies only to the river and has zero strength on its fully fogged palette row",
 )
 
+require(
+    "const int fortress = s_level_material_mission == 13;" in factory
+    and "psx_fortress_pool_atlas_index(page, u, v) >= 0 ? 2 : 0;" in factory
+    and "if (y < 6 || y >= 16 || index < 0 || index >= 27) return false;" in factory
+    and "side = 3; tile = 8 - index % 9; phase = index / 9;" in factory
+    and "int index = 15 + 9 * phase - tile;" in water_texel
+    and "cell = ivec2(36 + index / 10, 6 + index % 10);" in water_texel
+    and "v_clut.y < 240 ? 228 : 300" in factory
+    and renderer.count("water_clut_base(g_water_family)") == 2,
+    "Fortress converts only its pool's 27 cells to continuous coordinates and samples all phases in its own palette",
+)
+
+water_sample = factory.partition("vec3 factory_water_sample(")[2].partition("bool factory_water_color(")[0]
+edge_stretch = water_sample.partition('"  if (side != 3) {\\n"')[2].partition('"  }\\n"')[0]
+require(
+    '"  vec2 at = point - 0.5;\\n"' in water_sample
+    and "at = point - 0.65" in edge_stretch
+    and water_sample.count("at = point - 0.65") == 1,
+    "The world-aligned Fortress pool samples its continuous atlas without distorting every tile edge",
+)
+
+require(
+    "if (side == 3) index = fortress_water_index(pos, phase, index);" in water_texel
+    and "patch != 0 && (patch & 255) == index ? patch >> 8 : index" in factory
+    and "return col5(vram_at(v_clut.x + index, g_row));" in water_texel
+    and "fortress_water_patch_uniforms(s_tex_prog);" in renderer
+    and "fortress_water_patch_uniforms(p);" in presenter
+    and "fortress_water_patch_bind();" in presenter,
+    "The Fortress seam indices are conditional on the source and still use its current fog palette in both presenters",
+)
+
+packed_water_patch = factory.partition("static const uint16_t fortress_water_patch_entries[][2] = {")[2].partition(
+    "};"
+)[0]
+water_patch_slots = [int(index) for index in re.findall(r"\{\s*(\d+), 0x[0-9A-F]{4}u\}", packed_water_patch)]
+require(
+    bool(water_patch_slots) and water_patch_slots == sorted(set(water_patch_slots)) and water_patch_slots[-1] < 96 * 36,
+    "Fortress patch data has unique addresses inside the upload texture",
+)
+
 river_flow = factory.partition(pool)[2].partition(river_visibility)[0]
 river_speeds = re.findall(r"vec2\((-?\d+(?:\.\d+)?), (-?\d+(?:\.\d+)?)\) \* time", river_flow)
 require(
@@ -180,23 +220,19 @@ require(
     in saved
     and "s.has_occlusion_strength || s.has_smooth_fade ||" in saved
     and '    {"disruptor.smooth_fade", Page::enhancements},\n' in launcher,
-    "the fade is a saved setting that starts on, needs geometry correction and stands on the launcher's Enhancements page",
+    "older files and replay profiles still support the smooth fade key",
 )
 require(
-    '    const bool fade_applies = applies("disruptor.smooth_fade");\n'
-    "    if (!fade_applies) ImGui::BeginDisabled();\n"
-    '    if (option_toggle("disruptor.smooth_fade", &smooth_fade)) {\n'
-    "        gl_renderer_set_smooth_fade(smooth_fade ? 1 : 0);\n"
-    "        mark_smooth_fade(smooth_fade);\n"
+    'option_toggle("disruptor.smooth_fade"' not in menu
+    and "key == smooth_fade_key" in options
+    and "!settings::always_enabled(key)" in launcher
+    and "    if (!replay || !settings.has_smooth_fade) {\n"
+    "        settings.has_smooth_fade = true;\n"
+    "        settings.smooth_fade = true;\n"
     "    }\n"
-    "    if (!fade_applies) ImGui::EndDisabled();\n"
-    in enhancements
-    and "smooth_fade" not in read("src/game/ui/menu/tab_experimental.cpp")
-    and "    if (settings.has_smooth_fade) gl_renderer_set_smooth_fade(settings.smooth_fade ? 1 : 0);\n" in menu
-    and '    if (changed("disruptor.smooth_fade"))\n        gl_renderer_set_smooth_fade(pending.smooth_fade ? 1 : 0);\n'
-    in menu
-    and menu.count('option_toggle("disruptor.smooth_fade"') == 1,
-    "the Experimental tab switches the fade at once and stages it for saving, and a start with the setting saved applies it",
+    "    gl_renderer_set_smooth_fade(settings.smooth_fade);\n"
+    in menu,
+    "the fade is automatic in the game and absent from both menus, with a recorded choice still available to capsule playback",
 )
 require(
     '    "uniform vec4 u_dissolve;' in renderer

@@ -87,9 +87,6 @@ add_library(disruptor-launcher-model STATIC
     "${PROJECT_SOURCE_DIR}/src/game/settings/user_folder.cpp"
     "${PROJECT_SOURCE_DIR}/src/game/settings/game_mark.cpp")
 target_include_directories(disruptor-launcher-model PUBLIC "${PROJECT_SOURCE_DIR}/src")
-if(DISRUPTOR_DEV_TOOLS)
-    target_compile_definitions(disruptor-launcher-model PUBLIC DISRUPTOR_DEV_TOOLS=1)
-endif()
 target_link_libraries(disruptor-launcher-model PUBLIC
     disruptor-disc-import disruptor-launcher-config disruptor-achievements-launcher
     $<$<BOOL:${WIN32}>:shell32 ole32 advapi32 user32>)
@@ -323,7 +320,7 @@ if(BUILD_TESTING)
 
     add_executable(disruptor-launcher-platform-test "${PROJECT_SOURCE_DIR}/tests/unit/launcher_platform_test.cpp")
     target_link_libraries(disruptor-launcher-platform-test PRIVATE disruptor-launcher-model)
-    add_test(NAME disruptor_launcher_platform COMMAND disruptor-launcher-platform-test)
+    add_test(NAME disruptor_launcher_platform COMMAND disruptor-launcher-platform-test --launcher $<TARGET_FILE:disruptor-launcher>)
 
     add_executable(disruptor-launcher-report-test "${PROJECT_SOURCE_DIR}/tests/unit/launcher_report_test.cpp")
     target_link_libraries(disruptor-launcher-report-test PRIVATE disruptor-launcher-model)

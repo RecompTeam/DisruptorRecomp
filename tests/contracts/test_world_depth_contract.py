@@ -148,40 +148,13 @@ require(
     "an in-between frame draws the world by the same margin, and a corner without a depth is far while world faces follow it",
 )
 
-enhancements = between(menu, "void draw_enhancements_tab() {", "const char *cheat_result_message(")
 require(
-    """    bool by_depth = gl_renderer_world_depth() != 0;
-    const bool depth_applies = applies("disruptor.depth_sorted_world");
-    if (!depth_applies) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.depth_sorted_world", &by_depth)) {
-        gl_renderer_set_world_depth(by_depth ? 1 : 0);
-        mark_world_depth(by_depth);
-    }
-    if (!depth_applies) ImGui::EndDisabled();
-"""
-    in enhancements
-    and menu.count('option_toggle("disruptor.depth_sorted_world"') == 1
-    and enhancements.count("ImGui::BeginDisabled()") == enhancements.count("ImGui::EndDisabled()"),
-    "the setting is on the Enhancements tab alone, greyed without geometry correction, applied and staged when changed",
-)
-
-require(
-    "    std::set<const Option *> changed;\n" in menu
-    and 'void mark_world_depth(bool value) { mark("disruptor.depth_sorted_world", value); }\n' in menu
-    and STAGED in menu
-    and MERGED in menu
-    and '    toggle<&Settings::has_depth_sorted_world, &Settings::depth_sorted_world>(\n        "disruptor.depth_sorted_world",'
-    in options
-    and """    if (settings.has_depth_sorted_world && !env_override_present("PSX_GL_WORLD_DEPTH"))
-        gl_renderer_set_world_depth(settings.depth_sorted_world ? 1 : 0);
-"""
-    in menu
-    and """    if (changed("disruptor.depth_sorted_world"))
-        gl_renderer_set_world_depth(pending.depth_sorted_world ? 1 : 0);
-"""
-    in menu,
-    "a change is staged as an option of the shared table, merged into the file's settings, applied at the next start unless the "
-    "environment decides, and applied when another run saved it",
+    'option_toggle("disruptor.depth_sorted_world"' not in menu
+    and 'key == "disruptor.depth_sorted_world"' in options
+    and "!settings::always_enabled(key)" in launcher
+    and '(!replay || settings.has_depth_sorted_world) && !env_override_present("PSX_GL_WORLD_DEPTH")' in menu
+    and "gl_renderer_set_world_depth(!replay || settings.depth_sorted_world)" in menu,
+    "the improvement is on in the ordinary game, with saved replay and explicit environment overrides supported",
 )
 
 require(
@@ -204,7 +177,7 @@ row = between(options, '"disruptor.depth_sorted_world", "Depth-sorted world", 1,
 require(
     row.endswith("needs_geometry")
     and "constexpr const char* needs_geometry[] = {geometry_key};\n" in options
-    and options.count('"disruptor.depth_sorted_world"') == 1
+    and options.count('"disruptor.depth_sorted_world"') == 2
     and launcher.count('"disruptor.depth_sorted_world"') == 1
     and '    {"disruptor.depth_sorted_world", Page::enhancements},\n' in launcher,
     "the launcher offers it on the Enhancements page, on by default and only with geometry correction",
@@ -330,10 +303,10 @@ require(
 )
 require(
     "    if (!t || t->stamp != (uint32_t)s_frame_count || !(reach > 0.0f)) return;\n" in gpu
-    and "            gr_set_temporal_sprite_ground(noted ? noted->ground : 0.0f, noted ? noted->reach : 0.0f);\n"
-    "            gr_set_temporal_sprite(sprite_depth, sides);\n"
-    in gpu
-    and "    t->light = t->ground = t->reach = 0.0f;\n" in gpu
+    and "            gr_set_temporal_sprite_ground(noted ? noted->ground : 0.0f, noted ? noted->reach : 0.0f);\n" in gpu
+    and "const float draw_depth = temporal_sprite_draw_depth(noted, sprite_depth);" in gpu
+    and "            gr_set_temporal_sprite(draw_depth, sides);\n" in gpu
+    and "    t->ground = t->reach = 0.0f;\n" in gpu
     and "            vp[24] = sprite ? s_sprite_ground[0] : 0.0f;\n            vp[25] = sprite ? s_sprite_ground[1] : 0.0f;\n"
     "            vp[26] = sprite ? s_sprite_depth : 0.0f;\n"
     in renderer

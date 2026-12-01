@@ -20,7 +20,11 @@
 #include "game/input/mouse_aim.h"
 
 #include "cpu_state.h"
+#include "game/input/menu_rows.h"
+#include "game/input/weapon_list.h"
+#include "game/session/menu_mouse.h"
 #include "game/session/weapon_load.h"
+#include "game/settings/game_user_settings.h"
 #include "lockstep.h"
 #include "mod_plugins.h"
 #include "psx_netplay.h"
@@ -35,6 +39,10 @@
 
 extern "C" void gpu_geometry_camera_projection_center_y_set(double center_y);
 extern "C" double gpu_geometry_camera_projection_center_y_get(void);
+extern "C" void gpu_geometry_camera_projection_focal_scale_set(double scale);
+extern "C" void gpu_geometry_camera_projection_end(void);
+extern "C" int gpu_geometry_correction_enabled(void);
+extern "C" int gpu_sprite_placement_available(void);
 
 namespace {
 
@@ -44,18 +52,17 @@ constexpr uint32_t kRendererRestoreOpcode = 0x8FBF016Cu;
 
 constexpr uint32_t kCurrentHealth = 0x80077660u;
 constexpr uint32_t kMaximumHealth = 0x80077664u;
-constexpr uint32_t kSceneMode = 0x8007145Cu;
+constexpr uint32_t kSceneMode = disruptor::menu_rows::kPauseState;
 constexpr uint32_t kGameMode = 0x800716F0u;  /* gp+0x5A4: 3 while the menu's demo plays */
 constexpr uint8_t kDemoMode = 3u;
-constexpr uint32_t kMenuState = 0x800715FCu;
-constexpr uint8_t kMainMenu = 0x18u;  /* the main menu runs in scene mode 0 too */
 constexpr uint32_t kPlayerPointer = 0x80071714u;
 constexpr uint32_t kAimTargetPointer = 0x80071560u;
 constexpr uint32_t kPlayerInactiveOffset = 0x7Fu;
 
 constexpr int kNeutralCenterY = 120;
 constexpr int32_t kNeutralCenter16 = kNeutralCenterY << 16;
-constexpr double kProjectionH = 160.0;
+constexpr uint8_t kGteProjectionDistance = 26u;
+constexpr double kProjectionH = PSXRecompV4::kDisruptorReferenceFocalLength;
 constexpr double kFullTurnUnits = 256.0;
 constexpr double kMaximumPitchUnits = 22.0;
 constexpr double kPi = 3.14159265358979323846264338327950288;
@@ -115,6 +122,8 @@ std::atomic<int32_t> g_effective_center16{kNeutralCenter16};
 std::atomic<int> g_effective_active{0};
 std::atomic<int> g_free_aim{0};
 std::atomic<uint32_t> g_live_frames{0};
+std::atomic<int> g_field_of_view{PSXRecompV4::kDisruptorFovOriginal};
+uint16_t g_original_focal = 0, g_world_focal = 0;
 
 bool comparator_active() {
     /* The optional differential checker runs a compiled RECORD pass followed
@@ -171,9 +180,8 @@ int32_t center16_for_pitch(double pitch) {
         (static_cast<double>(kNeutralCenterY) + kProjectionH * std::tan(radians)) * 65536.0));
 }
 
-/* The whole row the game's own projection literals take. */
-int center_for_pitch(double pitch) {
-    return static_cast<int>((static_cast<int64_t>(center16_for_pitch(pitch)) + 0x8000) >> 16);
+int center_row(int32_t center16) {
+    return static_cast<int>((static_cast<int64_t>(center16) + 0x8000) >> 16);
 }
 
 double slope_of(int32_t center16) {
@@ -202,17 +210,19 @@ void publish_neutral(CPUState *cpu, bool host) {
     if (cpu) gte_write_ctrl(cpu, 25u, static_cast<uint32_t>(kNeutralCenter16));
 }
 
-void publish_pitch(CPUState *cpu, double pitch) {
+void publish_pitch(CPUState *cpu, double pitch, double focal_scale) {
     if (!cpu || comparator_active()) return;
 
     pitch = clamp_pitch(pitch);
-    const int32_t center16 = center16_for_pitch(pitch);
+    const int32_t original_center = center16_for_pitch(pitch);
+    const int32_t center16 = focal_scale == 1.0 ? original_center :
+        kNeutralCenter16 + static_cast<int32_t>(std::llround((original_center - kNeutralCenter16) * focal_scale));
     if (center16 == kNeutralCenter16) {
         publish_neutral(cpu, true);
         return;
     }
-    const int center = center_for_pitch(pitch);
-    const double slope = slope_of(center16);
+    const int center = center_row(center16);
+    const double slope = slope_of(original_center);
 
     g_effective_pitch.store(pitch, std::memory_order_relaxed);
     g_effective_slope.store(slope, std::memory_order_relaxed);
@@ -224,16 +234,45 @@ void publish_pitch(CPUState *cpu, double pitch) {
     give_gpu_center(static_cast<double>(center16) / 65536.0);
 }
 
+void restore_world_focal(CPUState *cpu) {
+    if (!g_original_focal) return;
+    gpu_geometry_camera_projection_end();
+    if (static_cast<uint16_t>(cpu->gte_ctrl[kGteProjectionDistance]) == g_world_focal)
+        gte_write_ctrl(cpu, kGteProjectionDistance, g_original_focal);
+    g_original_focal = 0;
+}
+
+double set_world_focal(CPUState *cpu) {
+    const int field_of_view = g_field_of_view.load(std::memory_order_relaxed);
+    const auto original = static_cast<uint16_t>(cpu->gte_ctrl[kGteProjectionDistance]);
+    if (field_of_view == PSXRecompV4::kDisruptorFovOriginal || original == 0u ||
+        !gpu_geometry_correction_enabled() || !gpu_sprite_placement_available())
+        return 1.0;
+    const uint8_t scene = psx_mod_read_byte(kSceneMode);
+    const bool world_visible = scene == 0u || scene == disruptor::weapon_list::kWeaponList ||
+                               scene == disruptor::weapon_list::kPsionicList || scene == disruptor::menu_rows::kPaused;
+    if (!world_visible || psx_mod_read_byte(kGameMode) == kDemoMode || disruptor_front_end_shown()) return 1.0;
+    const int scaled = PSXRecompV4::disruptor_fov_focal_length(original, field_of_view);
+    g_world_focal = static_cast<uint16_t>(std::clamp(scaled, 1, 65535));
+    g_original_focal = original;
+    gte_write_ctrl(cpu, kGteProjectionDistance, g_world_focal);
+    return static_cast<double>(g_world_focal) / original;
+}
+
 void renderer_entry(CPUState *cpu, uint32_t address) {
     if (!cpu || address != kRendererEntry || comparator_active()) return;
+    restore_world_focal(cpu);
     if (!plausible_live_gameplay()) {
+        gpu_geometry_camera_projection_focal_scale_set(1.0);
         publish_neutral(cpu, true);
         return;
     }
+    const double focal_scale = set_world_focal(cpu);
+    gpu_geometry_camera_projection_focal_scale_set(focal_scale);
     g_live_frames.fetch_add(1, std::memory_order_relaxed);
     disruptor_mouse_late_tilt();
     publish_pitch(cpu,
-                  g_requested_pitch.load(std::memory_order_acquire));
+                  g_requested_pitch.load(std::memory_order_acquire), focal_scale);
 }
 
 const CenterSite *find_center_site(uint32_t pc, uint32_t opcode) {
@@ -266,19 +305,21 @@ int64_t signed_register(const CPUState *cpu, uint8_t index) {
 }
 
 void widen_vertical_cull(CPUState *cpu, const CullSite& site) {
-    if (!g_effective_active.load(std::memory_order_acquire) ||
+    const double extra_view = g_original_focal > g_world_focal
+        ? static_cast<double>(g_original_focal) / g_world_focal - 1.0 : 0.0;
+    if ((!g_effective_active.load(std::memory_order_acquire) && extra_view == 0.0) ||
         !plausible_live_gameplay()) {
         return;
     }
     const double slope =
         std::abs(g_effective_slope.load(std::memory_order_relaxed));
-    if (slope == 0.0) return;
+    if (slope == 0.0 && extra_view == 0.0) return;
 
     const int64_t depth = signed_register(cpu, site.depth_register);
     const int64_t native_bound = depth +
         (site.depth_register == 20u ? 64 : 0);
     const int64_t margin = static_cast<int64_t>(std::llround(
-        std::abs(static_cast<double>(depth)) * slope));
+        std::abs(static_cast<double>(depth)) * slope + std::abs(static_cast<double>(native_bound)) * extra_view));
     const int64_t widened_bound = native_bound + margin;
     const int64_t vertical = signed_register(cpu, site.vertical_register);
     const int64_t compared_vertical = site.negative_side ? -vertical : vertical;
@@ -298,15 +339,15 @@ int16_t saturated_half(int64_t value) {
     return static_cast<int16_t>(value);
 }
 
+bool player_combat_active() {
+    return plausible_live_gameplay() && psx_mod_read_byte(kSceneMode) == 0u &&
+           psx_mod_read_byte(kGameMode) != kDemoMode && !disruptor_front_end_shown();
+}
+
 void adjust_projectile(CPUState *cpu) {
     const double projectile_slope = slope_of(center16_for_pitch(g_requested_pitch.load(std::memory_order_acquire)));
     const bool free_aim = g_free_aim.load(std::memory_order_relaxed) != 0;
-    if ((projectile_slope == 0.0 && !free_aim) || !plausible_live_gameplay()) return;
-    /* The shots of the player in control only: not the demo's, nor any outside play. */
-    if (psx_mod_read_byte(kSceneMode) != 0u || psx_mod_read_byte(kGameMode) == kDemoMode ||
-        psx_mod_read_byte(kMenuState) == kMainMenu) {
-        return;
-    }
+    if ((projectile_slope == 0.0 && !free_aim) || !player_combat_active()) return;
     /* With a target the game raised the shot to the target's height (0x8002E2CC, 0x8002EA74): free aim takes the look. */
     const bool aimed = psx_mod_read_word(kAimTargetPointer) != 0u;
     if (aimed && !free_aim) return;
@@ -327,11 +368,6 @@ void adjust_projectile(CPUState *cpu) {
     if (adjusted == stored_y) return;
     psx_mod_write_half(entity + kVelocityYOffset,
                        static_cast<uint16_t>(adjusted));
-}
-
-bool player_combat_active() {
-    return plausible_live_gameplay() && psx_mod_read_byte(kSceneMode) == 0u &&
-           psx_mod_read_byte(kGameMode) != kDemoMode && psx_mod_read_byte(kMenuState) != kMainMenu;
 }
 
 void rank_aim_target(CPUState *cpu, uint32_t) {
@@ -578,6 +614,15 @@ extern "C" int disruptor_vertical_camera_input_allowed(void) {
     return plausible_live_gameplay() ? 1 : 0;
 }
 
+extern "C" void disruptor_field_of_view_set(int percent) {
+    g_field_of_view.store(std::clamp(percent, PSXRecompV4::kDisruptorFovMinimum, PSXRecompV4::kDisruptorFovMaximum),
+                          std::memory_order_relaxed);
+}
+
+extern "C" int disruptor_field_of_view_get(void) {
+    return g_field_of_view.load(std::memory_order_relaxed);
+}
+
 extern "C" void disruptor_vertical_camera_instruction_hook(
         CPUState *cpu, uint32_t pc, uint32_t instruction, int phase) {
     if (!cpu || comparator_active()) return;
@@ -586,6 +631,8 @@ extern "C" void disruptor_vertical_camera_instruction_hook(
     if (phase != DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION) return;
 
     if (pc == kRendererRestore && instruction == kRendererRestoreOpcode) {
+        /* The presenter keeps this frame's focal scale after the guest's world draw. */
+        restore_world_focal(cpu);
         publish_neutral(cpu, false);
         return;
     }

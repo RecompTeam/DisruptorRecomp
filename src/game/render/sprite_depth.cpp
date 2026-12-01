@@ -29,6 +29,7 @@
 
 #include "cpu_state.h"
 #include "gpu.h"
+#include "gpu_ddgi.h"
 #include "gpu_temporal_sprite.h"
 #include "gte_precision.h"
 #include "lockstep.h"
@@ -62,6 +63,10 @@ constexpr uint32_t kReciprocals = 0x80057E98u;  /* 65536 / n in 16 bits, a table
 constexpr uint32_t kCameraHeight = 0x800775D0u;
 constexpr uint32_t kActorSerial = 20u;    /* 0x80026BE8 and 0x80031B78 store the allocation counter here */
 constexpr uint32_t kActorFloor = 40u;     /* a halfword of the actor ($s5) the shadow block 0x8003D2FC hangs its shadow from */
+constexpr uint32_t kActorFacing = 0x49u;
+constexpr uint32_t kFacingSine = 0x80057798u, kFacingCosine = 0x80057998u;
+constexpr uint8_t kPickupGpr = 20u;
+constexpr uint32_t kPickupType = 0xAu, kPickupWeaponLimit = 10u;  /* 0x80033E88 reads this byte to grant a weapon */
 constexpr uint32_t kShadowDrop = 244u;    /* a word of the actor's type ($s6): how far under it the shadow lies */
 constexpr uint8_t kActorGpr = 21u;
 constexpr uint8_t kActorTypeGpr = 22u;
@@ -70,6 +75,9 @@ constexpr uint32_t kLoadedMission = 0x80071518u;
 constexpr uint32_t kShadowPacketSite = 0x8003D488u;
 constexpr uint32_t kEffectPacketSite = 0x8003C848u;
 constexpr uint8_t kShotRecordGpr = 19u; /* $s3: the shot the draw 0x8003C000 is at, from 0x8003C03C to 0x8003CAF4 */
+constexpr uint32_t kShotgunFireFrame = 64u;
+constexpr uint32_t kActorFirstShot = 0x84u; /* the attack checks this type field at 0x800297DC */
+constexpr float kShotgunMuzzleU = 0.10f, kShotgunMuzzleV = 0.50f;
 constexpr uint32_t kWarped = 1u;
 constexpr int32_t kLargest = 0x1FF;  /* the game caps a side here and rescales the other */
 constexpr int64_t kTaken = 3 * kOne / 2;  /* the renderer takes a size this far over its packet's, an effect's two cuts can leave more */
@@ -162,6 +170,9 @@ struct Sprite {
     std::optional<int32_t> ground;
     std::array<float, 4> pose{};
     uint32_t pose_actor = 0;
+    float muzzle_power = 0.0f;
+    std::array<float, 2> contact_axis{};
+    GpuDdgiContact contact = GPU_DDGI_CONTACT_ROUND;
 };
 
 struct Box {
@@ -301,6 +312,24 @@ struct Effect {
     return cpu.read_word(data + ((size / 2u) & ~3u));
 }
 
+[[nodiscard]] bool matches_picture(const CPUState &cpu, uint32_t picture, uint32_t packed,
+                                   const disruptor::soldier_pose::Pose &pose) {
+    return packed == pose.packed_size_and_duration && cpu.read_byte(picture + 8u) == pose.width &&
+           cpu.read_byte(picture + 9u) == pose.height && picture_signature(cpu, picture, packed) == pose.middle_word;
+}
+
+[[nodiscard]] float shotgun_muzzle_power(const CPUState &cpu, uint32_t actor, uint32_t pictures, uint32_t first_packed) {
+    const uint32_t remaining = cpu.read_byte(actor + 0x3Cu);
+    if (remaining < 3u || remaining > 6u || cpu.read_word(cpu.gpr[kActorTypeGpr] + kActorFirstShot) != kShotgunFireFrame)
+        return 0.0f;
+    constexpr disruptor::soldier_pose::Pose firing{0x06001388u, 0xFABFBF37u, 58, 162, {}, {}};
+    const uint32_t picture = pictures + 20u * kShotgunFireFrame;
+    if (!matches_picture(cpu, pictures, first_packed, disruptor::soldier_pose::poses.front()) ||
+        !matches_picture(cpu, picture, cpu.read_word(picture + 4u), firing)) return 0.0f;
+    constexpr std::array<float, 4> power_by_remaining_tick{4750.0f, 9500.0f, 19000.0f, 38000.0f};
+    return power_by_remaining_tick[remaining - 3u];
+}
+
 [[nodiscard]] uint32_t pose_actor_id(const CPUState& cpu, uint32_t actor) {
     const auto mission = static_cast<uint32_t>(cpu.read_byte(kLoadedMission)) & 15u;
     const uint32_t serial = cpu.read_half(actor + kActorSerial);
@@ -337,6 +366,10 @@ struct Effect {
                              .width = scaled(extent->wide, sprite.depth),
                              .height = scaled(extent->tall, sprite.depth),
                              .shadow = false};
+        if (funnel.size == Size::Bytes && 2 * extent->wide >= 3 * extent->tall &&
+            cpu.read_byte(cpu.gpr[kPickupGpr] + kPickupType) < kPickupWeaponLimit) {
+            sprite.contact = GPU_DDGI_CONTACT_WEAPON;
+        }
     }
     /* Only where the game lays a shadow (0x8003D23C) is its drop the way down to the ground. */
     if (const int32_t drop = funnel.size == Size::Body && readable(cpu)
@@ -351,8 +384,12 @@ struct Effect {
         const auto actor = cpu.gpr[kActorGpr];
         const auto kind = cpu.read_byte(actor + 0x3Au);
         const auto pictures = cpu.read_word(cpu.gpr[kActorTypeGpr]);
-        const uint32_t frame = cpu.read_byte(actor + 0x3Bu) + (cpu.gpr[16] & 0xFFu);
+        const uint32_t animation = cpu.read_byte(actor + 0x3Bu);
+        const uint32_t frame = animation + (cpu.gpr[16] & 0xFFu);
         const uint32_t first_packed = cpu.read_word(pictures + 4u);
+        if (kind == 4u && animation == kShotgunFireFrame && frame == animation &&
+            first_packed == disruptor::soldier_pose::poses.front().packed_size_and_duration)
+            sprite.muzzle_power = shotgun_muzzle_power(cpu, actor, pictures, first_packed);
         const bool red_flyer = first_packed == disruptor::soldier_pose::red_flyer_first.packed_size_and_duration;
         const bool flyer_attack = red_flyer && kind == 4u && frame >= 48u &&
                                   frame - 48u < disruptor::soldier_pose::red_flyer_attack.size();
@@ -413,8 +450,16 @@ struct Effect {
         if (triton_guard || ((first == &beast_first || first_packed == first->packed_size_and_duration) &&
             cpu.read_byte(pictures + 8u) == first->width && cpu.read_byte(pictures + 9u) == first->height &&
             picture_signature(cpu, pictures, first_packed) == first->middle_word)) {
-            const bool keep = preserve_art || (first == &visor_first ? kind == 7u : first != &robot_first);
+            const bool keep = preserve_art || kind == 7u || (first != &robot_first && first != &visor_first);
             sprite.pose_actor = pose_actor_id(cpu, actor) | (keep ? GPU_TEMPORAL_SPRITE_KEEP_ART : 0u);
+            if (first == &disruptor::soldier_pose::chemical_fly_first) sprite.contact = GPU_DDGI_CONTACT_FLYER;
+        }
+        if (kind == 7u || kind == 8u) sprite.contact = GPU_DDGI_CONTACT_BODY;
+        if (sprite.contact != GPU_DDGI_CONTACT_ROUND) {
+            const uint32_t offset = 2u * cpu.read_byte(actor + kActorFacing);
+            // The actor's movement uses cosine for the first floor coordinate and sine for the second.
+            sprite.contact_axis = {static_cast<int16_t>(cpu.read_half(kFacingCosine + offset)) / 256.0f,
+                                   static_cast<int16_t>(cpu.read_half(kFacingSine + offset)) / 256.0f};
         }
     }
     return sprite;
@@ -924,6 +969,10 @@ extern "C" void disruptor_sprite_depth_packet(
     }
     if (packet_site == kDeferredPacketSite && (sprite.pose_actor || sprite.pose != std::array<float, 4>{}))
         gpu_temporal_pose_sprite(packet, sprite.pose.data(), sprite.pose_actor);
+    if (packet_site == kDeferredPacketSite && sprite.muzzle_power > 0.0f)
+        gpu_ddgi_muzzle_sprite(packet, kShotgunMuzzleU, kShotgunMuzzleV, sprite.muzzle_power);
+    if (sprite.contact != GPU_DDGI_CONTACT_ROUND && packet_site != kShadowPacketSite)
+        gpu_ddgi_contact_sprite(packet, sprite.contact, sprite.contact_axis.data());
     if (!sprite.place) return;
     gpu_temporal_place_sprite(packet, sprite.place->x, sprite.place->dy);
     if (sprite.shape) {

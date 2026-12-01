@@ -7,7 +7,7 @@
 
 /* EXIT under CREDITS on the main menu: three words patched in game.toml give it a ninth item, which gets the word, and
  * choosing it closes the window as its close button does, where the game would open screen 9, the death screen.
- * MEMORY CARD OPTIONS and CONTROLLER OPTIONS are not drawn and the cursor steps over them: the launcher has the keys. */
+ * The launcher holds the options from the three hidden rows. */
 namespace disruptor::main_menu_exit {
 
 inline constexpr uint32_t kHandler = 0x8001C044u;   /* a0: the buttons pressed this frame */
@@ -20,7 +20,7 @@ inline constexpr uint32_t kChoose = 0x09E0u; /* Start, Select, Square, Cross, Ci
 inline constexpr uint32_t kItems = 9u;
 inline constexpr uint32_t kExit = 8u;
 inline constexpr uint32_t kFirstHidden = 4u; /* MEMORY CARD OPTIONS */
-inline constexpr uint32_t kLastHidden = 5u;  /* CONTROLLER OPTIONS */
+inline constexpr uint32_t kLastHidden = 6u;  /* GENERAL OPTIONS */
 inline constexpr uint32_t kRowStep = 18u;    /* 0x8001C170 */
 /* The button layout, 0 the launcher's. A save carries it, and a state taken after a change under CONTROLLER OPTIONS
  * has the change mark set, which keeps a loaded save's layout off: both are put back at the menu. */
@@ -39,8 +39,8 @@ constexpr bool hidden(uint32_t item) { return item >= kFirstHidden && item <= kL
 /* Off a hidden item the way the game's own move came onto it: Down reaches the first, Up the last. A cursor a save
  * state left there goes the same way. */
 constexpr uint32_t placed(uint32_t cursor) {
-    if (cursor == kFirstHidden) return kLastHidden + 1u;
     if (cursor == kLastHidden) return kFirstHidden - 1u;
+    if (hidden(cursor)) return kLastHidden + 1u;
     return cursor;
 }
 

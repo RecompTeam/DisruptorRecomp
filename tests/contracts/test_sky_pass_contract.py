@@ -46,11 +46,13 @@ require(
 
 vertex = between(renderer, "static const char *TEX_VS =", "static const char *TEX_FS =")
 require(
-    '"  if (want >= 0 && (placed || tilted || extended) && u_sky.x > 0.5 && v_depth == 1 && (u_sky_irregular == 0 || tilted || extended)) {\\n"'
+    "(want >= 0 && (placed || tilted || extended || rescaled) && (u_sky.x > 0.5 || rescaled) && v_depth == 1 &&"
     in vertex
+    and "(u_sky_irregular == 0 || tilted || extended || rescaled)" in vertex
     and '"  int want = int(abs(a_sky_column) + 0.5) - 1;\\n"' in vertex
     and '"  bool tilted = u_sky_frame.w != 0.0;\\n"' in vertex
-    and '"  bool extended = u_sky_shape.w != 0 || u_sky_grown.y > 0;\\n"' in vertex
+    and '"  bool extended = u_sky_shape.w != 0 || u_sky_grown.y > 0 || u_sky_grown.z == 2;\\n"' in vertex
+    and '"  bool rescaled = u_sky_focal_scale != 1.0;\\n"' in vertex
     and '"uniform ivec3 u_sky_grown;\\n"' in vertex
     and vertex.count("v_sky_on = 0;") == 1
     and '"      if (i == k ? want >= 0 && k % u_sky_shape.y != want : want < 0 || u_sky_irregular != 0) continue;'
@@ -64,8 +66,8 @@ require(
     and "float((k / u_sky_shape.y) * u_sky_shape.z + at.y - cell.y) + a_uv.y - float(w0)" in vertex
     and "+ a_uv.x + (placed ? a_q : 0.0) - float(u0)" in vertex
     and "p.y - u_sky_frame.y);" in vertex,
-    "a placed tile's corner, or one with tilt or an extension, finds its cell from its first texel in the column the tile "
-    "tells first, an irregular table's only there with tilt or an extension, a block the column holds twice by its frame row, and "
+    "a placed tile's corner, or one with tilt, an extension or a new focal length, finds its cell from its first texel "
+    "in the column the tile tells first, a block the column holds twice by its frame row, and "
     "tells the panorama coordinate it shows, a placed one's slide included, and how far it stands from the projection centre",
 )
 
@@ -90,12 +92,11 @@ require(
     and "texelFetch(u_sky_ext, ivec2(u, max(u_sky_grown.x - u_sky_grown.y + v, 0)), 0).r" in texel
     and '"  v = clamp(v, 0, u_sky_shape.x * u_sky_shape.z - 1);\\n"' in texel
     and '"  return vram_at(v_clut.x + ((px >> ((u & 1) * 8)) & 0xFF), g_row);\\n"' in texel
-    and '"    float phi = atan(v_sky.z / u_sky_frame.z);\\n"' in sample
-    and '"    at.x += u_sky.y * phi - v_sky.z * u_sky.w / u_sky_frame.z;\\n"' in sample
-    and '"  if (u_sky.x > 1.5 && u_sky_frame.z > 0.0) {\\n"' in sample
-    and '"  } else if (u_sky.z != 1.0 && u_sky_frame.z > 0.0) {' in sample
-    and '"    at.x += v_sky.z * u_sky.w / u_sky_frame.z * (u_sky.z - 1.0);\\n"' in sample
-    and '"    at.y += v_sky.w * (u_sky.z - 1.0);\\n"' in sample
+    and "float phi = atan(v_sky.z / u_sky_frame.z);" in sample
+    and "at.x += u_sky.y * phi - v_sky.z * u_sky.w / u_sky_frame.z * u_sky_focal_scale;" in sample
+    and "bool angular = u_sky.x > 1.5;" in sample
+    and "at.x += v_sky.z * u_sky.w / u_sky_frame.z * (scale - u_sky_focal_scale);" in sample
+    and "at.y += v_sky.w * (scale / u_sky_focal_scale - 1.0);" in sample
     and '"  if ((u_filter & 15) == 0 && u_sky_grown.z == 0) {  /* the panorama takes bilinear under every filter */\\n"'
     in renderer
     and "uniform ivec3 u_sky_grown;" in renderer
@@ -125,36 +126,40 @@ require(
 )
 
 require(
-    "    if (sky_drawn(pano) <= 0 || (int)floorf(depth + 0.5f) != 1) return 0;\n" in renderer
+    "if ((sky_drawn(pano) <= 0 && focal_scale == 1.0f) || (int)floorf(depth + 0.5f) != 1) return 0;" in renderer
     and "    if (want < 0) return 0;\n" in renderer
     and "(int)floorf(page_x + 0.5f) + ((int)floorf(u0 + 0.5f) >> 1)" in renderer
     and "            x >= pano->cells[2 * i] && x < pano->cells[2 * i] + 32 && y >= pano->cells[2 * i + 1] && "
     "y < pano->cells[2 * i + 1] + pano->tall)\n"
     in renderer
-    and "sky_finds(&s_sky, vp[8], vp[9], vp[14], vp[15], vp[12], s_yaw_center_y_relative - 120.0f, s_sky_column)"
+    and "sky_finds(&s_sky, vp[8], vp[9], vp[14], vp[15], vp[12], s_yaw_center_y_relative - 120.0f," in renderer
+    and "s_sky_column, presentation_focal_scale())" in renderer
+    and "const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12]," in presenter
+    and "s->sky_frame[3]+s_temp_sky_moved,corner[27],s->focal_scale);" in presenter
+    and "if (pano->irregular && shift == 0.0f && !pano->ext_rgba && pano->ext_band <= 0 && focal_scale == 1.0f)"
     in renderer
-    and "const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],s->sky_frame[3]+s_temp_sky_moved,corner[27]);"
-    in presenter
-    and "    if (pano->irregular && shift == 0.0f && !pano->ext_rgba && pano->ext_band <= 0) return 0;" in renderer
     and "        if ((!pano->irregular || i % pano->columns == want) &&\n" in renderer
     and "sky_drawn(&s_sky) > 0;" not in renderer
     and "sky_drawn(&s->sky)>0;" not in presenter,
     "a pinned end slides past its column only when the vertex shader's own test draws the tile from the cells, an irregular table's "
-    "by the tile's column with tilt or an extension. The mirror and an in-between picture ask it of the tile's page, first texel and depth",
+    "by the tile's column with tilt, an extension or a new focal length. The live and held frames use the tile's page, "
+    "first texel and depth",
 )
 
 require(
     "    const int picked = !sky_mode_forced();\n"
     "    p_glUniform4f(sky, (float)mode, pano->texels_a_radian, picked && pano->scale > 0.0f ? pano->scale : 1.0f, pano->focal);\n"
     in renderer
-    and "    p_glUniform3i(grown, pano->ext_rows, pano->ext_band, picked && pano->smooth);\n" in renderer
+    and "    p_glUniform3i(grown, pano->ext_rows, pano->ext_band, picked ? pano->smooth : 0);\n" in renderer
     and "    if (*sent == pano->generation) return;\n" in renderer
+    and "    p_glUniform1f(focal_scale, scale);\n" in renderer
     and "                     (float)g_wide_cur_base + s_yaw_center_x, (float)s_off_y + s_yaw_center_y_relative, s_yaw_focal_x,\n"
-    "                     s_yaw_center_y_relative - 120.0f);\n"
+    "                     s_yaw_center_y_relative - 120.0f, presentation_focal_scale());\n"
     in renderer
     and "    sky_uniforms(s_tex_uSky, s_tex_uSkyFrame, s_tex_uSkyCells, s_tex_uSkyShape, s_tex_uSkyIrregular, s_tex_uSkyGrown, "
-    "&s_tex_sky_generation, &s_sky, s_yaw_center_x,\n"
-    "                 (float)s_off_y + s_yaw_center_y_relative, s_yaw_focal_x, s_yaw_center_y_relative - 120.0f);\n"
+    "s_tex_uSkyFocalScale,\n"
+    "                 &s_tex_sky_generation, &s_sky, s_yaw_center_x, (float)s_off_y + s_yaw_center_y_relative, s_yaw_focal_x,\n"
+    "                 s_yaw_center_y_relative - 120.0f, presentation_focal_scale());\n"
     in renderer
     and "    p_glUniform4i(shape, pano->rows, pano->columns, pano->tall, pano->ext_rgba);\n" in renderer
     and "    p_glUniform1i(irregular, pano->irregular);\n" in renderer
@@ -171,15 +176,18 @@ require(
 
 require(
     "                const disruptor::sky_look::Look look = disruptor::sky_look::look(picture.hash);\n"
-    "                gpu_sky_look(look.size_per_mille, look.smooth ? 1 : 0);\n"
+    "                gpu_sky_look(look.size_per_mille, static_cast<int>(look.sampling));\n"
     "                gpu_sky_extension(0, 0, 0, nullptr);\n"
     in read("src/game/render/sky_grower.cpp")
     and "void gpu_sky_look(int size_per_mille, int smooth) { gr_set_sky_look(size_per_mille, smooth); }\n" in gpu
     and "    if (rth_record_mode()) RTH_REC(RTH_SKY_LOOK, 0, size_per_mille, smooth);\n" in thread
     and "    case RTH_SKY_LOOK: glb_set_sky_look(v[0], v[1]); break;\n" in thread
     and "    const int size = size_per_mille < 250 ? 250 : size_per_mille > 4000 ? 4000 : size_per_mille;\n" in renderer
-    and "    if (s_raster_ok) flush_tex_batch();\n    s_sky.scale = scale;\n    s_sky.smooth = smooth != 0;\n"
-    in renderer
+    and "    if (s_raster_ok) flush_tex_batch();\n    s_sky.scale = scale;\n    s_sky.smooth = sampling;\n" in renderer
+    and "0x30776B002F9D32F5ull, {1000, Sampling::kBlendTiles}" in read("src/game/render/sky_look.h")
+    and "p_glUniform3i(grown, pano->ext_rows, pano->ext_band, picked ? pano->smooth : 0);" in renderer
+    and "u_sky_grown.z != 2 || at.y >= 112.0" in renderer
+    and "float top = grown ? float(u_sky_grown.y - u_sky_grown.x) : 0.0;" in renderer
     and "    .set_sky_look = glb_set_sky_look,\n" in renderer
     and "s_sky.scale" not in between(renderer, "static void glb_set_sky_cells(", "static void glb_set_sky_extension(")
     and "PSX_SKY_UNIFORM" not in renderer
@@ -191,11 +199,8 @@ require(
 require(
     "            s->sky=s_sky;\n" in presenter
     and "    s->sky_frame[1]-=y;  /* the horizon in the band's rows, as the vertices */\n" in presenter
-    and presenter.count(
-        "    if (s->sky_known) sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,&u->sky_sent,&s->sky,"
-    )
-    == 3
-    and presenter.count("                                 s->sky_frame[3]+s_temp_sky_moved);") == 3
+    and presenter.count("s->sky_frame[3]+s_temp_sky_moved,s->focal_scale);") == 4
+    and "s->focal_scale = presentation_focal_scale();" in presenter
     and "s->sky_frame[3]=s_yaw_center_y_relative-120.0f;" in presenter
     and "        s->sky_back=a->sky_known && s->sky_known ? a->sky_shift-s->sky_frame[3] : 0.0f;" in presenter
     and "    a->sky_known=s_temp_curr.sky_known;\n" in presenter

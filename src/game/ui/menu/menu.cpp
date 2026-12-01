@@ -195,10 +195,26 @@ void draw_menu() {
     if (psx_host_pick_disc_image_poll(picked, static_cast<int>(sizeof picked)) == 1) mark_language_disc(picked);
     bool keep_open = g_menu.open;
     const ImVec2 room = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowSize(ImVec2(std::min(880.0f, room.x - 32.0f), std::min(640.0f, room.y - 32.0f)),
-                             ImGuiCond_FirstUseEver);
+    const bool display_changed = room.x != g_menu.menu_display.x || room.y != g_menu.menu_display.y;
+    if (display_changed) {
+        const auto [width, height] = g_preferences.pending.settings_menu_size;
+        const ImVec2 minimum = ImGui::GetStyle().WindowMinSize;
+        ImGui::SetNextWindowSize(
+            ImVec2(std::min(width > 0 ? static_cast<float>(width) : 880.0f, std::max(minimum.x, room.x - 32.0f)),
+                   std::min(height > 0 ? static_cast<float>(height) : 640.0f, std::max(minimum.y, room.y - 32.0f))),
+            ImGuiCond_Always);
+        g_menu.menu_display = room;
+    }
     if (ImGui::Begin("Disruptor Settings", &keep_open,
                      ImGuiWindowFlags_NoCollapse)) {
+        const ImVec2 size = ImGui::GetWindowSize();
+        if (!display_changed && g_menu.menu_size.x > 0.0f &&
+            (size.x != g_menu.menu_size.x || size.y != g_menu.menu_size.y)) {
+            g_preferences.pending.settings_menu_size = {static_cast<int>(std::lround(size.x)),
+                                                        static_cast<int>(std::lround(size.y))};
+            g_preferences.menu_size_changed = true;
+        }
+        g_menu.menu_size = size;
         ImGui::PushTextWrapPos(0.0f);  // a long note wraps at the window's edge, where it used to be cut off
         ImGui::TextDisabled("Press ` to toggle");
         ImGui::TextDisabled("Escape closes the menu");
@@ -222,12 +238,10 @@ void draw_menu() {
                 draw_audio_tab();
                 ImGui::EndTabItem();
             }
-#if DISRUPTOR_DEV_TOOLS
             if (ImGui::BeginTabItem("Experimental")) {
                 draw_experimental_tab();
                 ImGui::EndTabItem();
             }
-#endif
             if (ImGui::BeginTabItem("Language")) {
                 draw_language_tab();
                 ImGui::EndTabItem();
@@ -380,7 +394,7 @@ uint32_t current_flags(void *) {
 }  // namespace
 
 namespace {
-disruptor::crosshair::Style g_crosshair_style;
+disruptor::crosshair::Style g_crosshair_style{.size = PSXRecompV4::kDisruptorCrosshairSizeDefault};
 std::atomic<std::uint64_t> g_crosshair_taken{0};  /* the crosshair as the game's thread last answered the flags for it */
 std::atomic<std::uint64_t> g_crosshair_drawn{0};
 

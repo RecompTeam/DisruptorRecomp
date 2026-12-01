@@ -356,10 +356,9 @@ require(
     "a changed switch must reach settings.toml",
 )
 require(
-    "    if (!enabled) {\n"
-    "        (void)disruptor_present_rate_enable(0);\n"
-    "        mark_present_enabled(false);\n" in menu,
-    "switching exact geometry off must ask the host to switch the in-between frames off and always save them as off",
+    'option_toggle("disruptor.geometry_correction"' not in menu
+    and 'applies("video.frame_interpolation") ? 1 : 0' in menu,
+    "exact geometry is automatic and the interpolation switch still respects its availability",
 )
 require(
     "        if (us.has_frame_interpolation)\n"

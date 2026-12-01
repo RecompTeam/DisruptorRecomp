@@ -17,6 +17,7 @@
 #include "game/render/billboard_aspect.h"
 #include "game/render/adaptive_resolution.h"
 #include "game/settings/resolution.h"
+#include "game/settings/retail_options.h"
 #include "game/render/far_rendering.h"
 #include "game/render/movie_smoothing.h"
 #include "game/frame/frame_rate.h"
@@ -33,6 +34,7 @@
 #include "cpu_state.h"
 #include "mod_plugins.h"
 #include "game/input/mouse_aim.h"
+#include "game/input/vertical_camera.h"
 #include "game/session/menu_mouse.h"
 #include "game/session/state_screen.h"
 #include "game/ui/state_browser.h"
@@ -141,6 +143,7 @@ struct DevMenuState {
     int backend = PSX_HOST_UI_BACKEND_NONE;
     bool imgui_ready = false;
     bool open = false;
+    ImVec2 menu_size{}, menu_display{};
     bool restore_mouse_capture = false;
     bool aspect_apply_failed = false;
     bool internal_scale_apply_failed = false;
@@ -181,17 +184,19 @@ struct PreferenceState {
     std::set<const Option *> changed;
     bool language_disc_changed = false;
     bool diagnostic_view_changed = false;
+    bool menu_size_changed = false;
     bool loaded = false;
     bool save_failed = false;
     std::string status;
 
     bool dirty() const {
-        return !changed.empty() || language_disc_changed ||
-               diagnostic_view_changed;
+        return !changed.empty() || !pending.sky_light_offsets.empty() ||
+               language_disc_changed || diagnostic_view_changed || menu_size_changed;
     }
     void clean() {
         changed.clear();
-        language_disc_changed = diagnostic_view_changed = false;
+        pending.sky_light_offsets.clear();
+        language_disc_changed = diagnostic_view_changed = menu_size_changed = false;
     }
 };
 
@@ -215,8 +220,6 @@ void mark_vertical_sensitivity(double value);
 void mark_separate_vertical(bool value);
 void set_deadzone_live(int percent);
 void mark_invert_y(bool value);
-void mark_geometry(bool value);
-void mark_textures(bool value);
 void mark_vsync(int value);
 void mark_aspect(int numerator, int denominator, bool adaptive);
 void mark_supersampling(int value);
@@ -231,10 +234,8 @@ void mark_language_disc(const std::string &path);
 void mark_hud_scale(int value);
 void mark_frame_unlock(bool value);
 void mark_occlusion(bool value);
-void mark_smooth_fade(bool value);
 void mark_dynamic_resolution(bool value);
 void mark_resolution(int index);
-void mark_render_thread(bool value);
 extern "C" void gl_renderer_render_thread_request(int on);
 extern "C" int gl_renderer_render_thread_active(void);
 int apply_resolution(std::string_view text);
@@ -245,15 +246,11 @@ void mark_draw_distance(int preset);
 void mark_fog_shape(int shape);
 void mark_detailed_logging(bool value);
 void mark_occlusion_shape(int reach, int strength);
-void mark_gap_filling(bool value);
-void mark_world_depth(bool value);
 void mark_facing_sprites(bool value);
 void mark_lighting();
-void mark_sun(const int amounts[2]);
+void mark_sun(int mission, const int amounts[2]);
 void apply_diagnostic_view(int view);
 void mark_diagnostic_view(int value);
-void apply_smooth_turn(bool enabled);
-void mark_smooth_turn(bool value);
 void mark_present_rate(int value);
 void mark_present_enabled(bool value);
 bool flush_preferences();

@@ -1,13 +1,37 @@
 #ifndef DISRUPTOR_GAME_USER_SETTINGS_H
 #define DISRUPTOR_GAME_USER_SETTINGS_H
 
+#include <array>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace PSXRecompV4 {
 
+inline constexpr int kDisruptorFovOriginal = 100;
+inline constexpr int kDisruptorFovMinimum = 85;
+inline constexpr int kDisruptorFovMaximum = 125;
+inline constexpr int kDisruptorReferenceFocalLength = 160;
+inline constexpr int kDisruptorCrosshairSizeDefault = 70;
+inline constexpr int kDisruptorVolumeDefault = 5;
+inline constexpr int kDisruptorVolumeMaximum = 7;
+inline constexpr int kDisruptorSwayOff = 0;
+inline constexpr int kDisruptorSwayLight = 1;
+inline constexpr int kDisruptorSwayNormal = 2;
+
+constexpr int disruptor_fov_focal_length(int original, int percent) {
+    return (original * kDisruptorFovOriginal + percent / 2) / percent;
+}
+
+struct SkyLightOffset {
+    int turn = 0;
+    int raise = 0;
+    bool operator==(const SkyLightOffset&) const = default;
+};
+
 /// The game's fields of the [disruptor] section of settings.toml, which the framework's UserSettings derives from.
 struct GameUserSettings {
+    std::array<int, 2> settings_menu_size{};
     bool has_mouse_aim = false; bool mouse_aim = false;
     bool has_modern_controls = false; bool modern_controls = false;
     bool has_selection_wheels = false; bool selection_wheels = false;
@@ -26,7 +50,7 @@ struct GameUserSettings {
     bool has_auto_aim = false; bool auto_aim = false;
     bool has_crosshair = false; bool crosshair = true;
     bool has_crosshair_shape = false; int crosshair_shape = 0;  // an index into kDisruptorCrosshairShapes
-    bool has_crosshair_size = false; int crosshair_size = 100;  // percent of the plain dot
+    bool has_crosshair_size = false; int crosshair_size = kDisruptorCrosshairSizeDefault;  // percent of the plain dot
     bool has_crosshair_colour = false; int crosshair_colour = 0;  // an index into kDisruptorCrosshairColours
     bool has_crosshair_opacity = false; int crosshair_opacity = 90;
     bool has_separate_vertical_speed = false; bool separate_vertical_speed = false;
@@ -37,10 +61,14 @@ struct GameUserSettings {
     bool has_analog_movement = false; bool analog_movement = true;
     bool has_vibration = false; bool vibration = false;
     bool has_high_precision_camera = false; bool high_precision_camera = false;
+    bool has_field_of_view = false; int field_of_view = kDisruptorFovOriginal;  // percent in settings.toml
     bool has_frame_unlock = false; bool frame_unlock = false;
     bool has_skip_intro = false; bool skip_intro = false;
     bool has_fast_disc_reads = false; bool fast_disc_reads = false;
     bool has_mute_in_background = false; bool mute_in_background = false;
+    bool has_music_volume = false; int music_volume = kDisruptorVolumeDefault;
+    bool has_sound_volume = false; int sound_volume = kDisruptorVolumeDefault;
+    bool has_camera_sway = false; int camera_sway = kDisruptorSwayLight;
     bool has_achievements = false; bool achievements = true;  // RetroAchievements with the launcher's account
     bool has_achievements_encore = false; bool achievements_encore = false;
     bool has_achievements_unofficial = false; bool achievements_unofficial = true;
@@ -68,6 +96,7 @@ struct GameUserSettings {
     bool has_facing_sprites = false; bool facing_sprites = false;
     bool has_sprite_depth_read = false; bool sprite_depth_read = true;  // no menu entry: a way out on a driver that misreads
     bool has_movie_filter = false; int movie_filter = 1;  // an index into kDisruptorMovieFilters
+    bool has_movie_fill = false; bool movie_fill = true;
     bool has_detailed_logging = false; bool detailed_logging = false;
     bool has_draw_distance = false; int draw_distance = 100;  // percent of the game's own, one of kDisruptorDrawDistances
     bool has_fog_shape = false; int fog_shape = 0;  // an index into kDisruptorFogShapes
@@ -76,14 +105,15 @@ struct GameUserSettings {
     bool has_probe_lighting = false; bool probe_lighting = false;
     bool has_probe_strength = false; int probe_strength = 100;
     bool has_dynamic_shadows = false; bool dynamic_shadows = false;
-    bool has_shadow_strength = false; int shadow_strength = 200;  // 0..400
-    bool has_shadow_fill = false; int shadow_fill = 30;  // 0..100
+    bool has_shadow_strength = false; int shadow_strength = 180;  // 0..400
+    bool has_shadow_fill = false; int shadow_fill = 50;  // 0..100
     bool has_shadow_underneath = false; int shadow_underneath = 100;
     bool has_shot_lights = false; bool shot_lights = false;
     bool has_shot_light_strength = false; int shot_light_strength = 150;
     bool has_sun_lighting = false; bool sun_lighting = false;
     bool has_sun_turn = false; int sun_turn = 0;              // degrees the found sun is turned round, 0..360
     bool has_sun_raise = false; int sun_raise = 0;            // degrees it is raised, -45..45
+    std::map<int, SkyLightOffset> sky_light_offsets;          // per-mission turn and raise in degrees
     bool has_air_light = false; bool air_light = false;       // light scattered in the air
     bool has_air_open = false; bool air_open = false;         // sunlit air in the open as haze too
     bool has_air_haze = false; int air_haze = 200;            // percent, 0..400, as the next three

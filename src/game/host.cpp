@@ -21,6 +21,7 @@
 #include "game/settings/game_mark.h"
 #include "game/settings/game_package.h"
 #include "game/settings/options.h"
+#include "game/settings/retail_options.h"
 #include "game/settings/pick_keys.h"
 #include "game/settings/second_keys.h"
 #include "game/settings/user_folder.h"
@@ -62,6 +63,12 @@ extern "C" void disruptor_stock_frames_state_saving(void);
 extern "C" int disruptor_stock_frames_save_deferred(void);
 extern "C" int disruptor_grown_quad_sources(uint32_t command_address, const uint32_t *packet, uint32_t source_address[4],
                                             uint32_t source_word[4]);
+
+extern "C" uint32_t psx_game_snapshot_compatible_execution_cookie(const char *execution_id) {
+    // The Blast projection tags live outside the serialized machine state.
+    constexpr std::string_view blast_projection = "401149dd842dbe135e819f256e1b9ea54d21e3e199c6441ab3ce876f3764c3ec";
+    return execution_id == blast_projection ? 0x0b905921u : 0u;
+}
 
 std::filesystem::path psx_game_user_folder(const std::filesystem::path &program, std::string &problem) {
     try {
@@ -269,6 +276,7 @@ int psx_game_fast_boot_forced(void) {
 int psx_game_states_configured(void) { return disruptor_language_settle(); }
 
 void psx_game_state_loaded(void) {
+    disruptor::retail_options::state_loaded();
     disruptor::sticks::set_movement({});
     disruptor::gamepad::stop_vibration();
     disruptor::ddgi_level::invalidate_night_area();
@@ -369,12 +377,21 @@ void psx_game_after_input(void) {
     disruptor_state_screen_frame();
 }
 
+int psx_game_blank_display(void) {
+    constexpr uint32_t game_mode = 0x800716F0u;
+    constexpr uint32_t menu_screen = 0x800715FCu;
+    constexpr uint32_t demo_cancel = 0x80077634u;  /* the demo loop sets this at 0x800439B8 after a pad press */
+    return psx_mod_game_started() && psx_mod_read_byte(game_mode) == 3u &&
+           psx_mod_read_byte(menu_screen) == 0x10u && psx_mod_read_byte(demo_cancel) != 0u;
+}
+
 void psx_game_audio_output(int16_t *stereo, int frames, int rate) {
     disruptor::audio::shape_output(stereo, frames, rate);
     disruptor_achievements_audio(stereo, frames, rate);
 }
 
 int psx_game_smooth_movies(void) { return disruptor_smooth_movies_enabled(); }
+int psx_game_movie_fill(void) { return disruptor_movie_fill_enabled(); }
 
 }  // extern "C"
 

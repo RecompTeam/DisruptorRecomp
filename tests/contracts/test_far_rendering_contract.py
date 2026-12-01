@@ -252,13 +252,12 @@ require(
     "        mark_draw_distance(distance);\n"
     in enhancements
     and "disruptor_far_rendering_netplay_blocked()" in enhancements
-    and '    {"disruptor.smooth_fade", Page::enhancements},\n    {"disruptor.fog_shape", Page::enhancements, nullptr, 1},\n    {"disruptor.draw_distance", Page::enhancements},\n'
-    in launcher
+    and '    {"disruptor.draw_distance", Page::enhancements, "Picture"},\n' in launcher
     and "Page::experimental}" not in launcher.split("disruptor.draw_distance")[1].split("\n")[0]
     and "draw_distances, saved<&Settings::has_draw_distance>, draw_distance, set_draw_distance, {}, distances_offered),"
     in options
     and "constexpr int distances_offered = 2;" in options,
-    "the menu saves only a draw distance the game took, both front ends list it on Enhancements under the smooth fade, "
+    "the menu saves only a draw distance the game took, both front ends list it under Picture in Enhancements, "
     "and only the original distance and 1.25x are offered for now",
 )
 require(
@@ -358,13 +357,31 @@ require(
 )
 renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
 gpu = read("psxrecomp/runtime/src/gpu.c")
+fog_origin = body(
+    gpu[gpu.rindex("static void gpu_static_fog_packet_origin") :], "static void gpu_static_fog_packet_origin"
+)
+render_thread = read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc")
+temporal = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
+require(
+    "!(identity >> 63)) {\n            gl_renderer_set_static_fog_origin(NULL);\n            return;" in fog_origin
+    and "const int32_t record[4] = {origin != NULL," in renderer
+    and "case RTH_STATIC_FOG_ORIGIN: gl_renderer_set_static_fog_origin(v[0] ? v + 1 : NULL); break;" in render_thread
+    and "s_static_fog_origin.valid = origin != NULL;" in renderer
+    and "flush_tex_batch" not in body(renderer, "void gl_renderer_set_static_fog_origin")
+    and "if (static_fog) s_tb_fog_origins[s_tb_n / 3] = fog_origin;" in renderer
+    and "s_tb_fog_origins[n / 3] = s_tp_fog_origins[at / 3];" in renderer
+    and "gpu_temporal_static_fog((uint32_t)first[13]) ? &fog_origins[i / 3] : NULL;" in temporal
+    and "origin && origin->valid ? &t->model_material : NULL" in temporal,
+    "a polygon with missing projection provenance clears the fog origin before direct or deferred capture",
+)
 require(
     "int gpu_current_packet_fade(void) {\n#ifdef PSX_HAS_GAME_HOST\n    if (gp0_cmd_source_addr == 0xFFFFFFFFu) return -1;\n"
     "    const uint32_t key = psx_mod_gpu_dma_resolve_address(gp0_cmd_source_addr - 4u);\n"
     "    const int words = gp0_words_needed < 16 ? gp0_words_needed : 16;\n"
-    "    return key ? psx_game_packet_fade(key, psx_gpu_command_signature(gp0_cmd_buf, words)) : -1;\n"
+    "    const int fade = key ? psx_game_packet_fade(key, psx_gpu_command_signature(gp0_cmd_buf, words)) : -1;\n"
     in gpu
     and "static uint32_t gp0_cmd_buf[16];" in gpu
+    and "if (fade >= PSX_PACKET_FOG_DETAIL_BASE && gl_renderer_tracks_static_fog())" in gpu
     and "    return disruptor_far_rendering_packet_fraction(resolved_packet, signature);\n" in host
     and "packet_raw = 2 | (packet_fade << 2) | (s_took_supplemental ? RAW_SUPPLEMENTAL : 0);\n" in renderer
     and "vp[13] = (float)((rawtex ? 1 : 0) | packet_raw | sky_raw);" in renderer
@@ -405,11 +422,10 @@ require(
     and "if (gpu_geometry_correction_enabled()) {" in sector_entry
     and "cpu->read_word(span + 12u), right = cpu->read_word(span + 16u);" in sector_entry
     and "inline constexpr int32_t kTurnGuard = 8;" in reach_header
-    and "return left == 0u ? static_cast<uint32_t>(-kTurnGuard) : left;" in reach_header
-    and "return right == kFrameEdge ? kFrameEdge + static_cast<uint32_t>(kTurnGuard) : right;" in reach_header
+    and "cpu->write_word(span + 12u, disruptor::portal_reach::turn_guarded_left(left))" in sector_entry
+    and "cpu->write_word(span + 16u, disruptor::portal_reach::turn_guarded_right(right))" in sector_entry
     and "0x80046134" in configs[configs.index("mod_function_entry_funcs") :].split("\n", 1)[0],
-    "with geometry correction a sector span ending at the frame's edge reaches past it by the turn guard at the mesh "
-    "renderer's entry, so the game keeps what a part-step turn brings into view",
+    "the mesh renderer keeps the frame's edge guard",
 )
 require(
     sector_entry.index("disruptor::misplaced_riser::fixed_parts(guest, cpu->gpr[4]);")

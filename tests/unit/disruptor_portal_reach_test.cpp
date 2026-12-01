@@ -224,12 +224,24 @@ void test_the_game_walk_spans() {
     sight.clear();
     const Visit open{};
     const auto measure = [](const Wedge &own) { return measured(own, kAhead, same_column); };
-    const Span screen = measured(kScreen, kAhead, same_column), inner = measured(kInner, kAhead, same_column);
-    sight.enter(0u, 1u, kScreen, open, kLists, measure);
+    constexpr Wedge inset_root{{-1440, 1448}, {1421, 1448}};
+    constexpr Wedge left_portal{kScreen.left, kInner.left}, right_portal{kInner.right, kScreen.right};
+    const Span screen = measure(inset_root), inner = measure(kInner);
+    sight.enter(0u, 1u, inset_root, open, kLists, measure);
+    expect(screen.left == 1 && screen.right == 319 && sight.span(1u).left == kWholeSpan.left &&
+               sight.span(1u).right == kWholeSpan.right,
+           "a rounded root wedge still leaves the camera room its full span");
+    const Wedge fitted_root = viewport_wedge(inset_root, widened(inset_root, kWedgeSlack), kAhead, same_column);
+    sight.enter(0u, 1u, fitted_root, open, kLists, measure);
     sight.enter(1u, 2u, kInner, open, kLists, measure);
-    expect(sight.span(1u).left == screen.left && sight.span(1u).right == screen.right && sight.span(2u).left == inner.left &&
-               sight.span(2u).right == inner.right && inner.left > 0 && inner.right < static_cast<int32_t>(kFullSpan),
-           "a room the game lists keeps the span its own wedge gives it");
+    expect(sight.span(2u).left == inner.left && sight.span(2u).right == inner.right && inner.left > 0 &&
+               inner.right < static_cast<int32_t>(kFullSpan),
+           "a room reached through a portal keeps the span of its wedge");
+    sight.enter(1u, 20u, left_portal, open, kLists, measure);
+    sight.enter(1u, 21u, right_portal, open, kLists, measure);
+    expect(sight.span(20u).left == 0 && sight.span(20u).right == measure(left_portal).right &&
+               sight.span(21u).right == static_cast<int32_t>(kFullSpan) && sight.span(21u).left == measure(right_portal).left,
+           "first portals reaching each side of the viewport keep the edge without opening their inner boundary");
     sight.enter(1u, 3u, kMargin, open, kLists, measure);
     expect(sight.span(3u).left == 0 && sight.span(3u).right == static_cast<int32_t>(kFullSpan), "a room it does not list counts whole");
     sight.enter(1u, 2u, kScreen, open, kLists, measure);
@@ -439,8 +451,9 @@ struct Map {
         memory.set_byte(gate + sector_reach::kPortalSector, room);
         memory.set_byte(gate + kPortalLast, last);
     }
-    uint32_t add(Beside &beside, std::span<const uint8_t> exterior = {}) {
-        return beside.add(kList, kList + 8u, 8u, 1000, 1000, kAhead, memory,
+    uint32_t add(Beside &beside, std::span<const uint8_t> exterior = {}, int32_t x = 1000, int32_t z = 1000,
+                 uint32_t camera_room = 1u, uint32_t end = kList + 8u) {
+        return beside.add(kList, end, 8u, x, z, kAhead, camera_room, memory,
                           [this](uint32_t address, uint32_t word) { memory.set_word(address, word); },
                           [this](uint32_t address, uint32_t byte) { memory.set_byte(address, byte); }, exterior);
     }
@@ -527,9 +540,95 @@ void test_beside_rooms() {
     expect(gone.add(unloaded) == kList + 8u, "nor one out of memory");
 
     Beside odd;
-    expect(odd.add(kList, kList + 4u, 8u, 1000, 1000, kAhead, map.memory, [](uint32_t, uint32_t) {}, [](uint32_t, uint32_t) {}) ==
+    expect(odd.add(kList, kList + 4u, 8u, 1000, 1000, kAhead, 1u, map.memory, [](uint32_t, uint32_t) {}, [](uint32_t, uint32_t) {}) ==
                kList + 4u && odd.added() == 0u,
            "a list that is not whole entries is left alone");
+}
+
+void test_closed_door_camera_side() {
+    Map map;
+    map.memory.set_byte(Map::kSector + kSectorDoor, 3u);
+    map.memory.set_word(kObjects, 0x80110000u);
+    map.memory.set_word(0x80110000u + 12u, 0x80120000u);
+    map.portal(Map::kPortals, 4160u, 5440u, 4352u, 5440u, 2u, 0u);
+    map.portal(Map::kPortals + kPortalStride, 4352u, 5344u, 4160u, 5344u, 3u, 0xFFu);
+
+    constexpr uint32_t kSavedSpan = 0x1234u, kSavedRoomWord = 0x45u;
+    map.memory.set_word(kList + 8u, kSavedSpan);
+    map.memory.set_word(kList + 8u + kRoomByte, kSavedRoomWord);
+
+    Beside beside;
+    constexpr uint32_t kCameraSideCases[][2]{{5434u, 2u}, {5354u, 3u}};
+    for (const auto &[z, room] : kCameraSideCases) {
+        const uint32_t end = map.add(beside, {}, 4248, static_cast<int32_t>(z));
+        map.memory.set_word(kEnd, end);
+        expect(end == kList + 16u && map.memory.byte(kList + 8u + kRoomByte) == room,
+               "a closed door's threshold lists just the adjoining room on the camera side");
+        expect(beside.camera_side(room) && !beside.camera_side(room == 2u ? 3u : 2u) &&
+                   map.memory.byte(kListedAt + room) == 1u,
+               "the camera-side room draws its objects with its mesh");
+        map.close(beside);
+        expect(map.memory.word(kEnd) == kList + 8u && map.memory.byte(kListedAt + room) == 0xFFu &&
+                   !beside.camera_side(room) && map.memory.word(kList + 8u) == kSavedSpan &&
+                   map.memory.word(kList + 8u + kRoomByte) == kSavedRoomWord,
+               "after drawing the game's room list, entry marker and object visibility are restored");
+    }
+    expect(map.add(beside, {}, 4248, 5434, 3u) == kList + 8u,
+           "a closed door in a different sector still stops the walk");
+    expect(map.add(beside, {}, 4248, 5392) == kList + 8u,
+           "from the middle of a closed door neither side is inferred");
+    expect(map.add(beside, {}, INT32_MIN, INT32_MIN) == kList + 8u,
+           "holding a camera at the minimum signed coordinates cannot put it within reach of either portal");
+
+    constexpr uint32_t kOtherSector = 0x80100400u, kOtherPortal = Map::kPortals + 2u * kPortalStride;
+    map.memory.set_word(sector_reach::kSectors + 4u * 4u, kOtherSector);
+    map.memory.set_byte(kOtherSector + kSectorDoor, sector_reach::kNoSector);
+    map.memory.set_word(kOtherSector + kSectorPortals, kOtherPortal);
+    map.portal(kOtherPortal, 4240u, 5376u, 4240u, 5472u, 2u, 0xFFu);
+    map.memory.set_word(kList + kRoomByte, 4u);
+    map.memory.set_word(kList + 8u + kRoomByte, 1u);
+    const uint32_t open_neighbor = map.add(beside, {}, 4248, 5434, 3u, kList + 16u);
+    expect(open_neighbor == kList + 24u && map.memory.byte(kList + 16u + kRoomByte) == 2u && !beside.camera_side(2u),
+           "the earlier open room independently lists the neighbor");
+    map.memory.set_word(kEnd, open_neighbor);
+    map.close(beside);
+    const uint32_t earlier = map.add(beside, {}, 4248, 5434, 1u, kList + 16u);
+    expect(earlier == kList + 24u && beside.added() == 1u && beside.camera_side(2u),
+           "an earlier room may already have added the camera-side room, which still draws its objects");
+    map.memory.set_word(kEnd, earlier);
+    map.close(beside);
+    map.memory.set_word(kList + kRoomByte, 1u);
+
+    map.memory.set_word(sector_reach::kSectors + 4u * 2u, 0u);
+    expect(map.add(beside, {}, 4248, 5434) == kList + 8u,
+           "the nearby room is drawn only while resident in memory");
+    map.memory.set_word(sector_reach::kSectors + 4u * 2u, Map::kBesideSector);
+
+    map.portal(Map::kPortals, 0u, 96u, 192u, 96u, 2u, 0u);
+    map.portal(Map::kPortals + kPortalStride, 384u, 0u, 192u, 0u, 3u, 0xFFu);
+    const uint32_t offset = map.add(beside, {}, 264, 56);
+    expect(offset == kList + 16u && beside.camera_side(3u),
+           "offset door portals use the distance to their segments including the endpoints");
+    map.memory.set_word(kEnd, offset);
+    map.close(beside);
+
+    map.memory.set_word(kList + kRoomByte, sector_reach::kNoSector);
+    map.memory.set_word(sector_reach::kSectors + 4u * sector_reach::kNoSector, Map::kSector);
+    expect(map.add(beside, {}, 264, 56, sector_reach::kNoSector) == kList + 8u && !beside.camera_side(3u),
+           "the empty slot cannot serve as the camera sector even if the table word resembles a closed door");
+    map.memory.set_word(kList + kRoomByte, 1u);
+
+    const uint32_t last_entry = kList + 8u * (sector_reach::kNoSector - 1u), full = last_entry + 8u;
+    for (uint32_t entry = kList + 8u; entry < full; entry += 8u)
+        map.memory.set_word(entry + kRoomByte, 200u);
+    const uint32_t filled = map.add(beside, {}, 264, 56, 1u, last_entry);
+    expect(filled == full && map.memory.byte(kListedAt + 3u) == sector_reach::kNoSector - 1u,
+           "the final entry uses the last valid room marker");
+    map.memory.set_word(kEnd, filled);
+    map.close(beside);
+    expect(map.add(beside, {}, 264, 56, 1u, full) == full && !beside.camera_side(3u) &&
+               map.memory.byte(kListedAt + 3u) == sector_reach::kNoSector,
+           "a full list cannot append a room with the unlisted marker as its index");
 }
 
 void test_keep_bounds() {
@@ -542,6 +641,49 @@ void test_keep_bounds() {
     expect(keep(kList, kList + 8u * kMostRooms + 1u, 8u, sight, read, write) == kList + 8u * kMostRooms + 1u,
            "a list that is not whole entries is left alone");
     expect(keep(kList, kList + 16u, 0u, sight, read, write) == kList + 16u, "so is one with no stride");
+}
+
+void test_triton_arch_spans_the_portal() {
+    constexpr uint32_t mesh = 0x80145D38u;
+    Memory memory;
+    memory.words[mesh] = 0xA80FFu;
+    memory.words[mesh + 4u] = 0x128u;
+    memory.words[mesh + 0x494u] = 0x00002174u;
+    memory.words[mesh + 0x9F8u] = 0x1C08D300u;
+    const auto read = [&memory](uint32_t address) { return memory.read(address); };
+    expect(triton_arch_mesh(mesh, read), "the stock Triton arch mesh matches");
+    expect(triton_arch_face(mesh, mesh + 0x49Cu) && triton_arch_face(mesh, mesh + 0x4F4u) &&
+               triton_arch_face(mesh, mesh + 0x674u) && triton_arch_face(mesh, mesh + 0x9A4u) &&
+               triton_arch_face(mesh, mesh + 0x9FCu), "both ends and the inner ring keep ordinary depth");
+    expect(!triton_arch_face(0u, mesh + 0x4F4u) && !triton_arch_face(mesh, mesh + 0x4F0u) &&
+               !triton_arch_face(mesh, mesh + 0x67Cu) && !triton_arch_face(mesh, mesh + 0xA04u),
+           "nearby wall and floor faces keep their portal rules");
+    memory.words[mesh + 0x494u] = 0u;
+    expect(!triton_arch_mesh(mesh, read), "different geometry keeps its portal rules");
+}
+
+void test_prison_road_slope() {
+    constexpr uint32_t mesh = 0x801D253Cu;
+    Memory memory;
+    memory.words[0x80071518u] = 14u;
+    memory.words[mesh] = 0x6C01u;
+    memory.words[mesh + 4u] = 0x10u;
+    memory.words[mesh + 0x474u] = 0x07C20368u;
+    unsigned reads = 0;
+    const auto read = [&memory, &reads](uint32_t address) {
+        ++reads;
+        return memory.read(address);
+    };
+    expect(prison_road_slope(130u, mesh, read), "the Prison road slope keeps ordinary depth");
+    expect(!prison_road_slope(129u, mesh, read), "another room keeps its portal rules");
+    reads = 0;
+    expect(!prison_road_slope(130u, 0x801FFB8Cu, read) && reads == 0u,
+           "a mesh whose signature would leave RAM is rejected before any reads");
+    memory.words[0x80071518u] = 12u;
+    expect(!prison_road_slope(130u, mesh, read), "the same sector ID in another level keeps its portal rules");
+    memory.words[0x80071518u] = 14u;
+    memory.words[mesh + 0x474u] = 0u;
+    expect(!prison_road_slope(130u, mesh, read), "a changed mesh keeps its portal rules");
 }
 
 }  // namespace
@@ -571,7 +713,10 @@ int main() {
     test_keep();
     test_beside();
     test_beside_rooms();
+    test_closed_door_camera_side();
     test_keep_bounds();
+    test_triton_arch_spans_the_portal();
+    test_prison_road_slope();
     if (g_failures != 0) return 1;
     std::cout << "portal reach: PASS\n";
     return 0;

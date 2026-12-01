@@ -50,6 +50,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 
 /* render_arena.cpp: the renderer's two fades take the distances drawn with. */
@@ -336,6 +337,7 @@ disruptor::portal_reach::Sight g_sight;
 struct FaceRule {
     bool active = false, whole = false;
     int32_t left = 0, right = 0;
+    uint32_t triton_arch = 0u;
 };
 FaceRule g_face_rule;
 uint32_t g_admitted_from = 0u;
@@ -435,6 +437,224 @@ void repair_pipe_elbow(CPUState *cpu, uint32_t mesh) {
     cpu->write_word(mesh + face, (first & 0xFFC00003u) | (second & corner_b) | (pipe_tile << 2));
     cpu->write_word(mesh + face + 4u, (second & ~corner_b) | (first & corner_b) |
                     disruptor::quad_visibility::kReverseWinding | disruptor::quad_visibility::kSecondTriangle);
+}
+
+void repair_fortress_pillars(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
+    if (!valid_main_ram_pointer(mesh, 0x104Fu)) return;
+
+    constexpr uint32_t pillar_material = 205u;
+    struct Face {
+        uint32_t offset, corners, ending;
+    };
+    constexpr std::array<Face, 2> faces{{
+        {0xAA0u, 0x0F83B000u, 0x10845300u},
+        {0x1048u, 0x4A123000u, 0x4B131600u},
+    }};
+    if (std::none_of(faces.begin(), faces.end(), [cpu, mesh](const Face &face) {
+            const uint32_t at = mesh + face.offset;
+            return cpu->read_word(at) == face.corners || cpu->read_word(at + 4u) == face.ending;
+        })) return;
+
+    const uint32_t room = guest.word(disruptor::sector_reach::kSectors + 4u * 19u);
+    const uint32_t textures = guest.word(0x8007162Cu);
+    const uint32_t descriptor = 8u * pillar_material;
+    if ((room & 3u) || (textures & 3u) || !valid_main_ram_pointer(room, 35u) || guest.word(room + 0x10u) != mesh ||
+        guest.word(room + 0x18u) != 2808u || guest.word(room + 0x1Cu) != 7916u || guest.word(room + 0x20u) != 1126u ||
+        cpu->read_word(mesh + 0x2D0u) != 0xE9CFFu || cpu->read_word(mesh + 0x2D4u) != 0x16Cu ||
+        guest.word(0x800717B4u) <= pillar_material || !valid_main_ram_pointer(textures, descriptor + 7u) ||
+        guest.word(textures + descriptor) != 0x3914A000u || guest.word(textures + descriptor + 4u) != 0x009AA01Fu) return;
+
+    for (const Face &face : faces) {
+        const uint32_t at = mesh + face.offset;
+        const uint32_t material = face.corners | (pillar_material << 2);
+        const uint32_t exterior = face.ending & ~disruptor::quad_visibility::kReverseWinding;
+        const uint32_t current = cpu->read_word(at), ending = cpu->read_word(at + 4u);
+        if ((current != face.corners && current != material) || (ending != face.ending && ending != exterior)) continue;
+        if (current != material) cpu->write_word(at, material);
+        if (ending != exterior) cpu->write_word(at + 4u, exterior);
+    }
+}
+
+constexpr uint32_t kFortressCeilingOuterMesh = 0xB400u;
+constexpr uint32_t kFortressCeilingInnerMesh = 0x22C0Du;
+constexpr uint32_t kFortressPillarMesh = 0xDC0Fu;
+constexpr uint32_t kFortressDoorwayMesh = 0xE80Du;
+
+struct MeshWordRepair {
+    uint32_t offset, original, repaired;
+};
+
+template <size_t N>
+void repair_mesh_words(CPUState *cpu, uint32_t mesh, const std::array<MeshWordRepair, N> &repairs) {
+    if (!valid_main_ram_pointer(mesh, repairs.back().offset + 3u)) return;
+    std::array<bool, N> needs_repair{};
+    for (size_t index = 0; index < repairs.size(); ++index) {
+        const auto &repair = repairs[index];
+        const uint32_t current = cpu->read_word(mesh + repair.offset);
+        if (current != repair.original && current != repair.repaired) return;
+        needs_repair[index] = current == repair.original;
+    }
+    for (size_t index = 0; index < repairs.size(); ++index) {
+        const auto &repair = repairs[index];
+        if (needs_repair[index]) cpu->write_word(mesh + repair.offset, repair.repaired);
+    }
+}
+
+constexpr uint32_t kTrainingAlcoveMesh = 0x1034FFu;
+constexpr uint32_t kTrainingOppositeAlcoveMesh = 0x23400u;
+
+void repair_training_alcove(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest, uint32_t header) {
+    if (guest.byte(0x80071354u) != 1u || guest.byte(0x80071518u) != 1u) return;
+    const bool opposite = header == kTrainingOppositeAlcoveMesh;
+    const uint32_t room = guest.word(disruptor::sector_reach::kSectors + (opposite ? 8u : 4u));
+    if ((room & 3u) || !valid_main_ram_pointer(room, 35u) || guest.word(room + 0x10u) != mesh ||
+        guest.word(room + 0x18u) != 832u || guest.word(room + 0x1Cu) != (opposite ? 4288u : 5120u) ||
+        guest.word(room + 0x20u) != (opposite ? 640u : 0u)) return;
+
+    if (opposite) {
+        if (!valid_main_ram_pointer(mesh, 0x124Bu) || cpu->read_word(mesh + 4u) != 0x74u ||
+            cpu->read_word(mesh + 0x234u) != 0x1044FFu || cpu->read_word(mesh + 0x238u) != 0x240u ||
+            cpu->read_word(mesh + 0x11A4u) != 0x338D0054u || cpu->read_word(mesh + 0x1244u) != 0x4DE31044u) return;
+        // Whole-pixel winding can drop either thin ceiling quad at a grazing angle.
+        constexpr uint32_t two_sided = disruptor::quad_visibility::kTwoSided;
+        constexpr std::array<MeshWordRepair, 2> ceiling_edges{{
+            {0x11A8u, 0x3C61E101u, 0x3C61E101u | two_sided},
+            {0x1248u, 0x4791C201u, 0x4791C201u | two_sided},
+        }};
+        repair_mesh_words(cpu, mesh, ceiling_edges);
+        return;
+    }
+    if (!valid_main_ram_pointer(mesh, 0x103Bu) || cpu->read_word(mesh + 4u) != 0x250u ||
+        cpu->read_word(mesh + 0x1034u) != 0x370FFu || cpu->read_word(mesh + 0x1038u) != 0x5Cu) return;
+
+    // Extend the wall-only tops four units into the ceiling at the rear alcove.
+    constexpr std::array<MeshWordRepair, 15> wall_tops{{
+        {0x2A0u, 0x0F7209C0u, 0x0F7209C2u},
+        {0x2D4u, 0x0BE2E9C0u, 0x0BE2E9C2u},
+        {0x2D8u, 0x0CF2A5C0u, 0x0CF2A5C2u},
+        {0x2E4u, 0x0E0261C0u, 0x0E0261C2u},
+        {0x2F0u, 0x0B0321C0u, 0x0B0321C2u},
+        {0x344u, 0x4641F1C0u, 0x4641F1C2u},
+        {0x348u, 0x069209C0u, 0x069209C2u},
+        {0x364u, 0x05B211C0u, 0x05B211C2u},
+        {0x36Cu, 0x0912A5C0u, 0x0912A5C2u},
+        {0x370u, 0x0A22E9C0u, 0x0A22E9C2u},
+        {0x37Cu, 0x080261C0u, 0x080261C2u},
+        {0x388u, 0x050241C0u, 0x050241C2u},
+        {0x5A0u, 0x044211C0u, 0x044211C2u},
+        {0x5B0u, 0x05B26DC0u, 0x05B26DC2u},
+        {0x668u, 0x10526DC0u, 0x10526DC2u},
+    }};
+    repair_mesh_words(cpu, mesh, wall_tops);
+}
+
+constexpr std::array<MeshWordRepair, 13> kFortressOuterWallBases{{
+    {0x1D4u, 0x0110C00Bu, 0x0130C009u},
+    {0x1D8u, 0x0110480Du, 0x0130480Bu},
+    {0x948u, 0x19916C14u, 0x19716C12u},
+    {0x94Cu, 0x1951F817u, 0x1931F815u},
+    {0x954u, 0x19C0E412u, 0x19A0E410u},
+    {0x95Cu, 0x19E05C12u, 0x19C05C10u},
+    {0x1334u, 0x57C2401Au, 0x57C24019u},
+    {0x134Cu, 0x1951F817u, 0x1931F815u},
+    {0x1384u, 0x05024814u, 0x05024813u},
+    {0x139Cu, 0x03B1EC10u, 0x03B1EC0Fu},
+    {0x13B4u, 0x0261940Du, 0x0261940Cu},
+    {0x13CCu, 0x01013C0Au, 0x01213C08u},
+    {0x13E4u, 0x0110C00Bu, 0x0130C009u},
+}};
+
+constexpr std::array<MeshWordRepair, 14> kFortressInnerWallBases{{
+    {0x114u, 0x19A32C12u, 0x19832C10u},
+    {0x118u, 0x1983B412u, 0x1963B410u},
+    {0x7E8u, 0x1561E41Cu, 0x1561E41Bu},
+    {0x800u, 0x16E25017u, 0x16E25016u},
+    {0x818u, 0x1842BC14u, 0x1842BC13u},
+    {0x830u, 0x19A32C12u, 0x19832C10u},
+    {0x838u, 0x06614C28u, 0x06614C27u},
+    {0x854u, 0x04F1A022u, 0x04F1A021u},
+    {0x86Cu, 0x0391F41Cu, 0x0391F41Bu},
+    {0x884u, 0x02324C17u, 0x02324C16u},
+    {0x89Cu, 0x00C2A011u, 0x00E2A00Fu},
+    {0x1480u, 0x00D3900Bu, 0x00F39009u},
+    {0x1484u, 0x00D3180Du, 0x00F3180Bu},
+    {0x148Cu, 0x00C2A011u, 0x00E2A00Fu},
+}};
+
+void repair_fortress_room_mesh(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest, uint32_t header) {
+    constexpr std::array<MeshWordRepair, 4> outer_corners{{
+        {0x8D0u, 0x18D208ABu, 0x18E208AAu},
+        {0x8DCu, 0x9080A8u, 0x8080A7u},
+        {0x908u, 0x194194A7u, 0x195194A5u},
+        {0x92Cu, 0x19B11CA4u, 0x19C11CA3u},
+    }};
+    constexpr std::array<MeshWordRepair, 10> inner_corners{{
+        {0xB8u, 0x5350A8u, 0x4350A7u},
+        {0x108u, 0x1973ECA4u, 0x1983ECA3u},
+        {0x1350u, 0x149148B8u, 0x149144B7u},
+        {0x135Cu, 0x127134BCu, 0x127130BBu},
+        {0x1380u, 0x0BF104C6u, 0x0BF100C5u},
+        {0x1388u, 0x0E2114C3u, 0x0E2110C2u},
+        {0x1398u, 0x5350A8u, 0x4350A7u},
+        {0x139Cu, 0x82E4ABu, 0x72E4AAu},
+        {0x13BCu, 0xB27CAFu, 0xA27CAEu},
+        {0x1468u, 0x104124BFu, 0x104120BEu},
+    }};
+    const bool inner = header == kFortressCeilingInnerMesh;
+    const uint32_t room = guest.word(disruptor::sector_reach::kSectors + 4u * (inner ? 14u : 13u));
+    const uint32_t part = inner ? 0x11CCu : 0x2DCu;
+    const uint32_t ceiling_end = (inner ? inner_corners.back().offset : outer_corners.back().offset) + 3u;
+    if ((room & 3u) || !valid_main_ram_pointer(room, 35u) || !valid_main_ram_pointer(mesh, ceiling_end) ||
+        guest.word(room + 0x10u) != mesh || guest.word(room + 0x18u) != (inner ? 2938u : 2930u) ||
+        guest.word(room + 0x1Cu) != (inner ? 9376u : 9736u) || guest.word(room + 0x20u) != 1098u ||
+        cpu->read_word(mesh + part) != (inner ? 0x684FFu : 0xF68FFu) ||
+        cpu->read_word(mesh + part + 4u) != (inner ? 0xA8u : 0x1F4u)) return;
+
+    constexpr uint32_t bevel = 0xC48u, bevel_flags = 0x2448E700u;
+    if (!inner && valid_main_ram_pointer(mesh, bevel + 7u) &&
+        cpu->read_word(mesh + bevel) == 0x24895344u && cpu->read_word(mesh + bevel + 4u) == bevel_flags)
+        cpu->write_word(mesh + bevel + 4u, bevel_flags | disruptor::quad_visibility::kTwoSided);
+
+    if (inner) {
+        repair_mesh_words(cpu, mesh, inner_corners);
+        if (cpu->read_word(mesh + 4u) == 0x50u && cpu->read_word(mesh + 0x2A4u) == 0xF28FFu &&
+            cpu->read_word(mesh + 0x2A8u) == 0x1B4u)
+            repair_mesh_words(cpu, mesh, kFortressInnerWallBases);
+    } else {
+        repair_mesh_words(cpu, mesh, outer_corners);
+        if (valid_main_ram_pointer(mesh, 0x124Bu) &&
+            cpu->read_word(mesh + 0xB4u) == 0x2280Eu && cpu->read_word(mesh + 0xB8u) == 0x54u &&
+            cpu->read_word(mesh + 0x1244u) == 0x524FFu && cpu->read_word(mesh + 0x1248u) == 0xA8u)
+            repair_mesh_words(cpu, mesh, kFortressOuterWallBases);
+    }
+}
+
+void repair_fortress_door_jamb(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
+    constexpr uint32_t part = 0xE8u, face = 0x378u, original_flags = 0x01C06610u;
+    const uint32_t room = guest.word(disruptor::sector_reach::kSectors);
+    if ((room & 3u) || !valid_main_ram_pointer(room, 35u) || !valid_main_ram_pointer(mesh, face + 7u) ||
+        guest.word(room + 0x10u) != mesh || guest.word(room + 0x18u) != 3162u ||
+        guest.word(room + 0x1Cu) != 10132u || guest.word(room + 0x20u) != 1152u ||
+        cpu->read_word(mesh + part) != 0x584FFu || cpu->read_word(mesh + part + 4u) != 0xA8u ||
+        cpu->read_word(mesh + face) != 0x0300D350u || cpu->read_word(mesh + face + 4u) != original_flags) return;
+
+    // The integer back-face test can drop this narrow jamb when seen at a grazing angle.
+    cpu->write_word(mesh + face + 4u, original_flags | disruptor::quad_visibility::kTwoSided);
+}
+
+void repair_sector_mesh(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
+    if ((mesh & 3u) || !valid_main_ram_pointer(mesh, 3u)) return;
+    const uint32_t header = cpu->read_word(mesh);
+    if (header == kTrainingAlcoveMesh || header == kTrainingOppositeAlcoveMesh) {
+        if (!comparator_active() && !psx_netplay_active()) repair_training_alcove(cpu, mesh, guest, header);
+        return;
+    }
+    if ((header != kFortressCeilingOuterMesh && header != kFortressCeilingInnerMesh &&
+         header != kFortressPillarMesh && header != kFortressDoorwayMesh) ||
+        guest.byte(0x80071354u) != 13u || comparator_active() || psx_netplay_active()) return;
+    if (header == kFortressPillarMesh) repair_fortress_pillars(cpu, mesh, guest);
+    else if (header == kFortressDoorwayMesh) repair_fortress_door_jamb(cpu, mesh, guest);
+    else repair_fortress_room_mesh(cpu, mesh, guest, header);
 }
 
 struct BalconyCorner {
@@ -751,6 +971,7 @@ bool valid_visible_end(uint32_t end) {
 }
 
 void widen_walk(CPUState *cpu) {
+    if (cpu->gpr[19] == 0u) gpu_geometry_camera_portal_projection(1);
     std::lock_guard<std::mutex> lock(g_mutex);
     relist_room();
     if (!g_frame.active || !g_frame.reach || !disruptor_render_arena_relocated()) return;
@@ -767,8 +988,10 @@ void widen_walk(CPUState *cpu) {
             ? disruptor::portal_reach::visit_at(disruptor::Guest{}, room)
             : disruptor::portal_reach::Visit{};
     const auto project = [](int32_t x) { return psx_ws_project_x(x); };
+    const Wedge wider = disruptor::portal_reach::widened(wedge, disruptor::portal_reach::kWedgeSlack);
+    const Wedge visibility = cpu->gpr[19] == 0u ? disruptor::portal_reach::viewport_wedge(wedge, wider, view, project) : wedge;
     const bool entered = g_sight.enter(
-        cpu->gpr[19], room, wedge, visit, [&view, &project](const Wedge &own) { return disruptor::portal_reach::listed(own, view, project); },
+        cpu->gpr[19], room, visibility, visit, [&view, &project](const Wedge &own) { return disruptor::portal_reach::listed(own, view, project); },
         [&view, &project](const Wedge &own) { return disruptor::portal_reach::measured(own, view, project); });
     g_frame.extended = true;
     if (!entered && !visit.loaded) {
@@ -776,16 +999,14 @@ void widen_walk(CPUState *cpu) {
         ++g_diagnostics.sector_requests_held;
         return;
     }
-    const Wedge wider = disruptor::portal_reach::widened(wedge, disruptor::portal_reach::kWedgeSlack);
     cpu->gpr[4] = static_cast<uint32_t>(wider.left.x);
     cpu->gpr[5] = static_cast<uint32_t>(wider.left.z);
     cpu->gpr[6] = static_cast<uint32_t>(wider.right.x);
     cpu->gpr[7] = static_cast<uint32_t>(wider.right.z);
 }
 
-std::span<const uint8_t> rooftops_facades(const disruptor::Guest &guest) {
+std::span<const uint8_t> rooftops_facades(const disruptor::Guest &guest, uint32_t sector) {
     namespace reach = disruptor::sector_reach;
-    const uint32_t sector = guest.byte(kPlayerSectorAddress);
     if (guest.byte(0x80071354u) != 3u || guest.byte(0x80071518u) != 3u) return {};
     const bool first_bridge = sector >= 208u && sector <= 210u;
     if (!first_bridge && sector != 219u && sector != 220u && sector != 222u) return {};
@@ -806,11 +1027,13 @@ void open_spans(CPUState *cpu) {
     g_spans.open(kVisibleSpanBase, cpu->gpr[2], kVisibleSpanStride, read, write);
     if (g_sight.judged() && valid_visible_end(cpu->gpr[2])) {
         const disruptor::Guest guest;
+        const uint32_t camera_room = guest.byte(kPlayerSectorAddress);
         const uint32_t end = g_beside.add(
             kVisibleSpanBase, cpu->gpr[2], kVisibleSpanStride, static_cast<int32_t>(psx_mod_read_word(disruptor::sector_reach::kCamera)),
             static_cast<int32_t>(psx_mod_read_word(disruptor::sector_reach::kCamera + 4u)),
-            disruptor::portal_reach::view_at(guest), guest, write,
-            [](uint32_t address, uint32_t byte) { psx_mod_write_byte(address, static_cast<uint8_t>(byte)); }, rooftops_facades(guest));
+            disruptor::portal_reach::view_at(guest), camera_room, guest, write,
+            [](uint32_t address, uint32_t byte) { psx_mod_write_byte(address, static_cast<uint8_t>(byte)); },
+            rooftops_facades(guest, camera_room));
         if (end != cpu->gpr[2]) {
             psx_mod_write_word(kVisibleEnd, end);
             cpu->gpr[2] = end;
@@ -820,7 +1043,7 @@ void open_spans(CPUState *cpu) {
     if (g_sight.judged())
         for (uint32_t entry = kVisibleSpanBase; entry < last; entry += kVisibleSpanStride) {
             const uint32_t room = psx_mod_read_byte(entry + disruptor::portal_reach::kRoomByte);
-            if (g_sight.seen(room)) continue;
+            if (g_sight.seen(room) || g_beside.camera_side(room)) continue;
             g_objects.hide(room, read, write);
             if (g_beside.added_at(entry)) continue;
             // Stand-in meshes use the original walk's room visibility.
@@ -949,9 +1172,15 @@ void note_room(const CPUState *cpu) {
     }
     if (!g_frame.active || !g_frame.reach || !g_sight.judged() || !visible_entry(entry) || g_beside.added_at(entry)) return;
     const uint32_t room = psx_mod_read_byte(entry + disruptor::portal_reach::kRoomByte);
+    if (g_beside.camera_side(room)) return;  // The camera-side room uses the ordinary depth path.
+    const uint32_t mesh = cpu->gpr[4];
+    if (disruptor::portal_reach::prison_road_slope(room, mesh, cpu->read_word)) return;
     const disruptor::portal_reach::Span span = g_sight.span(room);
     g_face_rule = {true, !g_sight.seen(room), static_cast<int32_t>(turn_guarded_left(static_cast<uint32_t>(span.left))),
                    static_cast<int32_t>(turn_guarded_right(static_cast<uint32_t>(span.right)))};
+    if (!g_face_rule.whole && room == 152u && psx_mod_read_byte(0x80071354u) == 5u &&
+        disruptor::portal_reach::triton_arch_mesh(mesh, cpu->read_word))
+        g_face_rule.triton_arch = mesh;
 }
 
 /* After the drop test of a face: $t9 is where its packets begin, $at what its corners share, t0..t3 its corner records. */
@@ -959,6 +1188,8 @@ void note_face(const CPUState *cpu) {
     const uint32_t packet = cpu->gpr[25];
     close_admitted(packet);
     if (!g_face_rule.active || cpu->gpr[1] != 0u || !cpu->read_word) return;
+    // The arch protrudes past the side of the portal that lists its room.
+    if (disruptor::portal_reach::triton_arch_face(g_face_rule.triton_arch, cpu->gpr[4])) return;
     const bool console_wall = disruptor::portal_reach::console_wall(cpu->gpr[6], cpu->gpr[7], cpu->gpr[4], cpu->read_word);
     if (console_wall && psx_mod_read_byte(kPlayerSectorAddress) == kConsole02Sector) return;
     const std::array<uint32_t, 4> screen = {cpu->read_word(cpu->gpr[8] + 4u), cpu->read_word(cpu->gpr[9] + 4u),
@@ -2045,6 +2276,7 @@ extern "C" void disruptor_far_rendering_sector_entry(CPUState *cpu, uint32_t add
     note_room(cpu);
     disruptor::Guest guest;
     repair_pipe_elbow(cpu, cpu->gpr[4]);
+    repair_sector_mesh(cpu, cpu->gpr[4], guest);
     disruptor::misplaced_riser::fixed_parts(guest, cpu->gpr[4]);
     if (gpu_geometry_correction_enabled()) {
         const uint32_t span = cpu->gpr[5];
@@ -2214,6 +2446,7 @@ extern "C" void disruptor_far_rendering_instruction_hook(
     if (pc == kTraversalDepthLoad && instruction == kTraversalDepthLoadOpcode) widen_walk(cpu);
     if (pc == kPortalFirstCandidate && instruction == kPortalFirstCandidateOpcode) face_portal(cpu);
     if (pc == kAfterTraversal && instruction == kAfterTraversalOpcode) {
+        gpu_geometry_camera_portal_projection(0);
         std::lock_guard<std::mutex> lock(g_mutex);
         relist_room();
     }

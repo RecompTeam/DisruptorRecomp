@@ -375,6 +375,21 @@ void test_a_cards_width_in_camera_space() {
     expect(near(across[0], 8.0, 1e-9) && near(across[1], 0.0, 1e-9), "at the camera itself it keeps the camera's x");
 }
 
+void test_fov_changes_sprite_position_and_size_about_the_camera() {
+    const float centre_x = 160.0f, horizon = 144.0f;
+    for (const float scale : {0.8f, 1.0f, 160.0f / 136.0f}) {
+        const float left = 260.0f, right = 280.0f, y = 196.0f;
+        const float projected_left = left + gpu_sprite_fov_delta(left, 0.5f, centre_x, scale);
+        const float projected_right = right + gpu_sprite_fov_delta(right, 0.5f, centre_x, scale);
+        const float projected_y = y + gpu_sprite_fov_delta(y, -0.5f, horizon, scale);
+        expect(near(projected_right - projected_left, 20.0 * scale, 1e-4), "sprite width follows the world's focal length");
+        expect(near((projected_left - centre_x) / (160.0 * scale), 100.5 / 160.0, 1e-6),
+               "widening keeps the sprite on the same horizontal ray as its world point");
+        expect(near((projected_y - horizon) / (160.0 * scale), 51.5 / 160.0, 1e-6),
+               "the sprite's vertical ray uses the current pitched horizon");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -390,6 +405,7 @@ int main() {
     test_what_stays_flat();
     test_a_near_sprite_turns_less();
     test_a_cards_width_in_camera_space();
+    test_fov_changes_sprite_position_and_size_about_the_camera();
     if (g_failures) return 1;
     std::cout << "GPU sprite side and card tests passed\n";
     return 0;

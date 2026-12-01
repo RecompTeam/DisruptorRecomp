@@ -124,10 +124,10 @@ private:
     // The Troubleshooting page's steps to a bug report, what a report holds and the button that makes one.
     void report_steps(bool first = false);
     void rows();
-    void coming_soon();
     // One setting: its name, hints and control on the right, one of depth 1 or 2 indented under the row it needs.
-    void setting_row(const Placement& placement, const Option& option, float control, int depth);
+    void setting_row(const Option& option, float control, int depth);
     void key_table();
+    void key_help();
     // Two keys a row for count rows from first, under the keyboard's: a key an action also has is faint, the action wins.
     void pick_table(const char* heading, std::size_t first, std::size_t count, const KeyBindings& held);
     // Player 1's keys as the game will play them: a scheme's own first keys follow the scheme saved beside them.
@@ -151,7 +151,6 @@ private:
     void ask_to_replace(Replacing what);
     void replace_popup();
     void take_pick_key(const std::string& field, const std::string& name);
-    void tag(const char* text, unsigned hex);
     void hint_lines(std::string_view text, float width);
     void pad_status();
     void pad_buttons();

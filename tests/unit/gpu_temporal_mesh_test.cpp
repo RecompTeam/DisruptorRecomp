@@ -327,6 +327,7 @@ struct View {
     std::array<int, 3> step;
 };
 constexpr View kStep{0.03, {-6, 0, 12}};
+constexpr std::array kStepFromPrevious{-kStep.step[0], -kStep.step[1], -kStep.step[2]};
 constexpr View kFlick{0.40, {0, 0, 0}};
 constexpr View kStride{0.20, {-40, 0, 80}};
 constexpr double kGameFocal = 120.0;  /* 160 squashed to 16:9: the screen edge is 53 degrees off axis */
@@ -388,10 +389,12 @@ struct Scene {
 
     int faces() const { return static_cast<int>(current.size()); }
 
-    int prepare(std::vector<GpuTemporalTriangle> &from, GpuTemporalMeshStats &stats) const {
+    int prepare(std::vector<GpuTemporalTriangle> &from, GpuTemporalMeshStats &stats,
+                const int *fog_shift = nullptr) const {
         from.assign(current.size(), GpuTemporalTriangle{});
-        return gpu_temporal_mesh_prepare(previous.data(), static_cast<int>(previous.size()), current.data(),
-                                         faces(), matches.data(), from.data(), &stats);
+        return gpu_temporal_mesh_prepare_scene(previous.data(), static_cast<int>(previous.size()), current.data(),
+                                               faces(), matches.data(), from.data(), &stats, nullptr, nullptr,
+                                               nullptr, nullptr, nullptr, fog_shift);
     }
 
     /* Largest distance between where a corner is sent and where it was, over corners that were in view. */
@@ -463,6 +466,94 @@ void twins_move_the_static_world() {
     flat.prepare(from, stats);
     expect(flat.faces() == kFloorFaces && stats.camera_inliers == 0 && stats.reprojected_vertices == 0,
            "one visible plane cannot determine a camera");
+}
+
+void twins_keep_fading_world_faces() {
+    const auto fade = [](Scene &scene) {
+        std::fill(scene.matches.begin(), scene.matches.end(), -1);
+        for (auto &face : scene.previous) face.model_material = face.material;
+        for (auto &face : scene.current) {
+            face.model_material = face.material;
+            face.material ^= UINT64_C(1) << 40;
+        }
+    };
+    Scene scene = room(kStep);
+    fade(scene);
+    std::vector<GpuTemporalTriangle> from;
+    GpuTemporalMeshStats stats{};
+    expect(scene.prepare(from, stats, kStepFromPrevious.data()) == scene.faces() &&
+               scene.worst_error(0, scene.faces(), from) < 0.02,
+           "the actual camera shift identifies the same model faces through changes in fog");
+    expect(scene.prepare(from, stats) == 0, "a scene without the recorded camera shift cannot use fog pairs");
+
+    Scene copied = scene;
+    for (auto &face : copied.current) for (auto &corner : face.model) corner[0] += 64;
+    expect(copied.prepare(from, stats, kStepFromPrevious.data()) == 0 && stats.twin_faces == 0,
+           "a translated copy of the same mesh cannot vote for a different camera shift");
+
+    Scene flat(kStep);
+    add_floor(flat);
+    fade(flat);
+    expect(flat.prepare(from, stats, kStepFromPrevious.data()) == 0 && stats.camera_inliers == 0 &&
+               stats.twin_faces >= GPU_TEMPORAL_TWIN_MINIMUM &&
+               std::equal(from.begin(), from.end(), flat.current.begin(), same_positions),
+           "model twins in a single plane are held when their camera projection cannot be verified");
+
+    for (auto &corner : scene.current[0].model) corner[0] += 64;
+    std::vector<int> pairs(scene.faces()), trusted(scene.faces());
+    std::array<int, 3> shift{};
+    const int twins = gpu_temporal_mesh_pairs(scene.previous.data(), static_cast<int>(scene.previous.size()),
+                                             scene.current.data(), scene.faces(), scene.matches.data(),
+                                             pairs.data(), trusted.data(), shift.data(), kStepFromPrevious.data());
+    expect(twins == scene.faces() - 1 && pairs[0] == -1,
+           "a new nearby face cannot borrow the old face's motion while the scene's fog changes");
+}
+
+void full_twins_keep_priority_over_fog() {
+    Scene scene(kStep);
+    for (int tile = 0; tile < 8; ++tile) {
+        const double x = -250 + tile * 64, z = 900 + tile * 21;
+        scene.add_quad({x, 40, z}, {x + 60, 40, z}, {x + 60, 100, z}, {x, 100, z}, 400 + tile);
+    }
+    const int static_faces = scene.faces();
+    for (int tile = 0; tile < 12; ++tile) {
+        const double x = -300 + tile * 50, z = 800 + tile * 31;
+        scene.add_quad({x, -80, z}, {x + 45, -80, z}, {x + 45, -20, z}, {x, -20, z}, 600 + tile, {16, 0, 0});
+    }
+    for (int index = static_faces; index < scene.faces(); ++index) {
+        scene.previous[index].model_material = scene.previous[index].material;
+        scene.current[index].model_material = scene.current[index].material;
+        if (index >= static_faces + 8) {
+            scene.current[index].material ^= UINT64_C(1) << 40;
+            scene.matches[index] = -1;
+        }
+    }
+    std::vector<int> pairs(scene.faces()), trusted(scene.faces());
+    std::array<int, 3> shift{};
+    gpu_temporal_mesh_pairs(scene.previous.data(), static_cast<int>(scene.previous.size()),
+                            scene.current.data(), scene.faces(), scene.matches.data(),
+                            pairs.data(), trusted.data(), shift.data(), kStepFromPrevious.data());
+    bool static_kept = true;
+    for (int index = 0; index < static_faces; ++index) static_kept &= pairs[index] == index && trusted[index] == 1;
+    for (int axis = 0; axis < 3; ++axis)
+        static_kept &= shift[axis] == scene.previous[0].model[0][axis] - scene.current[0].model[0][axis];
+    expect(static_kept, "the moving object's extra fog pairs cannot choose the static world shift");
+
+    Scene duplicate = room(kStep);
+    duplicate.previous[0].model_material = duplicate.previous[0].material;
+    duplicate.current[0].model_material = duplicate.current[0].material;
+    auto extra = duplicate.current[0];
+    extra.material ^= UINT64_C(1) << 40;
+    duplicate.current.push_back(extra);
+    duplicate.matches.push_back(-1);
+    pairs.assign(duplicate.faces(), -1);
+    trusted.assign(duplicate.faces(), 0);
+    shift = {};
+    gpu_temporal_mesh_pairs(duplicate.previous.data(), static_cast<int>(duplicate.previous.size()),
+                            duplicate.current.data(), duplicate.faces(), duplicate.matches.data(),
+                            pairs.data(), trusted.data(), shift.data(), kStepFromPrevious.data());
+    expect(pairs[0] == 0 && trusted[0] == 1 && pairs.back() < 0,
+           "a new faded duplicate cannot steal a unique full-key pair");
 }
 
 void look_alikes_and_moving_objects() {
@@ -594,7 +685,7 @@ void look_alikes_and_moving_objects() {
         std::vector<int> pairs(moving.current.size()), trusted(moving.current.size());
         std::array<int, 3> shift{};
         gpu_temporal_mesh_pairs(moving.previous.data(), static_cast<int>(moving.previous.size()), moving.current.data(),
-                                moving.faces(), moving.matches.data(), pairs.data(), trusted.data(), shift.data());
+                                moving.faces(), moving.matches.data(), pairs.data(), trusted.data(), shift.data(), nullptr);
         for (int face = object; face < moving.faces(); ++face)
             expect(pairs[face] == expected[face] && trusted[face] == 2,
                    "an in-range object match takes priority over a lift candidate in either proposal order");
@@ -690,7 +781,7 @@ struct Departure {
         departed.assign(before, 0);
         gpu_temporal_mesh_prepare_scene(scene.previous.data(), before, scene.current.data(), scene.faces(),
                                         scene.matches.data(), from.data(), &stats, start.data(), to.data(),
-                                        departed.data(), &camera, nullptr);
+                                        departed.data(), &camera, nullptr, nullptr);
     }
 };
 
@@ -758,7 +849,8 @@ void departed_faces_meet_their_neighbours() {
     GpuTemporalMeshStats stats{};
     gpu_temporal_mesh_prepare_scene(blind.scene.previous.data(), static_cast<int>(blind.scene.previous.size()),
                                     blind.scene.current.data(), blind.scene.faces(), blind.scene.matches.data(),
-                                    from.data(), &stats, nullptr, blind.to.data(), blind.departed.data(), nullptr, nullptr);
+                                    from.data(), &stats, nullptr, blind.to.data(), blind.departed.data(),
+                                    nullptr, nullptr, nullptr);
     expect(stats.departed_faces == 0, "departed faces need both ends of their path");
 }
 
@@ -1293,6 +1385,8 @@ int main() {
     the_sort_answers_as_a_stable_comparison();
     the_face_index_answers_as_the_scan();
     twins_move_the_static_world();
+    twins_keep_fading_world_faces();
+    full_twins_keep_priority_over_fog();
     look_alikes_and_moving_objects();
     fast_turn_keeps_lines_straight();
     departed_faces_meet_their_neighbours();

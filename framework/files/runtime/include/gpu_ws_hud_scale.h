@@ -60,6 +60,14 @@ static inline int psx_ws_hud_held_place(int32_t x, int32_t w, int32_t pivot, int
     return 0;
 }
 
+static inline void psx_ws_hud_held_clip_right(PsxWsHeldPlace *place, int32_t x, int32_t w, int32_t right) {
+    const int64_t projected = (int64_t)place->left + place->width;
+    /* A sprite already cropped at the right must stay there through the last column of sway. */
+    if ((int64_t)x + w != (int64_t)right - 1 || projected < (int64_t)right - 2 || projected > right) return;
+    place->width = right - place->left;
+    place->sides[1] = 0.0f;
+}
+
 static inline int32_t psx_ws_hud_held_pivot(int32_t x, int32_t w, int32_t screen_w) {
     int64_t centre, start, reach, gone;
     int mirrored;

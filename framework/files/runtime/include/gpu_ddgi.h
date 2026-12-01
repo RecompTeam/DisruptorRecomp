@@ -21,6 +21,13 @@ typedef struct GpuDdgiTriangle {
 
 #define GPU_DDGI_MASK_ROWS 32
 
+typedef enum GpuDdgiContact {
+    GPU_DDGI_CONTACT_ROUND,
+    GPU_DDGI_CONTACT_BODY,
+    GPU_DDGI_CONTACT_FLYER,
+    GPU_DDGI_CONTACT_WEAPON,
+} GpuDdgiContact;
+
 /* A world sprite as an upright card: it spans centre +- across +- down in world units, down toward its picture's bottom. */
 typedef struct GpuDdgiCard {
     float centre[3], across[3], down[3];
@@ -30,6 +37,9 @@ typedef struct GpuDdgiCard {
     uint16_t clut, texpage;
     uint8_t flags; /* 1 semi-transparent, 2 raw texture, 4 the game's blob shadow, 8 a base actor (enemy or body), 16 an effect */
     float light;   /* the game's gain for a shot's light, 1 for what its picture gives */
+    float muzzle[3], muzzle_power;
+    float contact_axis[2];
+    GpuDdgiContact contact;
     float cover, blended, texels[3];   /* as drawn: the share not clear, the share of those with the mask bit, their colour */
     float bounds[4];                   /* its texels as drawn, in fractions of the card: left, top, right, bottom; with a mask
                                           those that block light, else those not clear */
@@ -39,13 +49,18 @@ typedef struct GpuDdgiCard {
 
 #define GPU_DDGI_CASTERS 64
 #define GPU_DDGI_LAMPS 24
+#define GPU_DDGI_MUZZLE_LAMPS 2
+#define GPU_DDGI_RENDER_LAMPS (GPU_DDGI_LAMPS + GPU_DDGI_MUZZLE_LAMPS)
 #define GPU_DDGI_DYNAMIC_LAMPS 4 /* a fast-firing gun kept eight lit, each a ray a pixel */
 
 /* What casts a shadow: an upright ellipsoid fitted to a sprite's opaque texels for the shade under it, the picture itself
  * for the shadow it throws. previous: its place in the frame before, or -1. */
 typedef struct GpuDdgiCaster {
     float centre[3], across, tall;
+    float depth;
     float picture[3], half_width, half_height, side[2]; /* the card's box: centre, half sizes, the card's left to right */
+    float contact_axis[2];
+    GpuDdgiContact contact;
     uint32_t mask[GPU_DDGI_MASK_ROWS];                  /* the card's mask */
     int previous;
 } GpuDdgiCaster;
@@ -63,7 +78,9 @@ typedef struct GpuDdgiScene {
     uint32_t pose, before; /* before: the pose of the scene the previous indices point into */
     int casters, lamps;
     GpuDdgiCaster caster[GPU_DDGI_CASTERS];
-    GpuDdgiLamp lamp[GPU_DDGI_LAMPS];
+    GpuDdgiLamp lamp[GPU_DDGI_RENDER_LAMPS];
+    int muzzles;
+    GpuDdgiLamp muzzle[GPU_DDGI_MUZZLE_LAMPS];
 } GpuDdgiScene;
 
 typedef struct GpuDdgiStats {
@@ -76,6 +93,9 @@ typedef struct GpuDdgiStats {
 void gpu_ddgi_set_view(int enabled);
 int gpu_ddgi_view(void);
 void gpu_ddgi_set_capture(int enabled);
+/* The muzzle in the sprite's unmirrored picture, with u and v between 0 and 1. */
+void gpu_ddgi_muzzle_sprite(uint32_t primitive_addr, float u, float v, float power);
+void gpu_ddgi_contact_sprite(uint32_t primitive_addr, GpuDdgiContact contact, const float axis[2]);
 /* The last finished world draw: its triangles and camera. 0 when there is none. */
 int gpu_ddgi_frame(const GpuDdgiTriangle **triangles, int *count, GteCameraPose *camera);
 /* The world draw the last triangles went to, finished or not. */
@@ -139,6 +159,18 @@ float gl_renderer_ddgi_air_shots(void);
 /* The shadows grey and the added light alone. */
 void gl_renderer_set_ddgi_lamp_view(int enabled);
 int gl_renderer_ddgi_lamp_view(void);
+typedef struct GpuDdgiSkyLight {
+    float azimuth, elevation;
+    float colour[3];
+    float light_scale, shade_scale, spread, fill_scale;
+    int fixed_direction;
+    const float (*shadow_detail_path)[2]; /* XZ points along geometry needing finer sunlight shadows */
+    unsigned shadow_detail_points;
+} GpuDdgiSkyLight;
+
+/* From the game's panorama, in degrees around +z and above the horizon. */
+int psx_game_ddgi_sky_light(int mission, GpuDdgiSkyLight *light);
+
 /* Shadows from the sun on missions with open sky. */
 void gl_renderer_set_ddgi_sun(int enabled);
 int gl_renderer_ddgi_sun(void);
@@ -148,14 +180,17 @@ void gpu_ddgi_level_emission(const GpuDdgiTriangle *tris, int count, float (*emi
 /* The mission being played, from the game each world draw: a new one forgets the level's faces. */
 void gl_renderer_set_ddgi_mission(int mission);
 int gl_renderer_ddgi_sun_here(void);
+int gl_renderer_ddgi_sky_light_fixed(void);
 /* Game thread, each world draw before the level's hand-over. asked 1: a sun on this level even where its light shows none, along
  * the direction found if the light hints at one, else from azimuth (degrees round from +z) and elevation (degrees up); 0: the
  * sun its light shows, if any; -1: no sun, the lamps take all of the level's light. */
 void gl_renderer_ddgi_sun_ask(int asked, float azimuth, float elevation);
 /* The player's turn (0..360) and raise (-45..45) of the sun the level's fit found, in degrees; then its weight and the share of the
  * baked light it explained alone. Every mission alike: the mission given is not used. */
-void gl_renderer_ddgi_sun_get(float sun[4]);
+/* Returns the displayed mission, or zero if its directional light is unavailable. */
+int gl_renderer_ddgi_sun_get(float sun[4]);
 void gl_renderer_ddgi_sun_set(const float sun[4]);
+/* A null value restores the mission's authored or legacy direction. */
 void gl_renderer_ddgi_sun_set_mission(int mission, const float sun[4]);
 
 #ifdef __cplusplus

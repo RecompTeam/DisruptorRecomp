@@ -169,10 +169,24 @@ static void ddgi_scene_casters(const DdgiList *list, const float eye[3], GpuDdgi
         c->across = wide * (x1 - x0) * 0.5f * 0.7f;
         c->tall = tall * (y1 - y0) * 0.5f * 0.95f;
         if (c->tall < 30.0f || c->across < 15.0f || ddgi_distance2(c->centre, eye) > 20000.0f * 20000.0f) continue;
+        c->depth = card->depth;
         psx_ddgi_box_picture(card, wide, tall, c->picture, &c->half_width, &c->half_height);
         const float level = sqrtf(card->across[0] * card->across[0] + card->across[2] * card->across[2]);
         c->side[0] = level > 1e-3f ? card->across[0] / level : 1.0f;
         c->side[1] = level > 1e-3f ? card->across[2] / level : 0.0f;
+        c->contact = card->contact;
+        if (c->contact == GPU_DDGI_CONTACT_WEAPON) {
+            memcpy(c->contact_axis, c->side, sizeof c->contact_axis);
+        } else if (c->contact != GPU_DDGI_CONTACT_ROUND) {
+            const float x = card->contact_axis[0], z = card->contact_axis[1];
+            const float length2 = x * x + z * z;
+            if (length2 < 0.81f || length2 > 1.21f ||
+                (c->contact == GPU_DDGI_CONTACT_BODY && c->half_width < 1.25f * c->half_height)) {
+                c->contact = GPU_DDGI_CONTACT_ROUND;
+            } else {
+                memcpy(c->contact_axis, card->contact_axis, sizeof c->contact_axis);
+            }
+        }
         memcpy(c->mask, card->mask, sizeof c->mask);
         c->previous = -1;
         float best = fmaxf(200.0f, 1.5f * c->across);
@@ -226,7 +240,7 @@ static void ddgi_scene_dynamic_lamps(const DdgiList *list, const GteCameraPose *
     for (int i = 0; i < list->card_count; ++i) {
         const GpuDdgiCard *card = &list->cards[i];
         const int abr = (card->texpage >> 5) & 3;
-        if ((card->flags & 12) || !(card->flags & 1) || (abr != 1 && abr != 3)) continue;
+        if (card->light <= 0.0f || (card->flags & 12) || !(card->flags & 1) || (abr != 1 && abr != 3)) continue;
         if (card->cover < 0.02f || card->blended < 0.3f) continue;
         float lit[3], shown[3];
         for (int k = 0; k < 3; ++k) {
@@ -315,6 +329,47 @@ static void ddgi_scene_dynamic_lamps(const DdgiList *list, const GteCameraPose *
     }
 }
 
+/* Keep the muzzle flashes outside the impact groups and their history. */
+static void ddgi_scene_muzzles(const DdgiList *list, const float eye[3], GpuDdgiScene *scene) {
+    const int room = GPU_DDGI_DYNAMIC_LAMPS - scene->lamps;
+    if (room <= 0) return;
+    const int capacity = room < GPU_DDGI_MUZZLE_LAMPS ? room : GPU_DDGI_MUZZLE_LAMPS;
+    float scores[GPU_DDGI_MUZZLE_LAMPS];
+    for (int i = 0; i < list->card_count; ++i) {
+        const GpuDdgiCard *card = &list->cards[i];
+        if (card->muzzle_power <= 0.0f || card->cover <= 0.0f) continue;
+        const float distance2 = ddgi_distance2(card->muzzle, eye);
+        const float score = card->muzzle_power / (distance2 + 1000.0f * 1000.0f);
+        int slot = scene->muzzles;
+        if (slot == capacity) {
+            --slot;
+            if (score <= scores[slot]) continue;
+        } else {
+            ++scene->muzzles;
+        }
+        while (slot > 0 && score > scores[slot - 1]) {
+            scores[slot] = scores[slot - 1];
+            scene->muzzle[slot] = scene->muzzle[slot - 1];
+            --slot;
+        }
+        scores[slot] = score;
+        GpuDdgiLamp *lamp = &scene->muzzle[slot];
+        *lamp = (GpuDdgiLamp){
+            /* The first impact frame's sampled colour, normalized in linear RGB. */
+            .colour = {0.061f, 0.864f, 1.0f},
+            .power = 4.0f * card->muzzle_power,
+            .size = fminf(3000.0f, 600.0f + 12.0f * sqrtf(card->muzzle_power)),
+            .weight = 1.0f,
+            .dynamic = 1,
+            .previous = -1,
+        };
+        const float distance = sqrtf(distance2);
+        const float toward = fminf(120.0f, 0.5f * distance) / fmaxf(distance, 1e-3f);
+        for (int axis = 0; axis < 3; ++axis)
+            lamp->position[axis] = card->muzzle[axis] + (eye[axis] - card->muzzle[axis]) * toward;
+    }
+}
+
 int gpu_ddgi_scene(uint32_t pose, GpuDdgiScene *scene) {
     const DdgiList *list = NULL;
     for (int i = 0; i < 2; ++i)
@@ -333,6 +388,7 @@ int gpu_ddgi_scene(uint32_t pose, GpuDdgiScene *scene) {
     }
     ddgi_scene_casters(list, eye, scene);
     ddgi_scene_dynamic_lamps(list, &camera, eye, scene);
+    ddgi_scene_muzzles(list, eye, scene);
     s_ddgi_scene_before = *scene;
     if (ddgi_logging() && s_ddgi_stats.frames % 60u == 2u) {
         fprintf(stderr, "ddgi scene: pose %u cards %d casters %d dynamic lamps %d flash %.0f\n", pose, list->card_count,

@@ -1,5 +1,5 @@
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea93e805ae 100644
+index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..c4bcdf692d644b6775536944e16fdfc7af171d8b 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -1,3 +1,4 @@
@@ -123,7 +123,15 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  static SDL_Renderer* sdl_renderer;
  static SDL_Texture*  sdl_texture;
  /* Per-player input device routing (PSX ports 1 & 2). Seeded from the
-@@ -1102,12 +1144,203 @@
+@@ -545,6 +587,7 @@
+ static int s_sw_hold_valid = 0;
+ static SDL_Rect s_sw_hold_src;
+ static SDL_Rect s_sw_hold_dst;
++static PsxMovieArea s_sw_hold_movie;
+ 
+ /* After LOADED: optional freeze probe (PSX_POST_LOAD_PROBE=1). Off by default. */
+ static int      s_post_load_probe_enabled = -1; /* -1 = unread env */
+@@ -1102,12 +1145,203 @@
      host_osd_push(reason, 3000);
  }
  
@@ -327,7 +335,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  #ifndef PSX_NO_DEBUG_TOOLS
      debug_server_note_savestate_loaded();
  #endif
-@@ -1536,6 +1769,7 @@
+@@ -1536,6 +1770,7 @@
  /* psx_mod_set_host_rumble: per-seat title rumble, stamped with the rumble
   * VBlank so a value the mod stops refreshing lapses (psx_host_rumble.h). */
  static PsxHostRumbleSlot g_mod_rumble[PSX_MAX_PLAYERS];
@@ -335,7 +343,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  static uint32_t          g_rumble_vblank = 0;
  
  extern "C" int psx_mod_set_host_rumble(uint32_t player, uint32_t small,
-@@ -1550,6 +1784,7 @@
+@@ -1550,6 +1785,7 @@
          const int card = psx_netplay_input_player();
          player = card >= 0 && card < PSX_MAX_PLAYERS ? (uint32_t)card : 0u;
      }
@@ -343,7 +351,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      psx_host_rumble_set(&g_mod_rumble[player], g_rumble_vblank, small, large);
      return 1;
  }
-@@ -1620,10 +1855,17 @@
+@@ -1620,10 +1856,17 @@
  static int           g_video_vsync        = 1;
  static int           g_frame_interpolation = 0;
  static int           g_frame_interpolation_fps = 0;
@@ -361,7 +369,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  /* Presentation is sped up this VBlank (manual fast-forward, turbo-through-
   * loads, FMV auto-skip, TCP turbo). Render passes are refused meanwhile. */
  static int           s_presentation_fast_forward = 0;
-@@ -1785,8 +2027,9 @@
+@@ -1785,8 +2028,9 @@
  
  extern "C" int psx_mod_set_fixed_display_aspect(
      uint32_t numerator, uint32_t denominator) {
@@ -372,7 +380,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          3u * numerator < 4u * denominator) {
          std::fprintf(stderr,
              "psxrecomp: mod rejected invalid display aspect %u:%u\n",
-@@ -2300,9 +2543,19 @@
+@@ -2300,9 +2544,19 @@
                       g_ws_hud_sprt ? 1 : 0, mode);
  }
  
@@ -392,7 +400,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  static void update_adaptive_widescreen() {
      if (!g_ws_adaptive_view || !sdl_window) return;
  
-@@ -2353,6 +2606,7 @@
+@@ -2353,6 +2607,7 @@
  /* SDL GL attributes are global inputs to the next context creation.  Set the
   * runtime requirements immediately before every GL window, because launcher
   * teardown resets them and macOS otherwise supplies a legacy 2.1 context. */
@@ -400,7 +408,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  static void configure_core_gl_context_attributes() {
      SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
      int major = 3, minor = 3;
-@@ -2384,6 +2638,7 @@
+@@ -2384,6 +2639,7 @@
      SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor);
      SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
      SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
@@ -408,7 +416,94 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  }
  
  /* Live native-wide vs squash toggle (ws_nw TCP command) for A/B comparison.
-@@ -2965,6 +3220,37 @@
+@@ -2645,6 +2901,78 @@
+            s_netplay_sim_native_scale;
+ }
+ 
++#ifndef PSX_SDL_NO_RENDER
++struct SoftwareMovieLogical {
++    SDL_Renderer *renderer;
++    int width, height;
++#if defined(PSX_SDL3)
++    SDL_RendererLogicalPresentation mode;
++#endif
++};
++
++static SoftwareMovieLogical s_sw_movie_logical{};
++
++static bool restore_software_movie_logical(void) {
++    if (!s_sw_movie_logical.renderer) return true;
++    if (s_sw_movie_logical.renderer != sdl_renderer) {
++        s_sw_movie_logical = {};
++        return true;
++    }
++#if defined(PSX_SDL3)
++    const bool restored = SDL_SetRenderLogicalPresentation(sdl_renderer, s_sw_movie_logical.width,
++                                                            s_sw_movie_logical.height, s_sw_movie_logical.mode);
++#else
++    const bool restored = SDL_RenderSetLogicalSize(sdl_renderer, s_sw_movie_logical.width, s_sw_movie_logical.height) == 0;
++#endif
++    if (restored) s_sw_movie_logical = {};
++    return restored;
++}
++
++static bool upload_software_scanout(const SDL_Rect &source, const uint32_t *pixels) {
++    s_sw_hold_valid = 0;
++    const int pitch = (int)(source.w * sizeof(uint32_t));
++#if defined(PSX_SDL3)
++    return SDL_UpdateTexture(sdl_texture, &source, pixels, pitch);
++#else
++    return SDL_UpdateTexture(sdl_texture, &source, pixels, pitch) == 0;
++#endif
++}
++
++static bool draw_software_scanout(const SDL_Rect &source, const SDL_Rect &destination, PsxMovieArea movie) {
++    if (!restore_software_movie_logical()) return false;
++    if (movie.width > 0) {
++        int output_w = 0, output_h = 0;
++#if defined(PSX_SDL3)
++        const bool output_known = SDL_GetRenderOutputSize(sdl_renderer, &output_w, &output_h);
++#else
++        const bool output_known = SDL_GetRendererOutputSize(sdl_renderer, &output_w, &output_h) == 0;
++#endif
++        const PsxMovieArea crop = output_known
++            ? psx_movie_fill_crop(movie, source.w, source.h, output_w, output_h) : PsxMovieArea{};
++        if (crop.width > 0) {
++            SoftwareMovieLogical before{};
++            before.renderer = sdl_renderer;
++#if defined(PSX_SDL3)
++            const bool known = SDL_GetRenderLogicalPresentation(sdl_renderer, &before.width, &before.height, &before.mode);
++#else
++            SDL_RenderGetLogicalSize(sdl_renderer, &before.width, &before.height);
++            const bool known = true;
++#endif
++            if (known) {
++                s_sw_movie_logical = before;
++                bool drawn = false;
++                if (SDL_RenderSetLogicalSize(sdl_renderer, 0, 0) == 0) {
++                    const SDL_Rect visible = {source.x + crop.x, source.y + crop.y, crop.width, crop.height};
++                    drawn = SDL_RenderCopy(sdl_renderer, sdl_texture, &visible, nullptr) == 0;
++                }
++                return restore_software_movie_logical() && drawn;
++            }
++        }
++    }
++    return SDL_RenderCopy(sdl_renderer, sdl_texture, &source, &destination) == 0;
++}
++#endif
++
+ /* Dual-raster present quality: GL FBO at settings SSAA, SW@1× for snaps. */
+ static int netplay_gl_dual_quality(void) {
+ #ifndef PSX_SDL_NO_RENDER
+@@ -2684,6 +3012,7 @@
+     if (!sdl_window)
+         return -1;
+     if (!sdl_renderer) {
++        s_sw_movie_logical = {};
+ #ifdef _WIN32
+         SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+ #endif
+@@ -2965,6 +3294,37 @@
      return exe_dir;
  }
  
@@ -446,7 +541,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  static std::filesystem::path resolve_existing_runtime_path(const char* requested,
                                                             const char* argv0) {
      namespace fs = std::filesystem;
-@@ -2985,7 +3271,17 @@
+@@ -2985,7 +3345,17 @@
  }
  
  static std::filesystem::path sidecar_cfg_path(const char* argv0, const char* filename) {
@@ -465,7 +560,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  }
  
  /* Relative paths in settings.toml and the bios.cfg / disc.cfg sidecars are
-@@ -3055,32 +3351,39 @@
+@@ -3055,32 +3425,39 @@
          return false;
      }
  #ifdef _WIN32
@@ -531,7 +626,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  #else
      (void)filter;
      (void)out;
-@@ -3695,7 +3998,7 @@
+@@ -3695,7 +4072,7 @@
  // block) specifies one: the executable's directory (authoritative, never cwd —
  // see exe_dir_from_argv), so saves always live next to the binary.
  static std::filesystem::path default_memcard_dir(const char* argv0) {
@@ -540,7 +635,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  }
  
  static void close_controller(void);
-@@ -3865,7 +4168,6 @@
+@@ -3865,7 +4242,6 @@
      if (g_frame_interpolation && g_gl_active)
          gl_renderer_set_interpolation(g_frame_interpolation, g_host_refresh_hz,
                                        (double)g_frame_interpolation_fps,
@@ -548,7 +643,48 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                                        g_frame_interpolation_blend);
  #endif
  }
-@@ -4249,6 +4551,8 @@
+@@ -3883,9 +4259,8 @@
+      *
+      * Scope is the measured case only: GL renderer active, the render thread
+      * running, GL_VENDOR NVIDIA, and not exclusive fullscreen (2). Other
+-     * driver families, the unthreaded path and exclusive fullscreen keep
+-     * driver vsync. Re-evaluated per call, so runtime fullscreen/renderer
+-     * changes take effect. PSX_TRUST_DRIVER_VSYNC=1 keeps driver vsync. */
++     * driver families, the unthreaded path and exclusive fullscreen can
++     * use the driver's clock. PSX_TRUST_DRIVER_VSYNC=1 overrides this clock choice. */
+     if (const char *e = std::getenv("PSX_TRUST_DRIVER_VSYNC"); e && e[0] && e[0] != '0')
+         return 0;
+     return (g_video_renderer == 1 && g_gl_active && s_window_fullscreen.mode != 2 &&
+@@ -3940,8 +4315,7 @@
+ 
+ static int present_effective_swap_interval(void) {
+     const int blocked = g_netplay_vsync_forced_off || psx_netplay_active() ||
+-        g_frame_interpolation || g_present_vsync_disabled ||
+-        host_driver_vsync_unreliable();
++        g_present_vsync_disabled;
+     return psx_present_sync_interval(g_video_vsync, blocked,
+         g_frame_period_ms > 0.0 ? 1000.0 / g_frame_period_ms : 0.0,
+         g_host_refresh_hz);
+@@ -4020,17 +4394,7 @@
+     } else if (g_frame_period_ms > 0.0) {
+         if (g_video_vsync != 0 && !g_frame_interpolation &&
+             !g_netplay_vsync_forced_off) {
+-            if (host_driver_vsync_unreliable()) {
+-                std::printf("psxrecomp: present cadence: wall-clock pacer "
+-                            "(%.4f ms/frame); driver vsync off (%s)\n",
+-                            g_frame_period_ms,
+-#ifdef _WIN32
+-                            "Windows GL, NVIDIA render thread: DWM composes"
+-#else
+-                            "under WSL"
+-#endif
+-                            );
+-            } else if (present_effective_swap_interval() != 0) {
++            if (present_effective_swap_interval() != 0) {
+                 std::printf("psxrecomp: present cadence: wall-clock pacer "
+                             "(%.4f ms/frame); synchronized swaps on %.0f Hz panel\n",
+                             g_frame_period_ms, g_host_refresh_hz);
+@@ -4249,6 +4613,8 @@
  }
  
  static void shutdown_runtime(void) {
@@ -557,7 +693,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      psx_local_mouse_clear();
      /* (sljit removed 2026-07-15: overlay_compile_worker_stop joined the
       * off-thread JIT worker here; the worker no longer exists.) */
-@@ -4435,6 +4739,9 @@
+@@ -4435,6 +4801,9 @@
          return;
  
      frames = host_frames;
@@ -567,7 +703,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      if (sdl_audio_fadein_left > 0) {
          const float g0 = 1.0f - (float)sdl_audio_fadein_left
                                  / (float)sdl_audio_fade_samples;
-@@ -4447,7 +4754,7 @@
+@@ -4447,7 +4816,7 @@
      /* Host master volume (launcher / numpad +/-). Applied after fade so mute
       * edges stay continuous and volume steps take effect immediately. */
      {
@@ -576,7 +712,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          if (vol < 100) {
              const float g = (float)vol / 100.0f;
              sdl_audio_gain_ramp(sdl_audio_buf, frames, g, g);
-@@ -5133,7 +5440,7 @@
+@@ -5133,7 +5502,7 @@
              if (tail > buf_cap) tail = buf_cap;
              /* An unmute ramp may still be in progress; start the down-ramp
               * from its current gain so the edge stays continuous. */
@@ -585,7 +721,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              const float g0 = (1.0f - (float)sdl_audio_fadein_left
                                       / (float)sdl_audio_fade_samples) * vol;
              sdl_audio_fadein_left = 0;
-@@ -5141,6 +5448,9 @@
+@@ -5141,6 +5510,9 @@
               * the guest clock would advance SPU state out of guest time. */
              spu_catch_up();
              tail = (int)spu_output_pop(sdl_audio_buf, (uint32_t)tail);
@@ -595,7 +731,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              sdl_audio_gain_ramp(sdl_audio_buf, tail, g0, 0.0f);
              audio_trace_event(AUDIO_EV_MUTE, (uint32_t)tail, 0);
              if (sdl_audio_device && audio_legacy_mode()) {
-@@ -5181,12 +5491,17 @@
+@@ -5181,12 +5553,17 @@
      if (sink_was_active) {
          sink_was_active = 0;
          /* Preserve queued PCM; re-prime only when the sink depleted the ring. */
@@ -615,7 +751,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          audio_trace_event(AUDIO_EV_UNMUTE,
                            (uint32_t)sdl_audio_fadein_left, 2);
          g_audio_unmute_resync = 1;
-@@ -5301,6 +5616,7 @@
+@@ -5301,6 +5678,7 @@
  static std::filesystem::path resolve_overlay_capture_path(
          const std::filesystem::path& project_root,
          const std::filesystem::path& exe_dir,
@@ -623,7 +759,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          const std::string& game_id) {
      std::string direct;
      std::string store_root;
-@@ -5357,14 +5673,14 @@
+@@ -5357,14 +5735,14 @@
      if (!direct.empty()) result = root_relative(direct);
      else if (!store_root.empty())
          result = root_relative(store_root) / game_id / "overlay_captures.json";
@@ -640,7 +776,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      }
      return result.lexically_normal();
  }
-@@ -5586,18 +5902,18 @@
+@@ -5586,18 +5964,18 @@
      set_default_controller_mapping();
  
      namespace fs = std::filesystem;
@@ -662,7 +798,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          return;
      }
  
-@@ -5665,7 +5981,7 @@
+@@ -5665,7 +6043,7 @@
       * from input.ini's gamepad map. Loads the user's map (or writes defaults on
       * first run). The launcher may have just edited+saved this file; we re-read
       * it here so the runtime always reflects the current bindings. */
@@ -671,7 +807,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  }
  
  static PsxJogconFfbBackend player_ffb_backend(PlayerInput& p) {
-@@ -5847,7 +6163,10 @@
+@@ -5847,7 +6225,10 @@
          update_jogcon_ffb(s, p, trace);
          uint8_t small = 0, large = 0;
          sio_get_pad_rumble(s, &small, &large);
@@ -683,7 +819,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          if (!p.handle) {
              if (trace && (!p.rumble_known || p.rumble_small != small ||
                            p.rumble_large != large))
-@@ -5990,7 +6309,7 @@
+@@ -5990,7 +6371,7 @@
      std::string d = lower_copy(trim_copy(dev));
      if (d.empty() || d == "none") { p.kind = 0; }
      else if (d == "keyboard")     { p.kind = 1; }
@@ -692,7 +828,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          /* First available SDL game controller (guid empty -> open_player falls
           * back to the first connected pad). Lets a user default to "my
           * controller" without pinning a specific GUID. */
-@@ -6034,8 +6353,22 @@
+@@ -6034,8 +6415,22 @@
   * keybinds.ini map (psx_keybinds). Defaults reproduce the old hardcoded layout
   * (arrows=d-pad, X/S/Z/A=Cross/Circle/Square/Triangle, Q/W/E/R=L1/R1/L2/R2,
   * Return=Start, RShift=Select) plus T/Y=L3/R3 stick clicks. */
@@ -716,7 +852,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      return psx_keybinds_pad_word(keys, player);
  }
  
-@@ -6061,6 +6394,10 @@
+@@ -6061,6 +6456,10 @@
   * left/right analog-stick axes do NOT contribute button bits — see
   * source_is_stick_axis above. Digital mode passes false, so ls_* stick
   * directions still fold onto the D-pad via fold_bit. */
@@ -727,7 +863,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  static uint16_t controller_pad_buttons(const ControllerMap& map,
                                         SDL_GameController* h,
                                         bool suppress_stick_axes,
-@@ -6068,9 +6405,10 @@
+@@ -6068,9 +6467,10 @@
                                         uint32_t claimed_buttons = 0) {
      uint16_t buttons = 0xFFFF;  /* all released */
      if (!h) return buttons;
@@ -739,7 +875,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              /* A host button claimed by a direct shortcut never reaches the
               * guest (psx_hotkey_pad.h). */
              if (claimed_buttons &&
-@@ -6144,7 +6482,7 @@
+@@ -6144,7 +6544,7 @@
          /* Keyboard analog: the configurable left/right stick-direction binds
           * (default = arrow keys on the LEFT stick; RIGHT stick unbound), so the
           * old keyboard analog behaviour is preserved unless the user rebinds. */
@@ -748,7 +884,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          psx_keybinds_sticks(keys, player, out);
          return;
      }
-@@ -6318,7 +6656,7 @@
+@@ -6318,7 +6718,7 @@
          }
      }
      if (src.keybinds) {
@@ -757,7 +893,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          if (psx_keybinds_dpad_active(keys, player)) return true;
      }
      return false;
-@@ -6661,7 +6999,7 @@
+@@ -6661,7 +7061,7 @@
          pad_sticks_for(p, (int)player + 1, out);
          return 1;
      }
@@ -766,7 +902,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      psx_keybinds_sticks(keys, (int)player + 1, out);
      dev_any_controller_sticks(out);
      return 1;
-@@ -6839,7 +7177,7 @@
+@@ -6839,7 +7239,7 @@
       * applying it twice is idempotent. */
      if (eff_analog || host_view) {
          if (src.keybinds) {
@@ -775,7 +911,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              psx_keybinds_sticks(keys, player, st);
          }
          if (src.all_pads)
-@@ -7755,6 +8093,45 @@
+@@ -7755,6 +8155,45 @@
      }
  }
  
@@ -821,7 +957,51 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  static void sample_headless_pad_into_sio(int override) {
      if (override < 0) {
          uint16_t mash = 0xFFFFu;
-@@ -8983,6 +9360,16 @@
+@@ -7832,7 +8271,7 @@
+     } else if (!g_vk_active && sdl_renderer && sdl_texture && s_sw_hold_valid) {
+         SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
+         SDL_RenderClear(sdl_renderer);
+-        SDL_RenderCopy(sdl_renderer, sdl_texture, &s_sw_hold_src, &s_sw_hold_dst);
++        if (!draw_software_scanout(s_sw_hold_src, s_sw_hold_dst, s_sw_hold_movie)) return;
+         host_osd_draw_sdl(sdl_renderer);
+         software_present_with_telemetry(sdl_renderer);
+         did = 1;
+@@ -8069,13 +8508,16 @@
+  * Optional short cutover blank: full-frame black for 1–2 presents on movie
+  * start / long idle resume only (see depth24_cutover_tick). */
+ static void depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
+-                                  uint32_t w) {
++                                  uint32_t w, PsxMovieArea *movie_area) {
+     if (!di || !buf || w == 0u)
+         return;
+     /* gpu.c stages the visible rows and black-fills the uncovered trailing
+      * columns (the same code depth24_present_hold_exec_test renders). */
+-    const uint32_t rows = gpu_depth24_stage_scanout(
+-        di, buf, w, (uint32_t)g_video_depth24_trailing_margin);
++    uint32_t picture_width = 0;
++    const uint32_t rows = gpu_depth24_stage_scanout_with_width(
++        di, buf, w, (uint32_t)g_video_depth24_trailing_margin, movie_area ? &picture_width : nullptr);
++    if (movie_area && rows > 0u)
++        *movie_area = {0, static_cast<int>(di->screen_origin_y), static_cast<int>(picture_width), static_cast<int>(rows)};
+     if (rows == 0u || w < 8u || s_d24_cutover_blank <= 0)
+         return;
+     s_d24_cutover_blank--;
+@@ -8535,11 +8977,11 @@
+     } else if (g_vk_active) {
+         vk_renderer_present_blank();
+     } else if (sdl_renderer) {
++        if (!restore_software_movie_logical()) return;
+         SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
+         SDL_RenderClear(sdl_renderer);
+-        if (sdl_texture && s_sw_hold_valid)
+-            SDL_RenderCopy(sdl_renderer, sdl_texture, &s_sw_hold_src,
+-                           &s_sw_hold_dst);
++        if (sdl_texture && s_sw_hold_valid && !draw_software_scanout(s_sw_hold_src, s_sw_hold_dst, s_sw_hold_movie))
++            return;
+         host_osd_draw_sdl(sdl_renderer);
+         software_present_with_telemetry(sdl_renderer);
+     }
+@@ -8983,6 +9425,16 @@
      SDL_Event ev;
      while (SDL_PollEvent(&ev)) {
          if (psx_local_mouse_event(ev)) continue;
@@ -838,7 +1018,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          /* In-game overlay provider sees events first (host_overlay.h P3). */
          if (psx_host_input_sink_dispatch(&ev)) continue;
          if (ev.type == SDL_QUIT) {
-@@ -9026,13 +9413,35 @@
+@@ -9026,13 +9478,35 @@
                  netplay_soft_exit("netplay_escape");
                  return false;
              }
@@ -875,7 +1055,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                  host_keymap_match_event(HOST_KEYMAP_REWIND, (int)key,
                                          (int)scancode, (int)mod)) {
                  psx_local_mouse_reset();
-@@ -9108,6 +9517,7 @@
+@@ -9108,6 +9582,7 @@
                  const int target = s_window_fullscreen.mode ? 0 :
                                     (g_fullscreen ? g_fullscreen : 1);
                  if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, target) == 0) {
@@ -883,7 +1063,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                      apply_present_cadence();
                      log_present_cadence();
                      host_osd_push(target ? "Fullscreen" : "Windowed", 1500);
-@@ -9377,6 +9787,13 @@
+@@ -9377,6 +9852,13 @@
      if (g_headless && psx_host_pause_depth() > 0)
          host_pause_loop();
  
@@ -897,7 +1077,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      /* Sample each player's device and feed the matching SIO pad slot.
       * Debug server input override (when active) drives port 1 only. With
       * g_low_latency_input this early sample is re-done after the pacer wait
-@@ -9416,6 +9833,10 @@
+@@ -9416,6 +9898,10 @@
           * live sampling must not touch SIO during the replay window. */
          /* New frame: the low-latency re-sample later this frame reuses this
           * frame's mod controller source sample (callback runs once). */
@@ -908,7 +1088,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          mod_controller_source_begin_frame();
          if (!psx_selfcheck_replay_input()) {
              if (g_headless)
-@@ -9425,6 +9846,10 @@
+@@ -9425,6 +9911,10 @@
              apply_input_override_port2(override_p2);
              env_pad_hold_apply();
          }
@@ -919,7 +1099,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          /* Offline vblank boundary: record/replay/compare (PSX_RB_SELFCHECK).
           * Defer opening a window while multitap arming is still pending —
           * the arm writes SIO once, host-latched, and would not replay. */
-@@ -9532,7 +9957,8 @@
+@@ -9532,7 +10022,8 @@
  
      bool manual_turbo_requested = false;
      {
@@ -929,7 +1109,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          /* Keyboard ([KeyMap] Turbo, default Tab) or the controller host
           * shortcut ([hotkeys] fast_forward_pad, default select+L1). Both are
           * follow the persisted Hold/Toggle mode; the pad chord goes through the same combo matcher as
-@@ -9541,12 +9967,22 @@
+@@ -9541,12 +10032,22 @@
           * fast_forward_toggle_pad) and drives the same path. */
          uint8_t host_keys[SDL_NUM_SCANCODES];
          psx_keybinds_host_keys(keys, host_keys);
@@ -952,7 +1132,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  
  #ifndef PSX_SDL_NO_AUDIO
      /* Optional turbo host sink advances the canonical SPU on the exact guest
-@@ -9557,7 +9993,7 @@
+@@ -9557,7 +10058,7 @@
       * paths cannot fork peers during the episode window. */
      if (!psx_netplay_is_resimulating() && !psx_selfcheck_resim_active()) {
          /* Drop host output only; the canonical SPU/CD simulation keeps running. */
@@ -961,7 +1141,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              (psx_bios_hle_boot_turbo_active() ||
               (manual_turbo_requested && manual_fast_forward_multiplier() != 1.0))) ||
              (turbo_loads_active && g_turbo_audio_sink_enabled);
-@@ -9569,7 +10005,7 @@
+@@ -9569,7 +10070,7 @@
  
      /* Render passes (render_pass.c) stay off while presentation is sped up. */
      s_presentation_fast_forward =
@@ -970,7 +1150,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  
      /* Guest-affecting per-frame services run on EVERY guest frame, before any
       * presentation early-out (headless, TCP turbo, load/FMV present skips).
-@@ -9582,7 +10018,9 @@
+@@ -9582,7 +10083,9 @@
      /* Resize-driven mode updates the pending aspect during BIOS boot too, but
       * the actual wide compositor remains disengaged until game entry. No-op
       * without a window. */
@@ -980,7 +1160,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  
      /* Engage widescreen at game entry: BIOS boot stays authentic 4:3. */
      if (!g_ws_engaged) {
-@@ -9595,9 +10033,9 @@
+@@ -9595,9 +10098,9 @@
          refresh_widescreen_projection();
      }
  
@@ -992,7 +1172,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  #endif
          ep.skip_pace = 1;
          return ep;
-@@ -9782,6 +10220,7 @@
+@@ -9782,6 +10285,7 @@
              sample_pad_into_sio(override);
              apply_input_override_port2(override_p2);
              env_pad_hold_apply();
@@ -1000,15 +1180,30 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              latency_ring_restamp_input();
          }
      }
-@@ -9845,6 +10284,7 @@
+@@ -9845,6 +10349,8 @@
      bool pin_43    = false;  /* pillarbox this present (FMV, or a native-wide
                                  game frame that could not present wide) */
      bool depth24_frame = false;
 +    bool movie_smooth = false;
++    PsxMovieArea movie_area{};
      bool local_viewport_crop_applied = false;
      bool game_view_applied = false;
      uint32_t gv_x = 0, gv_y = 0, gv_w = 0, gv_h = 0;
-@@ -9863,7 +10303,8 @@
+@@ -9855,7 +10361,12 @@
+         gpu_get_display_info(&di);
+         depth24_frame = di.depth24 != 0;
+         depth24_cutover_tick(depth24_frame ? 1 : 0);
+-        if (di.disabled || di.width == 0 || di.height == 0) {
++#ifdef PSX_HAS_GAME_HOST
++        const bool game_blank = psx_game_blank_display() != 0;
++#else
++        const bool game_blank = false;
++#endif
++        if (di.disabled || game_blank || di.width == 0 || di.height == 0) {
+             smooth_60_present(nullptr, 0, 0, false);
+             present_ring_commit(PRES_PATH_BLANK, (uint16_t)di.width,
+                                 (uint16_t)di.height, 0);
+@@ -9863,7 +10374,8 @@
              /* After savestate load, always restage once even if we blanked
               * earlier in the session — otherwise the window keeps a stale
               * pre-load frame while vblanks (and FPS) keep advancing. */
@@ -1018,7 +1213,29 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                  s_disabled_frame_presented = true;
                  s_force_present_after_load = false;
                  if (g_gl_active) {
-@@ -9895,7 +10336,7 @@
+@@ -9874,6 +10386,10 @@
+                     if (!sdl_renderer && ensure_sw_sdl_present() != 0)
+                         return ep;
+                     if (sdl_renderer) {
++                        if (!restore_software_movie_logical()) {
++                            s_disabled_frame_presented = false;
++                            return ep;
++                        }
+                         SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
+                         SDL_RenderClear(sdl_renderer);
+                         host_osd_draw_sdl(sdl_renderer);
+@@ -9889,13 +10405,18 @@
+         w = di.width; h = di.height;
+         present_h = psx_display_present_height(
+             di.depth24, h, di.screen_height);
++#ifdef PSX_HAS_GAME_HOST
++        PsxMovieArea *fill_movie = di.depth24 && gpu_depth24_movie_seen() && psx_game_movie_fill() ? &movie_area : nullptr;
++#else
++        PsxMovieArea *fill_movie = nullptr;
++#endif
+         /* 4:3-pinned frames: the pre-game BIOS boot, plus (once engaged) every
+          * frame the widescreen layer presents native — FMV video and full-2D
+          * menu/title screens. gpu_ws_present_native_43() is the single source
           * of truth, shared with the GTE/GPU squash so content and present stay
           * locked: we squash IFF we stretch. depth24 always classifies as FMV
           * even if the ws layer is not engaged yet (4:3 titles). */
@@ -1027,7 +1244,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          /* MDEC movies are already decoded at their authored cadence and are
           * CPU/upload heavy. High-refresh crossfades only contend with decoding
           * and can starve audio, so present native-4:3/MDEC phases directly.
-@@ -9903,7 +10344,7 @@
+@@ -9903,7 +10424,7 @@
           * decode; the activity stamp also covers authentic 4:3 configurations. */
          if (g_gl_active)
              gl_renderer_set_interpolation_suspended(
@@ -1036,7 +1253,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          const bool game_view =
              netplay_game_local_view(di, &gv_x, &gv_y, &gv_w, &gv_h);
          const int local_viewport_slot =
-@@ -9921,11 +10362,15 @@
+@@ -9921,11 +10442,15 @@
          /* Native-wide present: on a game frame, if the active backend has the
           * wide compositor, present the wider surface (canonical width + EXTRA)
           * from the displayed buffer's surface. FMV/menu frames stay 4:3. */
@@ -1056,7 +1273,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              present_w = local_viewport_wide
                  ? (uint32_t)gpu_ws_netplay_local_viewport_width()
                  : (w + (uint32_t)ws_nw_extra());
-@@ -9998,11 +10443,24 @@
+@@ -9998,11 +10523,24 @@
                   * the wide surface for this buffer doesn't exist yet. */
                  const int wide_base = local_viewport_wide
                      ? gpu_ws_netplay_local_viewport_base_x() : (int)di.display_x;
@@ -1081,27 +1298,40 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              } else {
                  gl_renderer_present_vram((int)di.display_x, (int)di.display_y,
                                           (int)present_w, (int)h, g_video_aa ? 1 : 0,
-@@ -10023,9 +10481,10 @@
+@@ -10022,10 +10560,12 @@
+                  * sync_cpu (FBO readback clobbers RGB888). Batch per-scanline
                   * (see gpu_depth24_present_row) instead of a per-pixel call
                   * chain — this loop was the FMV present-side cost. */
-                 depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
+-                depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
++                depth24_stage_scanout(&di, sdl_pixel_buf, present_w, fill_movie);
 +                movie_smooth = smooth_movie_frame(sdl_pixel_buf, present_w, h);
                  vk_renderer_present_cpu(sdl_pixel_buf, (int)present_w,
                                          (int)present_h,
 -                                        0 /* nearest */, fmv_frame ? 1 : 0);
-+                                        movie_smooth ? 1 : 0 /* nearest */, fmv_frame ? 1 : 0);
++                                        movie_smooth ? 1 : 0 /* nearest */, fmv_frame ? 1 : 0,
++                                        movie_area.width ? &movie_area : nullptr);
              } else if (wide_present &&
                         vk_renderer_present_wide((int)di.display_x, (int)di.display_y,
                                                  (int)h, g_video_aa ? 1 : 0)) {
-@@ -10103,6 +10562,7 @@
+@@ -10102,7 +10642,8 @@
+                 /* Batch per-scanline (see gpu_depth24_present_row) — the
                   * per-pixel call chain was the dominant FMV present cost
                   * (3x the VRAM touches of the 16-bit path below). */
-                 depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
+-                depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
++                depth24_stage_scanout(&di, sdl_pixel_buf, present_w, fill_movie);
 +                if (active_scale == 1 && !wide_present) movie_smooth = smooth_movie_frame(sdl_pixel_buf, present_w, h);
              } else {
                  for (uint32_t y = 0; y < h; y++) {
                      for (uint32_t x = 0; x < present_w; x++) {
-@@ -10210,12 +10670,8 @@
+@@ -10194,6 +10735,7 @@
+         src_w = (int)gv_w * active_scale;
+         src_h = (int)gv_h * active_scale;
+     }
++    if (local_viewport_crop_applied || game_view_applied) movie_area = {};
+     if (g_gl_active) {
+         /* OpenGL present: upload the active display rect and draw a full-screen
+          * quad. Either SwapWindow vsync OR the wall-clock pacer owns timing,
+@@ -10210,12 +10752,9 @@
          gl_renderer_set_fmv_filter(g_video_fmv_filter);
          gl_renderer_note_present_depth24(depth24_frame ? 1 : 0);
          gl_renderer_present(sdl_pixel_buf, src_w, src_h,
@@ -1112,11 +1342,62 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
 -                            cdrom_get_delivered_lba(),
 -                            mdec_get_decode_count());
 +                            (g_video_aa && !depth24_frame) ? 1 : 0,
-+                            pin_43 ? 1 : 0, 0 /* full width */, movie_smooth ? 1 : 0);
++                            pin_43 ? 1 : 0, 0 /* full width */, movie_smooth ? 1 : 0,
++                            movie_area.width ? &movie_area : nullptr);
          netplay_note_present();
      } else {
      if ((!sdl_renderer || !sdl_texture) && ensure_sw_sdl_present() != 0)
-@@ -10668,6 +11124,405 @@
+@@ -10225,8 +10764,7 @@
+     if (ensure_sdl_present_texture(std::max(1, src_w), std::max(1, src_h)) != 0)
+         return ep;
+     SDL_Rect src = { 0, 0, src_w, src_h };
+-    SDL_UpdateTexture(sdl_texture, &src, sdl_pixel_buf,
+-                      (int)(src_w * sizeof(uint32_t)));
++    if (!upload_software_scanout(src, sdl_pixel_buf)) return ep;
+ #ifndef PSX_NO_DEBUG_TOOLS
+     /* Presented-image ring (software/CPU present): the frame being shown. */
+     present_image_ring_push_argb((uint32_t)s_frame_count, sdl_pixel_buf,
+@@ -10283,11 +10821,12 @@
+      * bands flashed as a bright strip on some X11 SDL drivers. */
+     SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
+     SDL_RenderClear(sdl_renderer);
+-    SDL_RenderCopy(sdl_renderer, sdl_texture, &src, &dst);
++    if (!draw_software_scanout(src, dst, movie_area)) return ep;
+     host_osd_draw_sdl(sdl_renderer);
+-    /* §33: remember active rect for resim hold-last (not full 640x512). */
++    /* §33: remember active rect for resim hold-last. */
+     s_sw_hold_src = src;
+     s_sw_hold_dst = dst;
++    s_sw_hold_movie = movie_area;
+     s_sw_hold_valid = 1;
+ 
+     /* Vsync self-heal. PRESENTVSYNC is only armed when driver vsync owns
+@@ -10324,8 +10863,7 @@
+  * before pacing, so the render thread draws while the guest waits). */
+ static void render_thread_vblank(void) {
+ #ifndef PSX_SDL_NO_RENDER
+-    if (!g_render_thread) return;
+-    if (!s_render_thread_tried) {
++    if (g_render_thread && !s_render_thread_tried) {
+         s_render_thread_tried = 1;
+         gl_renderer_set_present_thread(g_present_thread, g_present_thread_slots);
+         if (g_gl_active && gr_backend() == GR_BACKEND_OPENGL &&
+@@ -10351,12 +10889,12 @@
+         }
+         std::fflush(stdout);
+     }
+-    if (g_frame_generation)
++    if (g_render_thread && g_frame_generation)
+         gl_renderer_frame_gen_configure(g_video_vsync == 2 && g_host_refresh_max_hz > 0.0
+                                             ? g_host_refresh_max_hz : g_host_refresh_hz,
+                                         g_guest_frame_period_ms > 0.0
+                                             ? 1000.0 / g_guest_frame_period_ms : 0.0);
+-    gl_renderer_render_thread_frame_boundary();
++    if (g_gl_active) gl_renderer_render_thread_frame_boundary();
+ #endif
+ }
+ 
+@@ -10668,6 +11206,405 @@
          }
      }
      return video_restart_bits(&g_video_boot, next) | deferred;
@@ -1522,7 +1803,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  }
  
  /* The Internal Resolution plugin's live option change (in-game menu): resolve
-@@ -11063,7 +11918,7 @@
+@@ -11063,7 +12000,7 @@
      if (why) g_dynres.hold_reason = why;
      else if (now_s >= g_dynres.ctl.hold_until) g_dynres.hold_reason = "";
  
@@ -1531,7 +1812,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      const int level = dynres_sample(&g_dynres.ctl, now_s, &smp);
      if (g_dynres.trace && g_dynres.ctl.windows != g_dynres.last_windows) {
          g_dynres.last_windows = g_dynres.ctl.windows;
-@@ -11173,7 +12028,33 @@
+@@ -11173,7 +12110,33 @@
  }
  
  
@@ -1565,7 +1846,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      sync_guest_cadence_to_video_standard();
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      render_thread_vblank();
-@@ -16753,7 +17634,7 @@
+@@ -16753,7 +17716,7 @@
  
      void ae_rui_set_sidecar_paths(const char* argv0) {
          const auto exe = exe_dir_from_argv(argv0 ? argv0 : "");
@@ -1574,7 +1855,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          g_rui_config_ini_path = (exe / "config.ini").string();
      }
  
-@@ -17267,7 +18148,7 @@
+@@ -17267,7 +18230,7 @@
      const std::filesystem::path dir = exe_dir_from_argv(argv0);
      g_ovl_name = title;
      g_ovl_argv0 = argv0 ? argv0 : "";
@@ -1583,7 +1864,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      g_ovl_config = (dir / "config.ini").string();
      g_ovl_assets = (dir / "assets").string();
      g_menu_host.assets_dir = g_ovl_assets.c_str();
-@@ -17388,7 +18269,7 @@
+@@ -17388,7 +18351,7 @@
          (void)psx_mod_save_selection();
      }
      if (g_ovl_reload_binds.exchange(0)) {
@@ -1592,7 +1873,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          load_input_config(g_ovl_argv0.c_str());
      }
  #if defined(RECOMP_LAUNCHER) && defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
-@@ -17463,10 +18344,26 @@
+@@ -17463,10 +18426,26 @@
      g_main_argv = argv;
      const int regional_result = PSXRecompV4::regional::startup(argc, argv);
      if (regional_result >= 0) return regional_result;
@@ -1622,7 +1903,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  #ifdef _WIN32
      /* The embedded manifest's UTF-8 code page needs Windows 10 1903+. Say so
       * when it is not in effect: narrow file calls then disagree with the
-@@ -17780,9 +18677,11 @@
+@@ -17780,9 +18759,11 @@
       * game.toml offer flags remain parseable for old projects but deliberately
       * cannot expose generic launcher controls or activate the features. Trusted
       * activation plugins apply them after launcher/settings resolution. */
@@ -1637,7 +1918,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      constexpr bool skip_fmv_offered = false;
      /* Load acceleration is likewise mod-owned (Fast Loading / CD Speed). The
       * former game.toml `offer_turbo_loads` opt-out is deprecated and ignored:
-@@ -17828,6 +18727,7 @@
+@@ -17828,6 +18809,7 @@
       * path is resolved (arm_text_image_guard). */
      std::string text_guard_exe_path;
      uint32_t    text_guard_load_addr = 0;
@@ -1645,7 +1926,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  
      /* Overlay cache init is deferred until after the launcher window so ABI
       * preflight / resident DLL loads do not delay first paint. */
-@@ -17848,6 +18748,9 @@
+@@ -17848,6 +18830,9 @@
              auto gc = PSXRecompV4::load_game_config(game_config_path);
              game_name = gc.name;
              game_id   = gc.id;
@@ -1655,7 +1936,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              game_region = gc.region;
              game_players = gc.players;
              if (gc.runtime.has_multitap_default)
-@@ -17907,7 +18810,7 @@
+@@ -17907,7 +18892,7 @@
                      gc.netplay_required_disc_fps[i];
              }
              if (!gc.discs.empty()) resolved_disc = gc.discs.front();
@@ -1664,7 +1945,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              if (gc.runtime.has_window_title) window_title  = gc.runtime.window_title;
              if (gc.runtime.has_debug_port)   debug_port    = gc.runtime.debug_port;
              /* On-the-fly string translation / localization (framework feature —
-@@ -17916,6 +18819,7 @@
+@@ -17916,6 +18901,7 @@
               * gated by language + table presence. See docs/STRING_TRANSLATION.md. */
              text_xlate_init(gc.project_root.string().c_str(),
                              gc.runtime.language.c_str());
@@ -1672,7 +1953,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              resolved_language = gc.runtime.language;   /* launcher/settings may override */
              lang_menu_options = gc.runtime.languages;  /* launcher localization dropdown */
              if (gc.runtime.has_disc_speed)   disc_speed    = gc.runtime.disc_speed;
-@@ -18337,6 +19241,10 @@
+@@ -18337,6 +19323,10 @@
              gpu_ws_set_cull_screen_x_sites(
                  gc.ws_cull_screen_x_sites.data(),
                  (int)gc.ws_cull_screen_x_sites.size());
@@ -1683,7 +1964,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              if (!gc.ws_cull_w_imms.empty() || !gc.ws_cull_h_imms.empty())
                  gpu_ws_set_cull_imms(gc.ws_cull_w_imms.data(), (int)gc.ws_cull_w_imms.size(),
                                       gc.ws_cull_h_imms.data(), (int)gc.ws_cull_h_imms.size());
-@@ -18439,6 +19347,7 @@
+@@ -18439,6 +19429,7 @@
               * user's disc image instead. */
              text_guard_exe_path  = gc.exe_path.string();
              text_guard_load_addr = gc.load_address;
@@ -1691,7 +1972,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              /* HLE-tier scheduler subsystem replacement default (env
               * PSX_HLE_SCHEDULER still wins; latched at first dispatch). */
              psx_hle_scheduler_set_default(gc.runtime.hle_scheduler ? 1 : 0);
-@@ -18526,14 +19435,23 @@
+@@ -18526,14 +19517,23 @@
      bool user_settings_has_renderer = false;
      {
          std::filesystem::path settings_path =
@@ -1716,7 +1997,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          if (us.parse_error) {
              /* The file exists but is not valid TOML: every setting in it (the
               * user's renderer choice, BIOS/disc paths, ...) is being ignored,
-@@ -18609,12 +19527,17 @@
+@@ -18609,12 +19609,17 @@
                  "pacing)\" mod instead. The stale key is dropped on the next "
                  "settings save.\n");
          if (us.has_fast_boot)      fast_boot = us.fast_boot;
@@ -1734,7 +2015,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          if (us.has_hotkey_pad_rewind)
              g_hotkey_pad_rewind = normalize_hotkey_pad_binding(
                  us.hotkey_pad_rewind,
-@@ -18675,9 +19598,9 @@
+@@ -18675,9 +19680,9 @@
          }
          /* Relative [memcard] values anchor on the exe directory; the
           * per-game options file also lives in memcard_dir. */
@@ -1747,7 +2028,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          if (us.has_memcard1_enabled) memcard1_enabled = us.memcard1_enabled;
          if (us.has_memcard2_enabled) memcard2_enabled = us.memcard2_enabled;
          if (us.has_multitap_enabled) multitap_enabled = us.multitap_enabled;
-@@ -18711,6 +19634,12 @@
+@@ -18711,6 +19716,12 @@
              g_frame_interpolation = us.frame_interpolation ? 1 : 0;
          if (us.has_frame_interpolation_fps)
              g_frame_interpolation_fps = us.frame_interpolation_fps;
@@ -1760,7 +2041,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      }
  
      /* lock_mode: the game supports exactly ONE pad type (e.g. X4 / Tomba 2 are
-@@ -18790,6 +19719,11 @@
+@@ -18790,6 +19801,11 @@
          g_video_aspect_num = ws_offered ? 16 : 4;
          g_video_aspect_den = ws_offered ? 9 : 3;
      }
@@ -1772,7 +2053,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  
      /* Latency knobs: env overrides win over config (for A/B measurement).
       * PSX_LOW_LATENCY_INPUT=0/1 ; PSX_VSYNC=1(vsync)/0(immediate)/-1(adaptive)
-@@ -18803,7 +19737,7 @@
+@@ -18803,7 +19819,7 @@
          g_frame_interpolation = atoi(e) ? 1 : 0;
      if (const char *e = std::getenv("PSX_FRAME_INTERPOLATION_FPS")) {
          int fps = atoi(e);
@@ -1781,7 +2062,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      }
  
      /* Apply writable-state isolation before game-options and launcher setup,
-@@ -18812,7 +19746,7 @@
+@@ -18812,7 +19828,7 @@
      if (cli_memcard_dir) {
          memcard_dir = std::filesystem::path(cli_memcard_dir);
          if (memcard_dir.is_relative())
@@ -1790,7 +2071,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          memcard_dir = memcard_dir.lexically_normal();
          memcard1_path.clear();
          memcard2_path.clear();
-@@ -18877,8 +19811,11 @@
+@@ -18877,8 +19893,11 @@
       * psx_mod_set_* callbacks — is inert until this runs. */
      {
          std::string mod_error;
@@ -1803,7 +2084,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                  game_entry_pc, text_guard_exe_path, &mod_error)) {
              std::fprintf(stderr, "psxrecomp: mods unavailable: %s\n",
                           mod_error.c_str());
-@@ -18896,11 +19833,11 @@
+@@ -18896,11 +19915,11 @@
      auto run_deferred_overlay_init = [&]() {
          PSXRecompV4::HostLaunchTimingScope timing(HOST_LAUNCH_OVERLAY_WORKER);
          std::filesystem::path exe_dir = exe_dir_from_argv(argv[0]);
@@ -1818,7 +2099,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              if (!overlay_capture_set_path(captures_path.string().c_str())) {
                  throw std::runtime_error(
                      "overlay capture path exceeds runtime limit");
-@@ -19190,7 +20127,11 @@
+@@ -19190,7 +20209,11 @@
                  psx_bios_has_selectable() != 0 || psx_bios_registry_count == 0 ||
                  psx_bios_module_supported(
                      exe_dir_from_argv(argv[0]).string().c_str()) != 0;
@@ -1831,7 +2112,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              /* Netplay session BIOS is match-only; never overwrite seed/bios.cfg. */
              std::filesystem::path match_session_bios_path;
              bool match_session_bios_set = false;
-@@ -19361,7 +20302,7 @@
+@@ -19361,7 +20384,7 @@
                      ls.pad_mode[i] = player_mode[i];
                      ls.player_gamepad_guid[i][0] = '\0';
                      if (ls.player_src[i] == 2 && !d.empty() && d != "auto" &&
@@ -1840,7 +2121,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                          std::snprintf(ls.player_gamepad_guid[i],
                                        sizeof(ls.player_gamepad_guid[i]), "%s",
                                        d.c_str());
-@@ -19902,7 +20843,7 @@
+@@ -19902,7 +20925,7 @@
                  {
                      PSXRecompV4::UserSettings save = seed;
                      (void)PSXRecompV4::save_user_settings(
@@ -1849,7 +2130,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                  }
                  std::fprintf(stdout, "psxrecomp: launcher closed; exiting.\n");
                  if (overlay_init_thread.joinable())
-@@ -20066,7 +21007,7 @@
+@@ -20066,7 +21089,7 @@
                  {
                      PSXRecompV4::UserSettings save = seed;
                      (void)PSXRecompV4::save_user_settings(
@@ -1858,7 +2139,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                  }
              }
          }
-@@ -20154,11 +21095,22 @@
+@@ -20154,11 +21177,22 @@
          /* The helper restores interpolation and Skip FMVs to their
           * pre-activation values, which is only right while no launcher
           * control owns them. */
@@ -1886,7 +2167,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
           * those process-lifetime resources by default. A title declaring the
           * session-owned build contract recreates all handles on activation;
           * retire registrations first, after renderer/audio/window teardown. */
-@@ -20178,6 +21130,12 @@
+@@ -20178,6 +21212,12 @@
              std::fprintf(stderr,"psxrecomp: %s\n",error);
              return false;
          }
@@ -1899,7 +2180,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          resolved_audio_buffer_ms = psx_audio_sync_target(configured_audio_buffer_ms);
          func_override_install();
          if (!psx_mod_immediate_session_valid()) {
-@@ -20250,7 +21208,7 @@
+@@ -20250,7 +21290,7 @@
      if (cli_memcard_dir) {
          memcard_dir = std::filesystem::path(cli_memcard_dir);
          if (memcard_dir.is_relative())
@@ -1908,7 +2189,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          memcard_dir = memcard_dir.lexically_normal();
          memcard1_path.clear();
          memcard2_path.clear();
-@@ -20530,8 +21488,11 @@
+@@ -20530,8 +21570,11 @@
       * stay the player's settings: the mod never leaks into a launcher seed.
       * With [video] pgxp_mod_only the mod is the one switch (pgxp_session.h). */
      PSXPgxpSessionConfig pgxp_cfg{};
@@ -1922,7 +2203,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      pgxp_cfg.video_cpu_mode = g_video_pgxp_cpu_mode;
      pgxp_cfg.tolerance = g_video_pgxp_tolerance;
      pgxp_cfg.position_fallback = g_video_pgxp_position_fallback;
-@@ -20544,6 +21505,8 @@
+@@ -20544,6 +21587,8 @@
      pgxp_cfg.netplay = net_cfg.enabled ? 1 : 0;
      PSXPgxpSessionInputs pgxp_in{};
      const PSXPgxpSessionArm pgxp_arm = psx_pgxp_session_arm(&pgxp_cfg, &pgxp_in);
@@ -1931,7 +2212,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      if (pgxp_in.env_geometry >= 0) g_video_geometry_correction = pgxp_in.env_geometry;
      if (pgxp_in.env_texture >= 0) g_video_perspective_texturing = pgxp_in.env_texture;
      if (pgxp_in.env_cpu_mode >= 0) g_video_pgxp_cpu_mode = pgxp_in.env_cpu_mode;
-@@ -20754,7 +21717,7 @@
+@@ -20754,7 +21799,7 @@
              [](void) -> int { return cdrom_disc_selected(); });
      }
      disc_menu_session = { &selected_disc_index, &disc_path_str, &resolved_disc,
@@ -1940,7 +2221,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      psx_disc_tray_set_host_hook([](void *ctx, int disc, const char *path) {
          auto &session = *static_cast<DiscMenuSession*>(ctx);
          *session.selected = disc;
-@@ -20821,6 +21784,7 @@
+@@ -20821,6 +21866,7 @@
       * the local EXE file (dev checkouts) and the disc image (every install). */
      if (game_config_path)
          arm_text_image_guard(text_guard_exe_path, text_guard_load_addr,
@@ -1948,7 +2229,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                               disc_path_str);
      /* Executable/overlay patches from enabled mods, applied once the guard is
       * armed so a patched image is never mistaken for a divergent one. */
-@@ -20930,12 +21894,13 @@
+@@ -20930,12 +21976,13 @@
              return 1;
          }
          if (!netplay_cpu_auth_gpu()) g_video_scale = gr_scale();
@@ -1963,7 +2244,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      }
    } else {
      /* ---- SDL init ---- */
-@@ -21068,6 +22033,12 @@
+@@ -21068,6 +22115,12 @@
       * the image scales to fill the larger window with no further distortion. */
      int game_w = g_video_win_w, game_h = 0;
      clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
@@ -1976,7 +2257,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
      sdl_window = SDL_CreateWindow(
          window_title.c_str(),
          SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-@@ -21082,6 +22053,8 @@
+@@ -21082,6 +22135,8 @@
      s_window_fullscreen = {};
      if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, g_fullscreen) != 0)
          std::fprintf(stderr, "Fullscreen setup failed: %s\n", SDL_GetError());
@@ -1985,7 +2266,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
  
      /* No maximise: the default size (window_size.h) leaves a third of the
       * usable height free, so the client plus title bar and borders fits on
-@@ -21210,11 +22183,12 @@
+@@ -21210,11 +22265,12 @@
           * the settings preference (equals gr_scale() under dual-raster). */
          if (!netplay_cpu_auth_gpu())
              g_video_scale = gr_scale();
@@ -2001,7 +2282,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                                        g_frame_interpolation_blend);
          gl_renderer_set_interpolation_source(g_frame_interpolation_source);
      }
-@@ -21316,6 +22290,8 @@
+@@ -21316,6 +22372,8 @@
      }
    }
      log_present_cadence();
@@ -2010,7 +2291,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
    }
  
      if (net_cfg.enabled && psx_mod_netplay_requires_texture_banks() &&
-@@ -21504,6 +22480,9 @@
+@@ -21504,6 +22562,9 @@
           * broke boot-skip on OpenBIOS: call-HLE needs deliver_event_ret, the
           * boot-skip needs only shell_entry_phys, so refusing the former must
           * not silently cancel the latter. */
@@ -2020,7 +2301,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          PsxBiosHleRequest req;
          req.bios_hle               = bios_hle ? 1 : 0;
          req.keep_intro             = bios_hle_keep_intro ? 1 : 0;
-@@ -21586,6 +22565,10 @@
+@@ -21586,6 +22647,10 @@
          savestate_configure(memcard_dir.string().c_str(),
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
@@ -2031,8 +2312,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          psx_rewind_set_enabled(g_rewind_enabled);
          psx_rewind_set_depth((uint32_t)g_rewind_depth);
          psx_rewind_set_interval((uint32_t)g_rewind_interval);
-@@ -21850,7 +22833,8 @@
-      * see exactly which targets led to the null PC. (CLAUDE.md ring-buffer
+@@ -21851,6 +22916,7 @@
       * model: consume the always-on ring after the fact, not arm-and-time.) */
      {
 -        FILE* tf = std::fopen("psx_cps_exit_trace.json", "wb");
@@ -2041,7 +2321,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
          if (tf) {
              std::fprintf(tf, "{\n  \"final_pc\": \"0x%08X\",\n  \"final_ra\": \"0x%08X\",\n"
                              "  \"final_sp\": \"0x%08X\",\n  \"fntrace_seq\": %llu,\n  \"tail\": [\n",
-@@ -22085,7 +23069,7 @@
+@@ -22085,7 +23151,7 @@
                  ls.pad_mode[i] = player_mode[i];
                  ls.player_gamepad_guid[i][0] = '\0';
                  if (ls.player_src[i] == 2 && !d.empty() && d != "auto" &&
@@ -2050,7 +2330,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
                      std::snprintf(ls.player_gamepad_guid[i],
                                    sizeof(ls.player_gamepad_guid[i]), "%s",
                                    d.c_str());
-@@ -22190,7 +23174,7 @@
+@@ -22190,7 +23256,7 @@
              /* The rematch launcher can rebind keys just like the first-boot
               * one; the first-boot path re-reads keybinds.ini after the
               * launcher returns, and so must this one. */
@@ -2059,7 +2339,7 @@ index 886c0db0e1bdc3ab1284a6ff9b920d6a3f75440d..5afab762ef1df736518e0b6a149b34ea
              host_volume_set(ls.volume);
              if (rui_out_disc[0]) {
                  resolved_disc = normalize_disc_path_for_launch(rui_out_disc);
-@@ -22286,7 +23270,7 @@
+@@ -22286,7 +23352,7 @@
               * the rest of settings.toml — merge into the on-disk file. */
              {
                  const auto settings_path =

@@ -43,6 +43,51 @@ render_thread = read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc")
 
 require("    disruptor_contract(probe_lighting)\n" in cmake, "this contract is registered")
 
+normal = function_body(lighting, "vec3 surface_normal(vec2 uv, float d)")
+require(
+    "texelFetch(u_depth, depth_pixel(uv), 0)" in lighting
+    and normal.index("vec2(depth_pixel(uv)) + 0.5") < normal.index("cross(edge(uv")
+    and lighting.count("surface_normal(uv, d)") == 2
+    and "surface_normal(uv, fd)" in lighting,
+    "the depth read and all lighting passes use the same texel centre for the surface normal",
+)
+
+sky = read("src/game/render/ddgi_view.cpp")
+require(
+    "case 1: return &kGauntletSun;" in sky
+    and "case 2: return &kFactorySun;" in sky
+    and "case 3: return &kRooftopsSun;" in sky
+    and "case 4: return &kJupiterSun;" in sky
+    and "case 5: return &kTritonMoon;" in sky
+    and "case 6: return &kMissionSixSun;" in sky
+    and "case 14: return &kPrisonMoon;" in sky
+    and "const bool sun_blocked = (loaded_mission >= 7u && loaded_mission <= 9u) || loaded_mission == 11u ||\n"
+    "                             loaded_mission == 12u || loaded_mission == 15u;"
+    in sky
+    and "const bool authored = profile && profile->light_scale > 0.0f;" in sky
+    and "const int has_direction = authored || profile->fixed_direction;" in lighting
+    and "gl_renderer_ddgi_sun_ask(asked, 35.0f, 50.0f);" in sky
+    and "p_glUniform4f(ctx->la.sunlook, f->sun_look[0], f->sun_look[1], f->sun_look[2]" in lighting,
+    "authored sky directions and their shadow strengths follow the mission into captured frames",
+)
+require(
+    "return vec4(vec3(0.0), white >= 0.999999 ? 1.0 : emission.x);" in lighting
+    and "return sample_light(scene, false);" in lighting
+    and "sample_light(texelFetch(u_glow_ms, pixel, i), sunlight);" in lighting
+    and "return additive ? total/float(u_glow_source) : vec4(0.0, 0.0, 0.0, -1.0);" in lighting
+    and "sample_glow(ivec2(gl_FragCoord.xy) + u_origin, true)" in renderer
+    and "p->glow_texture = make_tex(DDGI_GL_RGBA16F, p->w, p->h, GL_RGBA, GL_FLOAT);" in renderer
+    and "glow = min(max(c, vec3(0.0)), vec3(light.a));" in lighting
+    and "added += u_sky_light.rgb*sky_gain*light.rgb;" in lighting
+    and "pow(shaded, vec3(2.2))*a + added" in lighting
+    and "vec3(1.0/2.2)) + glow;" in lighting,
+    "the native, multisample and held pictures keep their clipped additive light out of the receiver's shading",
+)
+require(
+    "sprite = card_receiver(p, d, max(6.0, 0.012*d), near[j]);" in lighting and "picture[7] = c->depth;" in lighting,
+    "the lamp pass still recognises sprite receivers under blended pixels",
+)
+
 require(
     all(f"+runtime/include/gpu_ddgi_{name}.h\n" in listed for name in ("bvh", "fit", "mask", "turn"))
     and all(
@@ -108,7 +153,7 @@ require(
     and "    uint32_t mask[GPU_DDGI_MASK_ROWS];" in function_body(header, "typedef struct GpuDdgiCaster")
     and "        memcpy(c->mask, card->mask, sizeof c->mask);\n" in casters
     and "        psx_ddgi_box_picture(card, wide, tall, c->picture, &c->half_width, &c->half_height);\n" in casters
-    and '    "uniform usampler2D u_mask;\\n"\n' in lighting
+    and '"uniform usampler2D u_mask;\\n"' in lighting
     and "mask_at(i, f)" in picture
     and "texel(" not in picture,
     "a sprite's look and silhouette are taken from VRAM as it is drawn and travel with its caster: by the next present the "
@@ -118,20 +163,78 @@ require(
 lamp = function_body(
     lighting, "static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x, float focal_y,"
 )
-mix = function_body(
-    lighting, "static int ddgi_mix_begin(int thread, GLuint color, GLuint depth, float focal_x, float focal_y,"
-)
+mix = function_body(lighting, "static int ddgi_mix_begin(int thread, GLuint color, GLuint depth, DdgiGlow glow,")
 between = function_body(
     lighting, "static void ddgi_present_between(const DdgiFrame *before, const DdgiFrame *after, float alpha)"
 )
 mission = function_body(lighting, "void gl_renderer_set_ddgi_mission(int mission)")
 sun_set = function_body(lighting, "void gl_renderer_ddgi_sun_set_mission(int mission, const float sun[4])")
 require(
-    "    if (ctx) ctx->lamp_ready = 0;\n"
-    "    if (!ctx || !ctx->frame.valid || !(s_ddgi_shadows || s_ddgi_lamps || ddgi_sun_active() || ddgi_probes_live())) return;\n"
-    in lamp
+    "    if (ctx) ctx->lamp_ready = 0;\n    if (!ctx || !ctx->frame.valid || !ddgi_wanted()) return;\n" in lamp
     and "    if (!ctx->lamp_ready) return 0;\n" in mix,
     "lamp light switched off is not mixed in from the last pass that ran",
+)
+require(
+    "return s_ddgi_lamps && s_ddgi_light;" in function_body(lighting, "static int ddgi_probes_enabled(void)")
+    and "return s_ddgi_shadows && s_ddgi_sun &&" in function_body(lighting, "static int ddgi_sun_active(void)")
+    and "return s_ddgi_shadows || s_ddgi_lamps;" in function_body(lighting, "static int ddgi_wanted(void)")
+    and "gpu_ddgi_set_capture(ddgi_wanted());" in function_body(lighting, "static void ddgi_capture_set(void)")
+    and "if (!ddgi_probes_enabled()) {\n        s_ddgi_applies = 0;\n        s_ddgi_probe_reset = 1;" in lighting
+    and "const int probes = ddgi_probes_enabled(), sun = ddgi_sun_active();" in update
+    and "if (probes) ddgi_probe_update(now);" in update
+    and "const int sky = ddgi_sun_active() && f->sun[3] > 0.0f;" in lamp
+    and "f->sun[2], sky ? f->sun[3] : 0.0f);" in lamp
+    and "f->sun_colour[2], sky ? f->sun_colour[3] : 0.0f);" in lamp,
+    "each child uses its parent in world capture, render updates and the display of retained frames",
+)
+reserve_detail = function_body(lighting, "static void ddgi_reserve_sun_detail(")
+sunmap_update = function_body(lighting, "static int ddgi_sunmap_update(")
+sunmap_matches = function_body(lighting, "static int ddgi_sunmap_matches(")
+level_update = function_body(lighting, "static void ddgi_level_update(void)")
+sun_map_select = function_body(lighting, "static const DdgiSunMaps *ddgi_sun_maps_for(")
+sun_map_write = function_body(lighting, "static void ddgi_update_sun_maps(")
+require(
+    "if (limit < DDGI_SKY_TILE * DDGI_SUN_DETAIL_LAST)" in reserve_detail
+    and "s_ddgi_sunmap_failed" not in reserve_detail
+    and "if (ddgi_sunmap_target(set, 1, DDGI_SUN_DETAIL_LAST))" in reserve_detail
+    and "if (set->detail_retry_after && SDL_GetPerformanceCounter() < set->detail_retry_after) return;"
+    in reserve_detail
+    and "m <= DDGI_SKY_MAPS; ++m)" in sun_map_select
+    and "!set->ready[m] || set->revision[m] != frame->sun_map_revision" in sun_map_select
+    and "&s_ddgi_sun_maps[frame->sun_map_bank]" in sun_map_select
+    and "!current || ddgi_detail_retry_ready(set, &s_ddgi_sun_maps[bank ^ 1])" in sun_map_write
+    and "bank ^= 1;" in sun_map_write
+    and "if (!ddgi_render_sun_maps(set, frame, replace_atlas)) return;" in sun_map_write
+    and "frame->sun_map_bank = bank;" in sun_map_write
+    and "ddgi_sun_maps_for(f)" in lamp
+    and "set->revision[map] == s_ddgi_level_revision" in sunmap_matches
+    and "s_ddgi_level_faces_built = faces;\n            ++s_ddgi_level_revision;" in level_update
+    and "now->sun_map_revision = now->level >= 0 ? s_ddgi_level_revision : 0;" in update
+    and "f->sun_detail_stamp[detail] != sun_maps->detail_stamp[tile - DDGI_SUN_DETAIL]" in lamp
+    and "if (before->valid && alpha <= 0.0f) {\n        *shown = *before;" in between
+    and "shown->sun_detail_stamp[1] = after->sun_detail_stamp[0];" in between
+    and "float weight = u_skyrow[22][tile]" in lighting
+    and "coarse -= weight" in lighting
+    and "if (set->retry_after && SDL_GetPerformanceCounter() < set->retry_after) return -1;" in sunmap_update
+    and "m = m == DDGI_SUN_DETAIL ? DDGI_SUN_DETAIL_LAST : DDGI_SUN_DETAIL;" in sunmap_update
+    and mission.index("SDL_LockMutex(s_interp_mutex)")
+    < mission.index("memset(s_ddgi_sun_maps[bank].ready")
+    < mission.index("SDL_UnlockMutex(s_interp_mutex)")
+    and sunmap_update.index("    glFlush();")
+    < sunmap_update.index("    memcpy(set->rows[m], rows, sizeof rows);")
+    < sunmap_update.rindex("    if (s_interp_mutex) SDL_UnlockMutex(s_interp_mutex);"),
+    "a held frame reads its own optional solar tile or falls back to ordinary shadows",
+)
+menu_lighting = read("src/game/ui/menu/tab_experimental.cpp")
+lighting_preferences = function_body(read("src/game/ui/menu/preferences.cpp"), "void apply_lighting(")
+require(
+    'option_toggle("disruptor.probe_lighting"' not in menu_lighting
+    and 'option_toggle("disruptor.sun_lighting"' not in menu_lighting
+    and "gl_renderer_set_ddgi_lamps(enabled);\n        gl_renderer_set_ddgi(enabled);" in menu_lighting
+    and "gl_renderer_set_ddgi_shadows(enabled);\n        gl_renderer_set_ddgi_sun(enabled);" in menu_lighting
+    and 'gl_renderer_set_ddgi(replay ? value("disruptor.probe_lighting") : shots);' in lighting_preferences
+    and 'gl_renderer_set_ddgi_sun(replay ? value("disruptor.sun_lighting") : shadows);' in lighting_preferences,
+    "live toggles and ordinary startup enable the dependent lighting automatically, scripted capsules keep their recording",
 )
 require(
     "before->pose == after->pose) return;" in between
@@ -205,7 +308,7 @@ require(
     "ddgi_shot_take(&s_ddgi_shots[slot], cy, 1)" in record
     and "    rth_rec_call(RTH_DDGI_SHOT, v, 1);\n" in record
     and "    case RTH_DDGI_SHOT: s_rthx_ddgi_shot = v[0]; break;\n" in render_thread
-    and update.index("        s_rthx_ddgi_shot = -1;\n") < update.index("    if ((!probes && !lamps)")
+    and update.index("        s_rthx_ddgi_shot = -1;\n") < update.index("    if (!ddgi_wanted() || s_ddgi_failed")
     and "gpu_ddgi_shown(" not in update
     and "gpu_ddgi_scene(" not in update
     and "s_ddgi" not in function_body(render_thread, "static int gl_rth_eligible(void)"),
@@ -213,7 +316,8 @@ require(
     "that the next frames overwrite, and every shot is used once",
 )
 require(
-    "    float casters[GPU_DDGI_CASTERS * 2 * 4], pictures[GPU_DDGI_CASTERS * 2 * 4], lamps[GPU_DDGI_LAMPS * 3 * 4];\n"
+    "    float casters[GPU_DDGI_CASTERS * 2 * 4], pictures[GPU_DDGI_CASTERS * 2 * 4], "
+    "lamps[GPU_DDGI_RENDER_LAMPS * 3 * 4];\n"
     "    uint32_t masks[GPU_DDGI_CASTERS * GPU_DDGI_MASK_ROWS];\n"
     in lamp
     and "static float casters" not in lighting
@@ -235,6 +339,7 @@ def looked_up(start: str, program: str) -> list[str]:
 
 
 LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
+shade_marks = dict(re.findall(r'^#define (SHADE_ADD_(?:FIRST|RANGE)) "([0-9.]+)"', renderer, re.MULTILINE))
 
 
 def macro(name: str) -> str:
@@ -247,15 +352,16 @@ def macro(name: str) -> str:
 
 
 def glsl_of(code: str) -> str:
-    """The GLSL a run of C code puts together: its string literals and the DDGI_GLSL_ macros it names, in order."""
+    """Expand the shader text read by the uniform binding checks."""
     parts = []
-    for match in re.finditer(r'"(?:[^"\\]|\\.)*"|\bDDGI_GLSL_\w+\b', code):
+    for match in re.finditer(r'"(?:[^"\\]|\\.)*"|\b(?:DDGI_(?:GLSL|GLOW)_\w+|SHADE_ADD_(?:FIRST|RANGE))\b', code):
         token = match.group(0)
-        parts.append(
-            macro(token)
-            if token.startswith("DDGI_GLSL_")
-            else codecs.decode(LITERAL.fullmatch(token).group(1), "unicode_escape")
-        )
+        if token.startswith("SHADE_ADD_"):
+            parts.append(shade_marks[token])
+        elif token.startswith(("DDGI_GLSL_", "DDGI_GLOW_")):
+            parts.append(macro(token))
+        else:
+            parts.append(codecs.decode(LITERAL.fullmatch(token).group(1), "unicode_escape"))
     return "".join(parts)
 
 
@@ -285,6 +391,10 @@ for struct, start, program, names in (
     )
 
 mix_names = re.findall(r'ctx->mix_\w+ = ddgi_uniform\(ctx->mix_prog, "u_(\w+)"\);', lighting)
+require(
+    f"float encoded = round(mark*255.0) - {shade_marks['SHADE_ADD_FIRST']};" in macro("DDGI_GLOW_FROM_MARK"),
+    "the additive marker expression includes the renderer's actual encoded base",
+)
 programs = {
     "DDGI_MIX_FS": set(apply_names) | set(mix_names),
     "DDGI_LAMP_FS": set(apply_names) | set(lamp_names),

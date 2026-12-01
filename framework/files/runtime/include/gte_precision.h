@@ -62,6 +62,10 @@ int gte_precision_load_view_word(uint32_t addr, uint32_t packed, GtePrecisionVie
 int gte_precision_load_word(uint32_t addr, uint32_t packed,
                             int32_t *x16, int32_t *y16, uint16_t *z);
 
+/* A game's reviewed screen effect can change SXY while leaving the projected vertex's depth and identity intact. */
+typedef int (*GtePrecisionScreenWarpMatch)(uint32_t projected, uint32_t stored);
+void gte_precision_set_screen_warp_match(GtePrecisionScreenWarpMatch match);
+
 /* memory.c owns the write result: every 32-bit write attempt clears the token, a completed main-RAM or scratchpad write
  * arms it, and projection callbacks consume it once before provenance enters the cache. */
 typedef struct GtePrecisionWordCommitToken {

@@ -31,6 +31,11 @@ static inline GpuTemporalSprite gpu_temporal_sprite_from_fixed(int placed, int s
 #define GPU_SPRITE_CARD_FAR 0.15f  /* half width over depth a card turns all the way up to: a capsule's pickups and far enemies */
 #define GPU_SPRITE_CARD_NEAR 0.35f /* from here it stays flat: the same capsule's body at the player's feet stood at 0.35 to 0.65 */
 
+/* The guest projects sprites at its original focal length, around the frame's current horizon. */
+static inline float gpu_sprite_fov_delta(float edge, float correction, float origin, float scale) {
+    return scale * correction + (scale - 1.0f) * (edge - origin);
+}
+
 /* A packet spans its size cut to whole pixels, less one unless the game rebuilt it from a sorted record. The size is
  * the packet's own only when it is cut to the packet's whole pixels: then its width, height and centre row. */
 static inline int gpu_temporal_sprite_own_size(const GpuTemporalSprite *sprite, int raw_w, int raw_h, float scale,

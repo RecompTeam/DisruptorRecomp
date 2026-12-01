@@ -85,6 +85,18 @@ void nothing_to_block() {
     expect(bits(c) == 0, "and no bits, whatever the card held before");
 }
 
+void lighting_keeps_silhouette() {
+    const Vram vram = picture(0, 64, 0, 64);
+    GpuDdgiCard c = card(0, 0, 64, 64);
+    c.flags = 2;
+    psx_ddgi_card_look(vram.words.data(), &c, 0, 1);
+    expect(c.mask[16] == 0xFFFFFFFFu, "a white sprite blocks light");
+    c.flags = 0;
+    c.colour[0] = c.colour[1] = c.colour[2] = 64;
+    psx_ddgi_card_look(vram.words.data(), &c, 0, 1);
+    expect(c.mask[16] == 0xFFFFFFFFu, "the same sprite blocks light when drawn dimmed");
+}
+
 void blending_texels() {
     const Vram vram = picture(0, 64, 0, 64, kBlending);
     GpuDdgiCard semi = card(0, 0, 64, 64), solid = card(0, 0, 64, 64);
@@ -197,6 +209,7 @@ void picture_of_the_box() {
 int main() {
     box_round_the_opaque_part();
     nothing_to_block();
+    lighting_keeps_silhouette();
     blending_texels();
     mirrored_card();
     palettes();

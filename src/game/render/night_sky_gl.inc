@@ -20,7 +20,7 @@ typedef struct {
     int area, count, solid_count;
     float outdoor_exposure;
     float ceiling;
-    GLint frame, heading, fog, lightning, surface, sky_eye, sky_projection, smoke;
+    GLint frame, heading, focal_y, fog, lightning, surface, sky_eye, sky_projection, smoke;
     int loaded, ready;
 } NightRenderer;
 
@@ -123,7 +123,8 @@ static int night_smoke_elapsed(const NightView *prior, const NightView *current)
     return elapsed <= PSX_FACTORY_SMOKE_CYCLE ? (int)elapsed : -1;
 }
 
-static int night_smoke_moving(const NightView *prior, const NightView *current, int width, int height, float focal_x) {
+static int night_smoke_moving(const NightView *prior, const NightView *current, int width, int height,
+                              float focal_x, float focal_y) {
     if (night_smoke_elapsed(prior, current) <= 0) return 0;
     const float radians_per_unit = 6.28318530718f / 256.0f;
     const float heading = (current->view & 255) + current->yaw_fraction;
@@ -146,8 +147,8 @@ static int night_smoke_moving(const NightView *prior, const NightView *current, 
     return far_depth > 1.0f &&
            !in_fog &&
            side - radius < far_depth * width / (2.0f * focal_x) &&
-           (FACTORY_SMOKE_BASE_HEIGHT - highest_eye) * 160.0f < fmaxf(top * near_depth, top * far_depth) &&
-           (highest_smoke - lowest_eye) * 160.0f > fminf(bottom * near_depth, bottom * far_depth);
+           (FACTORY_SMOKE_BASE_HEIGHT - highest_eye) * focal_y < fmaxf(top * near_depth, top * far_depth) &&
+           (highest_smoke - lowest_eye) * focal_y > fminf(bottom * near_depth, bottom * far_depth);
 }
 
 static int night_prepare(NightRenderer *night, NightSky sky) {
@@ -174,7 +175,7 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             "float x=dot(offset,vec2(forward.y,-forward.x));"
             "gl_Position=vec4(x*projection.x,z*projection.y-height*projection.z,z-1.,z);}",
             panorama ?
-            "#version 330 core\nuniform vec4 frame, camera, fog; uniform sampler2D sky; uniform float lightning; out vec4 frag;"
+            "#version 330 core\nuniform vec4 frame, camera, fog; uniform sampler2D sky; uniform float lightning, focal_y; out vec4 frag;"
             "float bolt_segment(vec2 p,vec2 a,vec2 b){vec2 t=b-a;"
             "return length(p-a-t*clamp(dot(p-a,t)/dot(t,t),0.,1.));}"
             "vec3 chemical_lightning(vec3 clouds,float u,float elev){"
@@ -190,24 +191,24 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             "void main(){vec2 p=gl_FragCoord.xy/frame.w-frame.xy;"
             "float u=camera.x+atan(p.x/camera.y)/6.2831853;"
             "float rise=frame.z-p.y;"
-            "float elev=atan(rise/(160.*length(vec2(1.,p.x/camera.y))));"
+            "float elev=atan(rise/(focal_y*length(vec2(1.,p.x/camera.y))));"
             "bool storm_sky=fog.w>1. && camera.w==0.;"
-            "float cloud_angle=fog.w>1. && !storm_sky ? elev : atan(rise/160.);"
+            "float cloud_angle=fog.w>1. && !storm_sky ? elev : atan(rise/focal_y);"
             "float inset=1.5/float(textureSize(sky,0).y);float v=clamp(1.-cloud_angle/1.5707963,inset,1.-inset);"
             "vec3 clouds=texture(sky,vec2(u,(camera.w+v)/fog.w)).rgb;"
             "if(storm_sky && lightning>0.) clouds=chemical_lightning(clouds,u,cloud_angle);"
             "frag=vec4(mix(fog.xyz,clouds,smoothstep(camera.z-0.015,camera.z+0.27,elev)),0.);}" :
-            "#version 330 core\nuniform vec4 frame, camera, fog; uniform sampler2D sky; out vec4 frag;"
+            "#version 330 core\nuniform vec4 frame, camera, fog; uniform sampler2D sky; uniform float focal_y; out vec4 frag;"
             TRITON_SKY_SHARE
             "void main(){ vec2 p=gl_FragCoord.xy/frame.w-vec2(frame.x,frame.y);"
             "float up=frame.z-p.y;"
             "float u=camera.x+atan(p.x/camera.y)/6.2831853;"
-            "float elev=atan(up/(160.*length(vec2(1.,p.x/camera.y))));"
+            "float elev=atan(up/(focal_y*length(vec2(1.,p.x/camera.y))));"
             "vec3 rgb=texture(sky,vec2(u,clamp(1.-sqrt(max(0.,sin(elev))),0.,1.))).rgb*0.87;"
             "vec3 haze=" TRITON_FOG_COLOR ";"
             "float outdoors=camera.w==0.?fog.w:0.;"
             "float above_fog=sky_share(elev,outdoors);"
-            "float exitDepth=max(fog.z,1.)*160./max(up,0.0001);"
+            "float exitDepth=max(fog.z,1.)*focal_y/max(up,0.0001);"
             "float visible=above_fog*(1.-smoothstep(fog.x,fog.y,exitDepth));"
             "if(camera.w<0.) visible*=1.+camera.w;"
             "if(camera.w>0.) {float reach=1.-smoothstep(fog.x,fog.y,1./gl_FragCoord.w);"
@@ -246,6 +247,7 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             }
             night->frame = p_glGetUniformLocation(night->program, "frame");
             night->heading = p_glGetUniformLocation(night->program, "camera");
+        night->focal_y = p_glGetUniformLocation(night->program, "focal_y");
             night->fog = p_glGetUniformLocation(night->program, "fog");
             if (sky == SKY_CHEMICAL) {
                 night->lightning = p_glGetUniformLocation(night->program, "lightning");
@@ -315,7 +317,8 @@ static void night_draw_blended(int first, int count) {
     glDisable(GL_BLEND);
 }
 
-static void night_draw(NightRenderer *night, NightView current, NightView prior, float alpha, int width, int y, int scale, float focal_x, GLuint vram) {
+static void night_draw(NightRenderer *night, NightView current, NightView prior, float alpha, int width, int y, int scale,
+                       float focal_x, float focal_y, GLuint vram) {
     night->outdoor_exposure = 0;
     const int view = current.view;
     const NightSky sky = current.camera[3] == PSX_ROOFTOPS_SKY ? SKY_ROOFTOPS :
@@ -376,6 +379,7 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
         const float basin = (old_basin + alpha * (new_basin - old_basin)) / 255.0f;
         night->outdoor_exposure = night->count ? fmaxf(outside, basin) : 0.0f;
         p_glUniform4f(night->frame, width * 0.5f, (float)y, horizon, (float)scale);
+        p_glUniform1f(night->focal_y, focal_y);
         const float heading = (float)(previous & 255) + prior.yaw_fraction + alpha * turn;
         const float layer = sky == SKY_CHEMICAL ? (float)(-current.camera[3] - 1) : sky == SKY_ROOFTOPS ? 0.0f : -windows;
         const float fog_lift = sky == SKY_ROOFTOPS ? 0.25f : 0.0f;
@@ -408,7 +412,7 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
             p_glUseProgram(night->geometry);
             p_glUniform4f(night->transform, eye[0], eye[1], eye[2], yaw);
             p_glUniform4f(night->projection, 2.0f * focal_x / width,
-                          2.0f * (y + smoke_horizon) / VRAM_H - 1.0f, 320.0f / VRAM_H, 0.0f);
+                          2.0f * (y + smoke_horizon) / VRAM_H - 1.0f, 2.0f * focal_y / VRAM_H, 0.0f);
             p_glUniform4f(night->smoke, phase / PSX_FACTORY_SMOKE_CYCLE, start, end, 0.0f);
             night_draw_blended(0, 3 * FACTORY_SMOKE_SECTIONS * 6);
         } else if (sky == NIGHT_TERRAIN && night->count > 0) {
@@ -417,19 +421,19 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
             if (windows > 0.0f) {
                 p_glUniform4f(night->sky_eye, eye[0], eye[1], eye[2], yaw);
                 p_glUniform4f(night->sky_projection, 2.0f * focal_x / width,
-                              2.0f * (y + horizon) / VRAM_H - 1.0f, 320.0f / VRAM_H, 0.0f);
+                              2.0f * (y + horizon) / VRAM_H - 1.0f, 2.0f * focal_y / VRAM_H, 0.0f);
                 p_glUniform1i(night->surface, 1);
                 p_glUniform4f(night->heading, -heading / 256.0f, focal_x, 0.0f, 1.0f);
                 p_glUniform4f(night->fog, start, end, night->ceiling - eye[1], windows);
                 night_draw_blended(0, 30);
                 p_glUniform1i(night->surface, 0);
             }
-            if (vram && (windows > 0.0f || outside > 0.0f || horizon * end > fmaxf(night->ceiling - eye[1], 1.0f) * 160.0f)) {
+            if (vram && (windows > 0.0f || outside > 0.0f || horizon * end > fmaxf(night->ceiling - eye[1], 1.0f) * focal_y)) {
                 p_glUseProgram(night->geometry); p_glBindVertexArray(night->mesh_vao);
                 glBindTexture(GL_TEXTURE_2D, vram);
                 p_glUniform4f(night->transform, eye[0], eye[1], eye[2], yaw);
                 p_glUniform4f(night->projection, 2.0f * focal_x / width,
-                              2.0f * (y + horizon) / VRAM_H - 1.0f, 320.0f / VRAM_H, night->outdoor_exposure);
+                              2.0f * (y + horizon) / VRAM_H - 1.0f, 2.0f * focal_y / VRAM_H, night->outdoor_exposure);
                 glDrawArrays(GL_TRIANGLES, 0, night->solid_count);
                 if (night->solid_count < night->count)
                     night_draw_blended(night->solid_count, night->count - night->solid_count);

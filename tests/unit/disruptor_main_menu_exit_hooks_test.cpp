@@ -211,7 +211,7 @@ void test_draw() {
 
 void test_hidden() {
     CPUState cpu{};
-    for (const uint32_t item : {kFirstHidden, kLastHidden}) {
+    for (uint32_t item = kFirstHidden; item <= kLastHidden; ++item) {
         g_finished = 0;
         cpu.gpr[kReturn] = kItemDrawn;
         cpu.gpr[kItem] = item;
@@ -220,17 +220,17 @@ void test_hidden() {
     }
     g_finished = 0;
     cpu.gpr[kReturn] = kItemDrawn;
-    cpu.gpr[kItem] = 6u;
-    cpu.gpr[kY] = 64u + 6u * kRowStep;
+    cpu.gpr[kItem] = 7u;
+    cpu.gpr[kY] = 64u + 7u * kRowStep;
     hook_at(kItemDraw)(&cpu, kItemDraw);
-    expect(g_finished == 0 && cpu.gpr[kY] == 64u + 4u * kRowStep, "GENERAL OPTIONS is drawn two rows up");
+    expect(g_finished == 0 && cpu.gpr[kY] == 64u + 4u * kRowStep, "CREDITS is drawn three rows up");
     cpu.gpr[kReturn] = kItemDrawn + 4u;
     cpu.gpr[kItem] = kFirstHidden;
     cpu.gpr[kY] = 100u;
     hook_at(kItemDraw)(&cpu, kItemDraw);
     expect(g_finished == 0 && cpu.gpr[kY] == 100u, "a draw from elsewhere is the game's");
-    expect(chosen_with(4u, 0u) == 0u && g_cursor == 6u, "a cursor on a hidden item moves off it before the draw");
-    expect(chosen_with(3u, kDown | kCross) == kCross && g_cursor == 6u, "Down and Cross on PASSWORD choose GENERAL OPTIONS");
+    expect(chosen_with(4u, 0u) == 0u && g_cursor == 7u, "a cursor on a hidden item moves off it before the draw");
+    expect(chosen_with(3u, kDown | kCross) == kCross && g_cursor == 7u, "Down and Cross on PASSWORD choose CREDITS");
     expect(chosen_with(3u, kDown) == kDown && g_cursor == 3u, "a move alone is the game's");
 }
 
@@ -273,7 +273,7 @@ void test_pointer(bool replaying) {
     g_notes = 0;
     const auto at_row = [](uint32_t item) {
         g_pointer_x = 640.0;
-        g_pointer_y = (64.0 + (item - (item > kLastHidden ? 2u : 0u)) * kRowStep + 7.0) * 4.0;
+        g_pointer_y = (64.0 + item * kRowStep - raised(item) + 7.0) * 4.0;
     };
     at_row(1u);
     chosen_with(0u, 0u);
@@ -285,10 +285,10 @@ void test_pointer(bool replaying) {
     expect(g_cursor == (replaying ? 3u : 0u), "ten pixels above NEW GAME's letters the pointer is on it");
     g_notes = 0;
     g_cursor = 0u;
-    at_row(6u);
+    at_row(7u);
     chosen_with(0u, 0u);
-    expect(g_cursor == (replaying ? 0u : 6u) && g_notes == (replaying ? 0 : 1),
-           replaying ? "a replay leaves the cursor to its recording" : "moved onto GENERAL OPTIONS, two rows up, the cursor goes there, noted");
+    expect(g_cursor == (replaying ? 0u : 7u) && g_notes == (replaying ? 0 : 1),
+           replaying ? "a replay leaves the cursor to its recording" : "moved onto CREDITS, three rows up, the cursor goes there, noted");
     g_pointer_y = 30.0 * 4.0;
     chosen_with(0u, 0u);
     expect(g_cursor == 0u && disruptor_main_menu_click() == -1, "off the items the cursor stays and a press asks for none");

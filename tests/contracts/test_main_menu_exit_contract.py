@@ -37,6 +37,14 @@ RETAIL_INSTRUCTIONS = {
     0x8001C204: 0xAF820464,
     **{address: expected for address, expected, _ in PATCHES.values()},
 }
+OPTION_SITES = {
+    0x80012834: 0x0C01340A,
+    0x8001DBF4: 0x8F83033C,
+    0x80039378: 0x04610002,
+    0x8003EA90: 0x8F8205C8,
+    0x8003EAC4: 0x02C3B021,
+    0x8003EB08: 0x06A10002,
+}
 
 
 def read(path: str) -> str:
@@ -69,6 +77,11 @@ for name in ("game.toml", "game-widescreen.toml"):
     require(
         entries is not None and '"0x8001C044"' in entries.group(1) and '"0x8001A46C"' in entries.group(1),
         f"{name} must hook the main menu's handler and its item draw",
+    )
+    option_hooks = re.search(r"mod_instruction_sites\s*=\s*\[([^\]]*)\]", config)
+    require(
+        option_hooks is not None and all(f'"0x{site:08X}"' in option_hooks.group(1) for site in OPTION_SITES),
+        f"{name} must apply the moved options after the game's initialization and sway calculations",
     )
     for patch, (address, expected, replacement) in PATCHES.items():
         require(
@@ -111,7 +124,7 @@ require(
 image_path = ROOT / "input" / "SLUS_002.24.code"
 if image_path.exists():
     image = image_path.read_bytes()
-    for address, instruction in RETAIL_INSTRUCTIONS.items():
+    for address, instruction in (RETAIL_INSTRUCTIONS | OPTION_SITES).items():
         offset = ROM_TEXT_OFFSET + address - LOAD_ADDRESS
         require(0 <= offset <= len(image) - 4, f"retail instruction outside image: 0x{address:08X}")
         require(
@@ -126,6 +139,11 @@ if generated:
         text.count("psx_mod_function_entry(cpu, 0x8001C044u)") == 1,
         "generated guest code must enter the main menu's hook once",
     )
+    for address, instruction in OPTION_SITES.items():
+        require(
+            text.count(f"psx_mod_instruction(cpu, 0x{address:08X}u, 0x{instruction:08X}u)") == 1,
+            f"generated code must enter the options hook at 0x{address:08X}",
+        )
     for patch, (address, _, replacement) in PATCHES.items():
         require(
             text.count(f"/* 0x{address:08X}: 0x{replacement:08X} */") == 1,

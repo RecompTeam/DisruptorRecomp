@@ -116,8 +116,8 @@ def main() -> int:
     horizon_set = function_body(gpu, "gpu_geometry_camera_projection_center_y_set")
     require(
         "isfinite(center_y)" in horizon_set
-        and "center_y >= 24.0" in horizon_set
-        and "center_y <= 216.0" in horizon_set
+        and "const double reach = 96.0 * fmax(s_geometry_camera_projection_focal_scale, 1.0);" in horizon_set
+        and "fabs(center_y - 120.0) <= reach" in horizon_set
         and "next = 120.0" in horizon_set,
         "the projection horizon must fail closed to the 240-line default",
     )

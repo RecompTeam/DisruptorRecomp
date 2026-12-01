@@ -61,6 +61,7 @@ set(DISRUPTOR_EXTRA_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/host.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/audio/bass_cut.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/saved.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/retail_options.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/user_folder.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/game_mark.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/session/intro_skip.cpp"
@@ -275,6 +276,7 @@ set(DISRUPTOR_PLUGINS
     disruptor.password_hint.submit
     disruptor.psionic_change.tick
     disruptor.render_arena
+    disruptor.retail_options
     disruptor.save_words.text
     disruptor.state_screen.pause
     disruptor.stock_frames.effects
@@ -680,6 +682,7 @@ disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     disruptor_unit_test(disruptor_presentation_yaw_math tests/unit/presentation_yaw_math_test.cpp)
     disruptor_unit_test(disruptor_gte_precision_store_pc tests/unit/gte_precision_store_pc_test.cpp RUNTIME_HEADERS
         SOURCES "${PSXRECOMP_ROOT}/runtime/src/gte.cpp" "${PSXRECOMP_ROOT}/runtime/src/pgxp.cpp"
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"
         DEFINITIONS PSX_NO_DEBUG_TOOLS=1 PSX_GTE_REGISTER_TEST=1 PSX_ENABLE_BLOCK_CYCLES=1)
     disruptor_unit_test(disruptor_resolution tests/unit/resolution_test.cpp INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src")
     disruptor_unit_test(psxrecomp_render_thread_core tests/unit/render_thread_core_test.cpp RUNTIME_HEADERS

@@ -16,6 +16,8 @@ struct CPUState;
  */
 void disruptor_vertical_camera_set_requested_pitch(double pitch_units);
 void disruptor_vertical_camera_recenter(void);
+void disruptor_field_of_view_set(int percent);
+int disruptor_field_of_view_get(void);
 /* Shots go where the view looks even when the game picked a target to raise them to. */
 void disruptor_vertical_camera_set_free_aim(int free_aim);
 

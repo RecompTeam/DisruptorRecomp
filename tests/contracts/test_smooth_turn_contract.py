@@ -60,8 +60,11 @@ require(
     and "    const int visual_flags = take_visual_triangle(xs, ys, px, py, pq, pz, pid);\n"
     "    PsxTurnCorner cut[PSX_TURN_CLIP_MAX];\n"
     "    const int near_face = s_near_set;\n"
-    "    const int banded = s_next_band, canonical = !banded || s_next_band_canonical;\n    s_next_band = 0;\n    const int cut_corners = near_face ? -1 : turn_clip(px, py, visual_flags, banded, s_next_band_low, s_next_band_high, cut);\n"
-    "    if (!canonical && cut_corners == 0) return;\n"
+    "    const int banded = s_next_band, canonical = !banded || s_next_band_target == GR_COLUMN_BOTH;\n"
+    "    const int near_only = banded && s_next_band_target == GR_COLUMN_NEAR_ONLY;\n"
+    "    s_next_band = 0;\n"
+    "    const int cut_corners = near_face ? -1 : turn_clip(px, py, visual_flags, banded, s_next_band_low, s_next_band_high, cut);\n"
+    "    if (!canonical && (!g_wide_cur || cut_corners == 0 || (near_only && !near_face))) return;\n"
     "    const float whole_q[3] = {pq[0], pq[1], pq[2]};\n"
     "    turned_perspective(px, pq, visual_flags);\n"
     in renderer
@@ -159,8 +162,8 @@ require(
 }
 """
     in gpu
-    and "    gr_set_presentation_yaw(geometry_camera_presentation_yaw(), GEOMETRY_CAMERA_FULL_TURN, center, center_y, focal);\n"
-    in gpu,
+    and "gr_set_presentation_yaw(geometry_camera_presentation_yaw(), GEOMETRY_CAMERA_FULL_TURN," in gpu
+    and "center, center_y, focal_x, focal_y);" in gpu,
     "the picture is turned only with geometry correction on, which is why the menu greys the setting without it",
 )
 
@@ -187,47 +190,17 @@ require(
     "and a reset clears both",
 )
 
-controls = between(menu, "void draw_controls_tab() {", "void apply_geometry_enabled(")
+controls = between(menu, "void draw_controls_tab() {", "void draw_enhancements_tab() {")
 require(
-    """    const bool turn_applies = applies("disruptor.high_precision_camera");
-    bool smooth = disruptor_high_precision_camera_enabled() != 0;
-    if (!turn_applies) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.high_precision_camera", &smooth)) {
-        apply_smooth_turn(smooth);
-        mark_smooth_turn(smooth);
-    }
-    if (!turn_applies) ImGui::EndDisabled();
-"""
-    in controls
-    and menu.count('option_toggle("disruptor.high_precision_camera"') == 1
+    'option_toggle("disruptor.high_precision_camera"' not in menu
+    and "disruptor_mouse_aim_set_enabled(mouse_aim ? 1 : 0);" in controls
+    and "apply_smooth_turn(true);" in menu
+    and "g_mouse.high_precision_camera && ((g_mouse.captured && g_mouse.mouse_aim_enabled) || stick_turns)" in mouse
+    and 'apply_smooth_turn(stored(settings, *find_option("disruptor.high_precision_camera")) != 0);' in menu
+    and 'std::getenv("PSX_DISRUPTOR_HIGH_PRECISION_CAMERA")' in menu
+    and '!env_override_present("PSX_GEOMETRY_FULL_YAW")' in menu
     and controls.count("ImGui::BeginDisabled()") == controls.count("ImGui::EndDisabled()"),
-    "the setting is on the Controls tab alone, greyed without mouse aim or geometry correction, applied and staged when changed",
-)
-
-require(
-    """void apply_smooth_turn(bool enabled) {
-    disruptor_high_precision_camera_set_enabled(enabled ? 1 : 0);
-    if (!env_override_present("PSX_GEOMETRY_FULL_YAW")) gl_renderer_set_full_yaw(enabled ? 1 : 0);
-}
-"""
-    in menu
-    and 'void mark_smooth_turn(bool value) { mark("disruptor.high_precision_camera", value); }\n' in menu
-    and STAGED in menu
-    and MERGED in menu
-    and '    toggle<&Settings::has_high_precision_camera, &Settings::high_precision_camera>(\n        "disruptor.high_precision_camera",'
-    in options
-    and """    if (const char *forced = std::getenv("PSX_DISRUPTOR_HIGH_PRECISION_CAMERA"))
-        apply_smooth_turn(forced[0] != '\\0' && forced[0] != '0');
-    else
-        apply_smooth_turn(stored(settings, *find_option("disruptor.high_precision_camera")) != 0);
-"""
-    in menu
-    and """    if (changed("disruptor.high_precision_camera"))
-        apply_smooth_turn(pending.high_precision_camera);
-"""
-    in menu,
-    "a change switches the mouse module and the renderer's full turn together, is staged as an option of the shared table, merged "
-    "into the file's settings, applied at the next start with the environment first, and applied when another run saved it",
+    "smooth turning is automatic for active mouse or stick input, with recorded and environment settings supported",
 )
 
 row = between(options, '"disruptor.high_precision_camera", "Smooth turning", 1,', "),\n")
@@ -236,9 +209,10 @@ require(
     and "constexpr const char* needs_aim_and_geometry[] = {aim_key, geometry_key};\n" in options
     and 'constexpr const char* aim_key = "disruptor.mouse_aim";\n' in options
     and options.count('"disruptor.high_precision_camera"') == 1
-    and launcher.count('"disruptor.high_precision_camera"') == 1
+    and 'key == "disruptor.high_precision_camera") return "disruptor.mouse_aim";' in launcher
+    and "!automatic_parent(key)" in launcher
     and '    {"disruptor.high_precision_camera", Page::controls, nullptr, 1},\n' in launcher,
-    "the launcher offers it on the Controls page, off at first and only with mouse aim and geometry correction",
+    "the legacy key remains in the table and is hidden from the launcher",
 )
 
 print("Disruptor smooth mouse turning source contract: PASS")

@@ -1,0 +1,16 @@
+diff --git a/runtime/include/psx_sdl.h b/runtime/include/psx_sdl.h
+index 74a7cb6d5780c895925befcfcb05dc2b34499757..c1f74a389621a6ddfd9d1c4b1d8d3539b1ca4743 100644
+--- a/runtime/include/psx_sdl.h
++++ b/runtime/include/psx_sdl.h
+@@ -66,8 +66,9 @@
+ static inline int psx_sdl_render_set_logical_size(
+     SDL_Renderer *renderer, int w, int h)
+ {
+-    return SDL_SetRenderLogicalPresentation(
+-               renderer, w, h, SDL_LOGICAL_PRESENTATION_LETTERBOX)
++    const SDL_RendererLogicalPresentation mode = w > 0 && h > 0
++        ? SDL_LOGICAL_PRESENTATION_LETTERBOX : SDL_LOGICAL_PRESENTATION_DISABLED;
++    return SDL_SetRenderLogicalPresentation(renderer, w, h, mode)
+                ? 0
+                : -1;
+ }

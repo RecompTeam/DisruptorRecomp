@@ -1,3 +1,4 @@
+#include "display_scanout.h"
 #include "movie_filter.h"
 
 #include <algorithm>
@@ -126,9 +127,38 @@ void test_grain_smoothed() {
     expect(grain(pixels, 64) * 2 < before, "the grain inside a block is less than half of what it was");
 }
 
+void test_movie_fill_crop() {
+    expect(psx_depth24_picture_width(320, 8, 300, 1) == 300 && psx_depth24_picture_width(320, 8, 0, 1) == 312,
+           "fill consumes the same width staged before the trailing black columns");
+    expect(psx_depth24_picture_width(320, 0, 300, 1) == 300 && psx_depth24_picture_width(320, 0, 300, 0) == 320,
+           "only fill uses confirmed coverage when there is no trailing margin");
+    const auto saved = psx_depth24_present_unpack(psx_depth24_present_pack({3, 0, 1, 450}));
+    const uint32_t restored_width = psx_depth24_picture_width(320, 8, psx_depth24_rgb_width(saved.upload_end, 0, 320), 1);
+    expect(saved.hold == 3 && saved.skip == 0 && saved.movie_seen == 1 && restored_width == 300,
+           "a held movie with a cleared upload span keeps its confirmed width across GPU snapshots");
+    const auto old = psx_depth24_present_unpack(3);
+    expect(old.hold == 3 && old.skip == 1 && old.movie_seen == 0 && old.upload_end == 0,
+           "older snapshots retain the original interpretation of their hold counter");
+    const PsxMovieArea ntsc{0, 30, 320, 180};
+    const auto widescreen = psx_movie_fill_crop(ntsc, 320, 240, 1920, 1080);
+    expect(widescreen.x == 0 && widescreen.y == 30 && widescreen.width == 320 && widescreen.height == 180,
+           "a 16:9 window uses the entire picture inside the NTSC scanout");
+    const auto narrow = psx_movie_fill_crop(ntsc, 320, 240, 1440, 1080);
+    expect(narrow.x == 40 && narrow.y == 30 && narrow.width == 240 && narrow.height == 180,
+           "a 4:3 window crops the sides");
+    const auto ultrawide = psx_movie_fill_crop(ntsc, 320, 240, 3840, 1080);
+    expect(ultrawide.x == 0 && ultrawide.y == 75 && ultrawide.width == 320 && ultrawide.height == 90,
+           "an ultrawide window crops the top and bottom around the movie's own centre");
+    const auto pal = psx_movie_fill_crop({0, 36, 320, 216}, 320, 288, 1920, 1080);
+    expect(pal.width == 320 && pal.height == 216, "a full PAL field retains its pixel aspect");
+    const auto outside = psx_movie_fill_crop({0, 90, 320, 180}, 320, 240, 1920, 1080);
+    expect(outside.width == 0, "an invalid scanout area leaves the ordinary presentation in charge");
+}
+
 }  // namespace
 
 int main() {
+    test_movie_fill_crop();
     test_grain_smoothed();
     test_grid_found_at_its_phase();
     test_small_steps_smoothed();

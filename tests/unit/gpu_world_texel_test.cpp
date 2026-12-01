@@ -152,6 +152,14 @@ void the_last_texel_of_a_page_carries_its_mark() {
 }  // namespace
 
 int main() {
+    const int left = psx_fortress_pool_shift(8, 31, 0, -5120, 0);
+    const int right = psx_fortress_pool_shift(4, 0, 0, -5120, 0);
+    expect(left == 3 && right == 0, "adjacent water repeats align the same shared world corner");
+    expect(psx_fortress_pool_shift(8 + 18, 31, 0, -5120, 0) == left,
+           "world alignment is independent of the source phase");
+    expect(psx_fortress_pool_shift(4, 0, 0, -5000, 0) == -1,
+           "vertices that do not lie on the water grid are rejected");
+
     the_rule_flips_a_turning_face_and_the_mirror_does_not();
     every_way_the_rule_runs_is_taken_back();
     a_face_across_a_page_border_is_left_as_the_rule_made_it();

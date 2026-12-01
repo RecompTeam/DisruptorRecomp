@@ -153,38 +153,14 @@ require(
     "anew and has the mirror's depth made afresh",
 )
 
-enhancements = between(menu, "void draw_enhancements_tab() {", "const char *cheat_result_message(")
 require(
-    """    bool gaps = gl_renderer_gap_fill() != 0;
-    const bool gaps_apply = applies("disruptor.gap_filling");
-    if (!gaps_apply) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.gap_filling", &gaps)) {
-        gl_renderer_set_gap_fill(gaps ? 1 : 0);
-        mark_gap_filling(gaps);
-    }
-    if (!gaps_apply) ImGui::EndDisabled();
-"""
-    in enhancements
-    and menu.count('option_toggle("disruptor.gap_filling"') == 1
-    and enhancements.count("ImGui::BeginDisabled()") == enhancements.count("ImGui::EndDisabled()"),
-    "the setting is on the Enhancements tab alone, greyed without geometry correction, applied and staged when changed",
-)
-
-require(
-    'void mark_gap_filling(bool value) { mark("disruptor.gap_filling", value); }\n' in menu
-    and STAGED in menu
-    and MERGED in menu
-    and '    toggle<&Settings::has_gap_filling, &Settings::gap_filling>(\n        "disruptor.gap_filling",' in options
-    and """    if (settings.has_gap_filling && !env_override_present("PSX_GL_CRACK_FILL") && !env_override_present("PSX_GL_GROWN_UNDER"))
-        gl_renderer_set_gap_fill(settings.gap_filling ? 1 : 0);
-"""
+    'option_toggle("disruptor.gap_filling"' not in menu
+    and 'key == "disruptor.gap_filling"' in options
+    and "!settings::always_enabled(key)" in launcher
+    and '(!replay || settings.has_gap_filling) && !env_override_present("PSX_GL_CRACK_FILL") && !env_override_present("PSX_GL_GROWN_UNDER")'
     in menu
-    and """    if (changed("disruptor.gap_filling"))
-        gl_renderer_set_gap_fill(pending.gap_filling ? 1 : 0);
-"""
-    in menu,
-    "a change is staged as an option of the shared table, merged into the file's settings, applied at the next start unless the "
-    "environment decides either filler, and applied when another run saved it",
+    and "gl_renderer_set_gap_fill(!replay || settings.gap_filling)" in menu,
+    "the improvement is on in the ordinary game, with saved replay and explicit environment overrides supported",
 )
 
 require(
@@ -207,9 +183,10 @@ row = between(options, '"disruptor.gap_filling", "Gap filling", 1,', "),\n")
 require(
     row.endswith("needs_geometry")
     and "constexpr const char* needs_geometry[] = {geometry_key};\n" in options
-    and options.count('"disruptor.gap_filling"') == launcher.count('"disruptor.gap_filling"') == 1
+    and options.count('"disruptor.gap_filling"') == 2
+    and launcher.count('"disruptor.gap_filling"') == 1
     and '    {"disruptor.gap_filling", Page::enhancements},\n' in launcher,
-    "the launcher offers it on the Enhancements page, on at first and only with geometry correction",
+    "the hidden setting remains in the table for older profiles",
 )
 
 presenter = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")

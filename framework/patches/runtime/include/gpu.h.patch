@@ -1,5 +1,5 @@
 diff --git a/runtime/include/gpu.h b/runtime/include/gpu.h
-index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160166cb2d3 100644
+index 12e9533d7a880b9de3d42a11187216f44b8d217c..e97b2db12f675fe09b95fa9cafa5f9da5b8a3128 100644
 --- a/runtime/include/gpu.h
 +++ b/runtime/include/gpu.h
 @@ -1,4 +1,4 @@
@@ -8,7 +8,38 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160
   *
   * Implements GPUSTAT, GP0, GP1, and 1024x512 16-bit VRAM.
   * No rendering to screen — just correct hardware state transitions.
-@@ -183,6 +183,128 @@
+@@ -19,6 +19,10 @@
+ uint32_t gpu_read_gpustat(void);   /* 0x1F801814 read */
+ uint32_t gpu_read_gpuread(void);   /* 0x1F801810 read */
+ void     gpu_write_gp0(uint32_t val);  /* 0x1F801810 write */
++/* A CPU-held DMA span stops at the next command boundary. */
++uint32_t gpu_gp0_words_to_boundary(uint8_t opcode);
++/* Returns the number of words consumed from this contiguous little-endian payload. */
++uint32_t gpu_write_gp0_words(uint32_t address, const uint8_t *data, uint32_t count);
+ void     gpu_write_gp1(uint32_t val);  /* 0x1F801814 write */
+ void     gpu_set_gp0_source(uint32_t addr); /* diagnostic source for next GP0 word */
+ /* Linked-list provenance for the next GP0 words. `word_count == 0` identifies
+@@ -80,6 +84,9 @@
+  * source rows staged. */
+ uint32_t gpu_depth24_stage_scanout(const GpuDisplayInfo* di, uint32_t* buf,
+                                    uint32_t w, uint32_t margin);
++/* Also reports the width before the trailing black fill. */
++uint32_t gpu_depth24_stage_scanout_with_width(const GpuDisplayInfo* di, uint32_t* buf,
++                                              uint32_t w, uint32_t margin, uint32_t* picture_width);
+ /* Depth24: RGB columns covered by CPU→VRAM uploads since the last reset.
+  * Returns 0 when no uploads yet, crtc_w when coverage is full/unknown-beyond,
+  * else the covered RGB width. Present black-fills [limit, crtc_w) without
+@@ -92,6 +99,9 @@
+  * skip Swap (keep the prior frame) so stale trailing
+  * VRAM never flashes. */
+ int      gpu_depth24_present_hold_tick(void);
++/* The game's video player reached a frame in the active 24-bit display phase. */
++void     gpu_depth24_note_movie_frame(void);
++int      gpu_depth24_movie_seen(void);
+ /* After savestate restore: clear ephemeral hold so the restored depth24
+  * frame can present immediately (span/prev_h come from the GPU snap). */
+ void     gpu_depth24_on_savestate_loaded(void);
+@@ -183,6 +193,128 @@
   * env var, if set, overrides this. Default 0 (raw) is byte-identical. */
  void gpu_set_screen_kind(int kind);
  
@@ -137,7 +168,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160
  /* Widescreen proportion correction (active only when aspect != 4:3 and the
   * game's [widescreen] block opts in — see config_loader.h). Tagged
   * character/billboard prims are re-squashed around their projected anchor;
-@@ -193,6 +315,73 @@
+@@ -193,6 +325,75 @@
   * (render the wider FOV into a wider frame, present 1:1; GTE not squashed). */
  void gpu_ws_configure(int aspect_num, int aspect_den,
                        uint32_t sprite_anchor_addr, int hud_sprt_squash, int mode);
@@ -145,6 +176,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160
 +/* Camera depth of a CPU-projected POLY_FT4 sprite, for frame interpolation. */
 +void gpu_temporal_note_sprite(CPUState *cpu, uint32_t primitive_addr,
 +                              int32_t depth);
++void gpu_temporal_sprites_begin_frame(void);
 +/* The sprite just noted is a shot, an impact or a blast: it casts no shadow. */
 +void gpu_temporal_effect_sprite(uint32_t primitive_addr);
 +/* The sprite just noted is a shot whose light the game sets apart: gain times what its picture gives. */
@@ -164,6 +196,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160
 +/* Packet fade: -1 for none, sprite fog rows in 256ths, or the base plus passage visibility in 256ths. */
 +#define PSX_PACKET_FOG_DETAIL_BASE 4096
 +int gpu_current_packet_fade(void);
++int gpu_current_fortress_pool_shift(uint16_t page, uint16_t clut_x, uint16_t clut_y, int u, int v);
 +/* The sky tile being drawn is painted with its opening's last fog step (gpu_sky_fog.h). */
 +int gpu_sky_fogged(void);
 +void gpu_ws_tag_primitive(CPUState *cpu, uint32_t primitive_addr,
@@ -211,7 +244,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160
  /* [widescreen] full_2d: opt a pure-2D sprite game into the widescreen present
   * path (treat every in-game frame as gameplay, since it never tags 3D prims). */
  void gpu_ws_set_full_2d(int on);
-@@ -315,6 +504,13 @@
+@@ -315,6 +516,13 @@
   * full-2D menu/title screen), so the squash is suppressed and content drawn
   * pixel-native. The present path uses the same predicate to pillarbox. */
  int  gpu_ws_present_native_43(void);
@@ -225,7 +258,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160
  /* Per-side X cull-margin (screen/world units) emitted into the game's draw-
   * cull immediates by the recompiler ([widescreen.cull]); 0 unless stretching. */
  int  psx_ws_x_margin(void);
-@@ -428,6 +624,8 @@
+@@ -428,6 +636,8 @@
  int psx_ws_cull_packed_x_site(uint32_t pc, uint32_t instr, uint32_t x,
                                uint32_t width, uint32_t *out);
  uint32_t psx_ws_angle_widen(uint32_t vanilla);
@@ -234,7 +267,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160
  int psx_ws_angle_site(uint32_t pc, uint32_t instr, uint32_t *out);
  /* bound * (half_extent + margin) / half_extent; identity at 4:3. */
  int32_t psx_ws_cull_scale(int32_t bound, int32_t half_extent);
-@@ -461,6 +659,9 @@
+@@ -461,6 +671,9 @@
   * widen for the paired `bltz maxSX` reject. Identity at 4:3. */
  int  psx_ws_cull_slti(uint32_t sx, uint32_t imm);
  int  psx_ws_cull_slti_lower(uint32_t sx, uint32_t imm);
@@ -244,12 +277,14 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..b6eeeb67e0baa9569a030450c7b82160
  int  psx_ws_cull_bltz(uint32_t v);
  /* [widescreen.cull] bgez_sites: `bgez SX, keep` keeps while SX >= -margin
   * (the exact partner of bltz_sites; see ws_cull_edge.h). Identity at 4:3. */
-@@ -625,6 +826,9 @@
+@@ -625,6 +838,11 @@
   * final screenX store to squash it around the screen centre (identity at 4:3).
   * Pulls far backdrop pieces in from past the 320px edge to cover the 16:9 FOV. */
  int  psx_ws_backdrop_x(int x);
 +/* CPU-calculated perspective X counterpart to the GTE squash, for exact game sites' final projected coordinates. */
 +int  psx_ws_project_x(int x);
++/* The room walk's projected bounds share the active world FoV. */
++void gpu_geometry_camera_portal_projection(int on);
 +int32_t psx_ws_project_x16(int x, int32_t fraction16);
  
  /* Backdrop PRELOAD ([widescreen.cull] auto_backdrop). psx_ws_backdrop_preload()

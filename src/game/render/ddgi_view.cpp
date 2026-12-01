@@ -3,12 +3,14 @@
 #include "game/render/archive_terminal.h"
 #include "game/render/ddgi_level.h"
 #include "gpu_ddgi.h"
+#include "gpu.h"
 #include "gpu_render.h"
 #include "gte_precision.h"
 #include "mod_plugins.h"
 
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 
 namespace {
 
@@ -21,6 +23,31 @@ constexpr uint32_t kCameraZ = 0x800775C8u;     /* a vertex the GTE gets is world
 constexpr uint32_t kMission = 0x80071354u;     /* gp+0x208 */
 constexpr uint32_t kLoadedMission = 0x80071518u;
 
+constexpr float kFactoryFence[][2]{{-27904.0f, 21760.0f}, {-15104.0f, 21760.0f}, {-15104.0f, 86208.0f}};
+
+/* Panorama u is minus the heading in turns, and heading zero faces +x. */
+constexpr GpuDdgiSkyLight kGauntletSun{301.0f, 30.0f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1, nullptr, 0};
+constexpr GpuDdgiSkyLight kFactorySun{49.0f, 49.0f, {1.0f, 0.82f, 0.51f}, 0.55f, 0.45f, 2.6f, 0.0f, 1,
+                                    kFactoryFence, std::size(kFactoryFence)};
+constexpr GpuDdgiSkyLight kRooftopsSun{132.0f, 26.0f, {0.96f, 0.98f, 1.0f}, 0.80f, 0.60f, 1.5f, 0.0f, 1, nullptr, 0};
+constexpr GpuDdgiSkyLight kJupiterSun{26.2376f, 45.6823f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1, nullptr, 0};
+constexpr GpuDdgiSkyLight kTritonMoon{328.0f, 18.0f, {0.46f, 0.66f, 1.0f}, 0.40f, 0.10f, 1.15f, 0.28f, 1, nullptr, 0};
+constexpr GpuDdgiSkyLight kMissionSixSun{48.63f, 32.26f, {1.0f, 0.83f, 0.57f}, 0.62f, 0.55f, 1.8f, 0.0f, 1, nullptr, 0};
+constexpr GpuDdgiSkyLight kPrisonMoon{132.0f, 16.0f, {0.54f, 0.61f, 0.92f}, 0.32f, 0.10f, 1.6f, 0.18f, 1, nullptr, 0};
+
+const GpuDdgiSkyLight *sky_light(int mission) {
+    switch (mission) {
+        case 1: return &kGauntletSun;
+        case 2: return &kFactorySun;
+        case 3: return &kRooftopsSun;
+        case 4: return &kJupiterSun;
+        case 5: return &kTritonMoon;
+        case 6: return &kMissionSixSun;
+        case 14: return &kPrisonMoon;
+        default: return nullptr;
+    }
+}
+
 void camera_offset(int32_t offset[3]) {
     /* The game's words wrap as 32-bit integers: negate and scale them the same way, without signed overflow. */
     offset[0] = static_cast<int32_t>(0u - psx_mod_read_word(kCameraX));
@@ -29,19 +56,28 @@ void camera_offset(int32_t offset[3]) {
 }
 
 void world_draw(CPUState *, uint32_t) {
+    gpu_temporal_sprites_begin_frame();
     gte_pose_begin();
     const uint8_t mission = psx_mod_read_byte(kMission);
-    const bool loaded = mission == psx_mod_read_byte(kLoadedMission);
+    const uint8_t loaded_mission = psx_mod_read_byte(kLoadedMission);
+    const bool loaded = mission == loaded_mission;
     const bool gauntlet = mission == 1u && loaded;
     int32_t eye[3]{};
     if (gauntlet) camera_offset(eye);
     disruptor::archive_terminal::update(gauntlet, eye);
     const bool factory = mission == 2u && loaded;
-    gl_renderer_set_factory_water(factory, factory ? psx_mod_read_word(disruptor::stock_frames::kTicks) : 0u);
-    gl_renderer_set_ddgi_mission(mission);
-    /* The owner's choice: a sun on the first three missions; the first two's baked light shows none, the third's is found.
-     * With the sun off none is fitted, so the lamps carry the light it would have taken and cast their full shadows. */
-    gl_renderer_ddgi_sun_ask(!gl_renderer_ddgi_sun() ? -1 : mission >= 1 && mission <= 3 ? 1 : 0, 35.0f, 50.0f);
+    const int material_mission = factory || mission == 13u ? mission : 0;
+    gl_renderer_set_level_materials(material_mission,
+                                    factory ? psx_mod_read_word(disruptor::stock_frames::kTicks) : 0u);
+    gl_renderer_set_ddgi_mission(loaded_mission);
+    /* A light authored to the panorama sits over the baked lights, so it takes no part in their fit. */
+    const GpuDdgiSkyLight *profile = sky_light(loaded_mission);
+    const bool authored = profile && profile->light_scale > 0.0f;
+    /* Reactor, Antarctica, Io, Orbiting Habitat, Dream and Fortress. */
+    const bool sun_blocked = (loaded_mission >= 7u && loaded_mission <= 9u) || loaded_mission == 11u ||
+                             loaded_mission == 12u || loaded_mission == 15u;
+    const int asked = !gl_renderer_ddgi_sun() || authored || sun_blocked ? -1 : loaded_mission == 1u ? 1 : 0;
+    gl_renderer_ddgi_sun_ask(asked, 35.0f, 50.0f);
     disruptor::ddgi_level::publish_if_changed();
 }
 
@@ -57,3 +93,10 @@ PSX_MOD_CONSTRUCTOR(register_disruptor_ddgi_view) {
 }
 
 } // namespace
+
+extern "C" int psx_game_ddgi_sky_light(int mission, GpuDdgiSkyLight *light) {
+    const GpuDdgiSkyLight *profile = sky_light(mission);
+    if (!profile) return 0;
+    *light = *profile;
+    return 1;
+}

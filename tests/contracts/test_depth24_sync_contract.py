@@ -73,13 +73,28 @@ require(
     "the GL backend drops pending uploads only once the display is 24-bit, which is after the sync above",
 )
 
-margin = body(gpu, "uint32_t gpu_depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,")
+scanout = read("psxrecomp/runtime/include/display_scanout.h")
+margin = body(scanout, "static inline uint32_t psx_depth24_picture_width(")
+stage = body(gpu, "uint32_t gpu_depth24_stage_scanout_with_width(")
 require(
-    "    if (rows == 0u || w < 8u || margin == 0u || margin >= w)\n        return rows;\n    uint32_t start = w - margin;\n"
-    in margin
-    and "8u;" not in margin
-    and "di, buf, w, (uint32_t)g_video_depth24_trailing_margin);\n" in main,
-    "a 24-bit frame must keep every column when the title sets no trailing margin, and blank only the margin it sets",
+    "if (!trim && !fill) return width;" in margin
+    and "const uint32_t trimmed = trim ? width - margin : width;" in margin
+    and "upload_limit > 0u && upload_limit < trimmed ? upload_limit : trimmed;" in margin
+    and "const uint32_t start = psx_depth24_picture_width(w, margin, limit, picture_width != NULL);" in stage
+    and "if (picture_width) *picture_width = start;" in stage
+    and "picture_width ? s_d24_confirmed_x1 : s_d24_upload_x1;" in stage
+    and "s_d24_confirmed_x1" not in body(gpu, "void gpu_depth24_upload_span_reset(void)")
+    and "new_y != display_area_y) s_d24_confirmed_x1 = 0u;" in body(gpu, "static void gp1_display_area_start(")
+    and "((display_area_y - y) & 511u) < h"
+    in body(gpu, "static void depth24_note_upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {")
+    and "s_sw_hold_valid = 0;" in body(main, "static bool upload_software_scanout(")
+    and "return SDL_UpdateTexture(sdl_texture, &source, pixels, pitch)"
+    in body(main, "static bool upload_software_scanout(")
+    and main.index("if (!upload_software_scanout(src, sdl_pixel_buf)) return ep;")
+    < main.index("if (!draw_software_scanout(src, dst, movie_area)) return ep;")
+    < main.index("s_sw_hold_valid = 1;", main.index("if (!draw_software_scanout(src, dst, movie_area)) return ep;"))
+    and "di, buf, w, (uint32_t)g_video_depth24_trailing_margin, movie_area ? &picture_width : nullptr);" in main,
+    "scanout keeps every column with no margin and reports the first black column when presenting a cropped movie",
 )
 require(
     main.count("g_video_depth24_trailing_margin =\n                gc.runtime.video_depth24_trailing_margin;\n") == 1

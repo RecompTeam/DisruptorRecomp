@@ -172,11 +172,10 @@ static void ddgi_note_polygon(const int *indices, int count) {
 /* A world sprite's rectangle as drawn (x, y before the draw offset, sides its sub-pixel edges) at camera depth z, turned:
  * the game turned it (an impact, a blast), an effect and never a shadow caster; facing: the renderer drew it as a card
  * facing the camera, and its caster turns the same. 1: the game's blob shadow, left out. */
-static int ddgi_note_card(int x, int y, int w, int h, const float sides[4], float z, int left_u, int top_v, int right_u,
+static int ddgi_note_card(const WsTag *tag, int x, int y, int w, int h, const float sides[4], float z, int left_u, int top_v, int right_u,
                           int bottom_v, uint16_t clut, uint16_t texpage, uint32_t colour, int semi, int raw, int turned,
                           int facing) {
     if (z <= 0.0f || w <= 0 || h <= 0) return 0;
-    const WsTag *tag = temporal_sprite_tag();
     if (ddgi_blob_hidden(tag)) return 1;
     if (!ddgi_capturing()) return 0;
     /* The world draw its polygons are in: the game has begun the next one by the time the GPU draws this. */
@@ -220,14 +219,23 @@ static int ddgi_note_card(int x, int y, int w, int h, const float sides[4], floa
     card->clut = clut;
     card->texpage = texpage;
     card->flags = (uint8_t)((semi ? 1 : 0) | (raw ? 2 : 0) | (tag->shadow ? 4 : 0) | (tag->whole ? 8 : 0) | (tag->effect || turned ? 16 : 0));
-    card->light = tag->light > 0.0f ? tag->light : 1.0f;
+    card->light = tag->light;
+    card->contact = tag->contact;
+    if (card->contact != GPU_DDGI_CONTACT_ROUND) memcpy(card->contact_axis, tag->contact_axis, sizeof card->contact_axis);
+    card->muzzle_power = tag->muzzle_power;
+    if (card->muzzle_power > 0.0f) {
+        const float u = (2.0f * tag->muzzle_u - 1.0f) * (right_u < left_u ? -1.0f : 1.0f);
+        const float v = (2.0f * tag->muzzle_v - 1.0f) * (bottom_v < top_v ? -1.0f : 1.0f);
+        for (int axis = 0; axis < 3; ++axis)
+            card->muzzle[axis] = card->centre[axis] + u * card->across[axis] + v * card->down[axis];
+    }
     psx_ddgi_card_look(vram, card, semi, !(card->flags & 20));
     return 0;
 }
 
-static int ddgi_note_sprite(int x, int y, int w, int h, const float sides[4], float z, int left_u, int top_v, int right_u,
+static int ddgi_note_sprite(const WsTag *tag, int x, int y, int w, int h, const float sides[4], float z, int left_u, int top_v, int right_u,
                             int bottom_v, uint16_t clut, uint16_t texpage, uint32_t colour, int semi, int raw, int facing) {
-    return ddgi_note_card(x, y, w, h, sides, z, left_u, top_v, right_u, bottom_v, clut, texpage, colour, semi, raw, 0, facing);
+    return ddgi_note_card(tag, x, y, w, h, sides, z, left_u, top_v, right_u, bottom_v, clut, texpage, colour, semi, raw, 0, facing);
 }
 #endif
 
@@ -305,7 +313,7 @@ static void ddgi_note_turned(const int32_t vx[4], const int32_t vy[4], const int
         static const float flat[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         DdgiList *list = &s_ddgi_lists[s_ddgi_now];
         const int before = list->card_count;
-        (void)ddgi_note_card(x0, y0, x1 - x0, y1 - y0, flat, (float)tag->anchor_x, u0, v0, u1, v1, clut, texpage, colour, 1, raw, 1, 0);
+        (void)ddgi_note_card(tag, x0, y0, x1 - x0, y1 - y0, flat, (float)tag->anchor_x, u0, v0, u1, v1, clut, texpage, colour, 1, raw, 1, 0);
         if (list->card_count > before) {
             GpuDdgiCard *card = &list->cards[before];
             const float side = sqrtf(share);

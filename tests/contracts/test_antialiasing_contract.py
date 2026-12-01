@@ -166,7 +166,8 @@ require(
     and '            "  v_bill = a_visual_flags < -0.5 && a_visual_flags > -1.5 ? 0.75 : (a_visual_flags < 1.5 && a_order > -0.9999 && a_order < 0.9999) ? 2.0 : 1.0;\\n"\n'
     in presenter
     and '        "  if (v_bill > 0.5 && v_bill < 0.9) frag.a = (!blended && frag.a > 0.5) ? 0.95 : 0.75;\\n"\n'
-    '        "  else if (v_bill > 0.5 && blended) frag.a = 0.25; else if (v_bill > 1.5) frag.a = 0.5;\\n"\n'
+    '        "  else if (v_bill > 0.5 && blended) frag.a = emits ? (" SHADE_ADD_FIRST " + floor(" SHADE_ADD_RANGE "*glow))/255.0 : 0.25;\\n"\n'
+    '        "  else if (v_bill > 1.5) frag.a = 0.5;\\n"\n'
     in renderer
     and '    "  if(c.a<0.5 || (c.a>0.7 && c.a<0.8)) discard; frag=vec4(0.0); }\\n";' in renderer
     and '    "  return ((mark > 0.2 && mark < 0.3) || (mark > 0.7 && mark < 0.8)) ? 0.0 : cam(uv); }\\n"\n' in renderer
@@ -232,7 +233,8 @@ require(
     "    s_wide_ms_fresh[i][1] = 0;\n"
     "    return s_wide_ms_fbo[i];\n"
     in renderer
-    and "    p_glRenderbufferStorageMultisample(PSXGL_RENDERBUFFER, s_msaa, GL_RGBA8, w, h);\n" in renderer
+    and "    ms_color_attach(&s_wide_ms_color[i], &s_wide_ms_rb[i], s_msaa, w, h);\n" in renderer
+    and "    p_glRenderbufferStorageMultisample(PSXGL_RENDERBUFFER, samples, GL_RGBA8, w, h);\n" in renderer
     and "        p_glTexImage2DMultisample(PSXGL_TEXTURE_2D_MULTISAMPLE, samples, PSXGL_DEPTH24_STENCIL8, w, h, GL_TRUE);\n"
     in renderer
     and "    ms_depth_attach(&s_wide_ms_depth[i], &s_wide_ms_ds[i], s_msaa, w, h);\n"
@@ -297,7 +299,7 @@ require(
     "    const int samples=s_msaa;\n"
     "    if (!s_temp_fbo || s_temp_width!=width || s_temp_scale!=scale || s_temp_samples!=samples) {\n"
     in presenter
-    and "p_glRenderbufferStorageMultisample(PSXGL_RENDERBUFFER,samples,GL_RGBA8,width*scale,height*scale);" in presenter
+    and "    ms_color_attach(&target.color,&target.color_storage,samples,width*scale,height*scale);\n" in presenter
     and "    const int use_msaa=temporal_ms_ready(s->height);\n" in presenter
     and "    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,use_msaa ? s_temp_ms.fbo : s_temp_fbo);\n"
     "    glViewport(0,0,s->width*s->scale,VRAM_H*s->scale);\n"
@@ -328,7 +330,9 @@ require(
     and 'constexpr const char* antialiasing_levels[] = {"Off", "2x MSAA", "4x MSAA", "8x MSAA", "2x SSAA", "4x SSAA", "8x SSAA"};\n'
     in options
     and '    choice("disruptor.multisampling", "Anti-aliasing (MSAA / SSAA)", 0,\n' in options
-    and "           antialiasing_saved, antialiasing, set_antialiasing, needs_geometry),\n" in options
+    and "           antialiasing_saved, antialiasing, set_antialiasing, needs_geometry, 0,\n"
+    '           "Higher counts cost the graphics card more, SSAA the most"),\n'
+    in options
     and "    return samples > 0 && settings.sample_shading ? samples + sample_levels : samples;\n" in options
     and "    settings.has_multisampling = settings.has_sample_shading = true;\n"
     "    settings.sample_shading = index > sample_levels;\n"
@@ -383,7 +387,6 @@ require(
 )
 require(
     '    const Option& antialiasing = *find_option("disruptor.multisampling");\n'
-    "    settings::Settings running;\n"
     "    running.multisampling = gl_renderer_multisampling();\n"
     "    running.sample_shading = gl_renderer_sample_shading() != 0;\n"
     "    int level = antialiasing.get(running);\n"

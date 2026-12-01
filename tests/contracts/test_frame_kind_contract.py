@@ -72,8 +72,9 @@ require(
     "a game must be able to tell the kind of the frame it begins, as it tells it, and nothing else may",
 )
 require(
-    "    if (!ws_active()) return 0;\n    /* The reveal is a fraction of the game's own half-width"
+    "    if (!ws_active()) return geometry_camera_x_margin(0);\n    /* The reveal is a fraction of the game's own half-width"
     in body(gpu, "int psx_ws_x_margin(void)")
+    and "if (s_geometry_camera_cull_focal_scale >= 1.0) return margin;" in gpu
     and "static int ws_active(void) { return ws_configured() && !gpu_ws_present_native_43(); }" in gpu,
     "unless it is forced or native-wide, the cull's margin must follow the kind of the frame being built: a world's first frame gets its moved arena by it",
 )

@@ -1,22 +1,137 @@
-static int s_factory_water_active;
+static int s_level_material_mission;
+static int s_level_material_record_mission;
 static uint32_t s_factory_water_ticks;
 
-void gl_renderer_set_factory_water(int active, uint32_t ticks) {
-    int32_t words[] = {active, 0};
+#define FORTRESS_WATER_PATCH_UNIT 13
+
+static GLuint s_fortress_water_patch;
+
+static const uint16_t fortress_water_patch_entries[][2] = {
+    {   0, 0x5218u}, {   9, 0x3F0Au}, {  10, 0x3F0Au}, {  11, 0x3F0Au}, {  12, 0x0A85u},
+    {  13, 0x0A02u}, {  22, 0x850Au}, {  26, 0x0239u}, {  48, 0x1892u}, {  82, 0x0A02u},
+    {  83, 0x391Fu}, {  95, 0x0746u}, { 105, 0x0746u}, { 106, 0x0746u}, { 107, 0x0746u},
+    { 108, 0x0746u}, { 109, 0x1807u}, { 118, 0x0239u}, { 122, 0x850Au}, { 178, 0x1807u},
+    { 179, 0x2718u}, { 224, 0x021Cu}, { 229, 0x9D79u}, { 230, 0x7900u}, { 319, 0x4615u},
+    { 320, 0x380Au}, { 325, 0x2419u}, { 326, 0x7724u}, { 415, 0x003Du}, { 501, 0xB12Fu},
+    { 511, 0x4302u}, { 512, 0x9D00u}, { 519, 0x7519u}, { 585, 0x0746u}, { 587, 0x5246u},
+    { 588, 0x5207u}, { 596, 0x0E2Bu}, { 599, 0x020Au}, { 600, 0x020Au}, { 601, 0x023Fu},
+    { 602, 0x9218u}, { 611, 0x391Fu}, { 633, 0x8502u}, { 634, 0x8502u}, { 681, 0x5218u},
+    { 683, 0x0A02u}, { 684, 0x8502u}, { 692, 0x1F39u}, { 695, 0x391Fu}, { 696, 0x391Fu},
+    { 697, 0x021Fu}, { 698, 0x0239u}, { 707, 0x020Au}, { 729, 0x5207u}, { 730, 0x5207u},
+    { 779, 0x5D1Fu}, { 792, 0x0A3Fu}, { 804, 0x5A46u}, { 805, 0x520Au}, { 806, 0x3F0Au},
+    { 807, 0x0A02u}, { 808, 0x0A02u}, { 809, 0x0718u}, { 810, 0x4607u}, { 811, 0x5A46u},
+    { 812, 0x4607u}, { 818, 0x1883u}, { 825, 0x2479u}, { 851, 0x821Cu}, { 875, 0x3902u},
+    { 888, 0x5502u}, { 900, 0x1576u}, { 901, 0x5A15u}, { 902, 0xC415u}, { 903, 0x5415u},
+    { 904, 0x07C4u}, { 905, 0x5415u}, { 906, 0xC415u}, { 907, 0x1576u}, { 908, 0xC415u},
+    { 914, 0x5207u}, { 921, 0x1C0Au}, { 947, 0x430Eu}, { 965, 0x3902u}, { 977, 0x8A2Bu},
+    { 979, 0xC415u}, { 986, 0xC23Du}, { 988, 0xC264u}, {1000, 0x3DC2u}, {1001, 0xD440u},
+    {1052, 0x3F38u}, {1061, 0x5D1Fu}, {1073, 0x7506u}, {1075, 0x5218u}, {1082, 0xC264u},
+    {1084, 0xC23Du}, {1096, 0x0E43u}, {1097, 0x9D88u}, {1148, 0x8502u}, {1152, 0x5218u},
+    {1161, 0x3F0Au}, {1162, 0x3F0Au}, {1163, 0x3F0Au}, {1164, 0x0A85u}, {1165, 0x0A02u},
+    {1174, 0x850Au}, {1178, 0x0239u}, {1200, 0x1892u}, {1234, 0x0A02u}, {1235, 0x391Fu},
+    {1247, 0x0746u}, {1257, 0x0746u}, {1258, 0x0746u}, {1259, 0x0746u}, {1260, 0x0746u},
+    {1261, 0x1807u}, {1270, 0x0239u}, {1274, 0x850Au}, {1330, 0x1807u}, {1331, 0x2718u},
+    {1353, 0x0239u}, {1382, 0x0A3Fu}, {1399, 0x0752u}, {1407, 0x2E9Bu}, {1408, 0x2E22u},
+    {1449, 0x850Au}, {1471, 0xC415u}, {1472, 0x4607u}, {1478, 0x731Cu}, {1495, 0x5415u},
+    {1581, 0x3D79u}, {1586, 0xC222u}, {1587, 0x3D7Du}, {1592, 0x1C02u}, {1628, 0x1C73u},
+    {1629, 0x431Cu}, {1677, 0x2E22u}, {1682, 0x3D29u}, {1683, 0x009Du}, {1688, 0x8A19u},
+    {1724, 0xA406u}, {1725, 0x7588u}, {1737, 0x0746u}, {1739, 0x5246u}, {1740, 0x5207u},
+    {1748, 0x0E2Bu}, {1751, 0x020Au}, {1752, 0x020Au}, {1753, 0x023Fu}, {1754, 0x9218u},
+    {1763, 0x391Fu}, {1785, 0x8502u}, {1786, 0x8502u}, {1833, 0x5218u}, {1835, 0x0A02u},
+    {1836, 0x8502u}, {1844, 0x1F39u}, {1847, 0x391Fu}, {1848, 0x391Fu}, {1849, 0x021Fu},
+    {1850, 0x0239u}, {1859, 0x020Au}, {1881, 0x5207u}, {1882, 0x5207u}, {1935, 0x3902u},
+    {1953, 0x1576u}, {1955, 0xC415u}, {1956, 0x020Au}, {1958, 0x821Cu}, {1960, 0x2475u},
+    {1962, 0x0643u}, {1963, 0x009Du}, {1964, 0x3D29u}, {1965, 0x0619u}, {1966, 0x9D79u},
+    {1969, 0x7977u}, {1975, 0x3A7Cu}, {1976, 0x7C22u}, {1980, 0x0E43u}, {1981, 0x0746u},
+    {1993, 0x5D02u}, {2031, 0x5D1Fu}, {2049, 0x5A46u}, {2051, 0x3F0Au}, {2052, 0x0619u},
+    {2054, 0x00FCu}, {2056, 0xC222u}, {2058, 0x8877u}, {2059, 0xC2D4u}, {2060, 0xF73Au},
+    {2061, 0x431Cu}, {2062, 0x491Cu}, {2065, 0x002Eu}, {2071, 0x40B5u}, {2072, 0x407Fu},
+    {2076, 0x9D29u}, {2077, 0x5502u}, {2089, 0x7519u}, {2090, 0x1892u}, {2117, 0x3902u},
+    {2129, 0x8A2Bu}, {2137, 0xC415u}, {2140, 0x395Du}, {2141, 0x249Du}, {2146, 0x3D79u},
+    {2147, 0xAB1Cu}, {2163, 0x430Eu}, {2164, 0x7DF7u}, {2168, 0x9D29u}, {2204, 0x3F38u},
+    {2213, 0x5D1Fu}, {2225, 0x821Cu}, {2233, 0x4652u}, {2236, 0x5207u}, {2237, 0x1C73u},
+    {2242, 0x7C40u}, {2243, 0x003Du}, {2259, 0x3902u}, {2260, 0xFC00u}, {2264, 0x821Cu},
+    {2300, 0x8502u}, {2304, 0x5218u}, {2313, 0x3F0Au}, {2314, 0x3F0Au}, {2315, 0x3F0Au},
+    {2316, 0x0A85u}, {2317, 0x0A02u}, {2326, 0x850Au}, {2330, 0x0239u}, {2352, 0x1892u},
+    {2386, 0x0A02u}, {2387, 0x391Fu}, {2399, 0x0746u}, {2409, 0x0746u}, {2410, 0x0746u},
+    {2411, 0x0746u}, {2412, 0x0746u}, {2413, 0x1807u}, {2422, 0x0239u}, {2426, 0x850Au},
+    {2482, 0x1807u}, {2483, 0x2718u}, {2544, 0x8502u}, {2551, 0x3D9Du}, {2552, 0x9D88u},
+    {2557, 0x5D02u}, {2566, 0x2EE3u}, {2640, 0x5207u}, {2647, 0x3D22u}, {2648, 0x293Du},
+    {2653, 0x249Du}, {2662, 0x2A24u}, {2720, 0x9D19u}, {2721, 0x0A18u}, {2730, 0x9D00u},
+    {2735, 0x7700u}, {2736, 0x007Du}, {2740, 0x0613u}, {2741, 0x7700u}, {2742, 0x002Eu},
+    {2743, 0x7577u}, {2745, 0x7700u}, {2746, 0x7700u}, {2816, 0x3D22u}, {2817, 0x8A19u},
+    {2826, 0x7543u}, {2831, 0x0682u}, {2832, 0x061Cu}, {2836, 0x260Au}, {2837, 0x1126u},
+    {2838, 0x4411u}, {2839, 0x1C0Au}, {2841, 0x061Cu}, {2842, 0x4302u}, {2889, 0x0746u},
+    {2891, 0x5246u}, {2892, 0x5207u}, {2900, 0x0E2Bu}, {2903, 0x020Au}, {2904, 0x020Au},
+    {2905, 0x023Fu}, {2906, 0x9218u}, {2915, 0x391Fu}, {2937, 0x8502u}, {2938, 0x8502u},
+    {2985, 0x5218u}, {2987, 0x0A02u}, {2988, 0x8502u}, {2996, 0x1F39u}, {2999, 0x391Fu},
+    {3000, 0x391Fu}, {3001, 0x021Fu}, {3002, 0x0239u}, {3011, 0x020Au}, {3033, 0x5207u},
+    {3034, 0x5207u}, {3093, 0x5D1Fu}, {3095, 0x1852u}, {3096, 0x5415u}, {3105, 0x2479u},
+    {3106, 0x7577u}, {3114, 0x1C0Au}, {3115, 0x0285u}, {3120, 0x4615u}, {3121, 0x3F46u},
+    {3122, 0x0A18u}, {3189, 0x3927u}, {3191, 0x8327u}, {3192, 0x0752u}, {3201, 0x1943u},
+    {3202, 0x0A07u}, {3209, 0x1C82u}, {3210, 0x7577u}, {3211, 0x7729u}, {3216, 0x1C06u},
+    {3217, 0x7577u}, {3218, 0x0E75u}, {3269, 0x3902u}, {3281, 0x1883u}, {3286, 0x249Du},
+    {3289, 0xBE06u}, {3290, 0x550Au}, {3298, 0x003Du}, {3304, 0x3D9Du}, {3305, 0x7719u},
+    {3306, 0x0E43u}, {3317, 0x550Au}, {3320, 0x0B79u}, {3321, 0x9D3Du}, {3323, 0x1F39u},
+    {3356, 0x3F38u}, {3365, 0x5D1Fu}, {3377, 0x5246u}, {3382, 0x2487u}, {3385, 0x003Du},
+    {3386, 0x88D8u}, {3394, 0x8A43u}, {3400, 0x402Fu}, {3401, 0x2240u}, {3402, 0xC264u},
+    {3413, 0x06BEu}, {3416, 0xBE06u}, {3417, 0xBEABu}, {3419, 0x0E2Bu}, {3452, 0x8502u},
+};
+
+static void fortress_water_patch_init(void) {
+    if (s_fortress_water_patch || !wide_transfer_ready()) return;
+    uint16_t entries[96 * 36] = {0};
+    for (size_t patch = 0; patch < sizeof(fortress_water_patch_entries) / sizeof(fortress_water_patch_entries[0]); ++patch)
+        entries[fortress_water_patch_entries[patch][0]] = fortress_water_patch_entries[patch][1];
+
+    GLuint texture = make_tex(PSXGL_R16UI, 96, 36, PSXGL_RED_INTEGER, GL_UNSIGNED_SHORT);
+    const int allocated = wide_transfer_succeeded();
+    if (texture && allocated) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 96, 36, PSXGL_RED_INTEGER, GL_UNSIGNED_SHORT, entries);
+        if (wide_transfer_succeeded()) {
+            s_fortress_water_patch = texture;
+            return;
+        }
+    }
+    if (texture) glDeleteTextures(1, &texture);
+}
+
+static void fortress_water_patch_uniforms(GLuint program) {
+    p_glUniform1i(p_glGetUniformLocation(program, "u_fortress_water_patch"), FORTRESS_WATER_PATCH_UNIT);
+    p_glUniform1i(p_glGetUniformLocation(program, "u_fortress_water_patch_ready"), s_fortress_water_patch != 0);
+}
+
+static void fortress_water_patch_bind(void) {
+    if (!s_fortress_water_patch) return;
+    p_glActiveTexture(PSXGL_TEXTURE0 + FORTRESS_WATER_PATCH_UNIT);
+    glBindTexture(GL_TEXTURE_2D, s_fortress_water_patch);
+    p_glActiveTexture(PSXGL_TEXTURE0);
+}
+
+static void fortress_water_patch_release(int context_current) {
+    if (context_current && s_fortress_water_patch) glDeleteTextures(1, &s_fortress_water_patch);
+    s_fortress_water_patch = 0;
+}
+
+void gl_renderer_set_level_materials(int mission, uint32_t ticks) {
+    int32_t words[] = {mission, 0};
     memcpy(&words[1], &ticks, sizeof(ticks));
-    if (rth_rec_call(RTH_FACTORY_WATER, words, 2)) return;
-    s_factory_water_active = active;
+    if (!rth_replaying()) s_level_material_record_mission = mission;
+    if (rth_rec_call(RTH_LEVEL_MATERIALS, words, 2)) return;
+    s_level_material_mission = mission;
     s_factory_water_ticks = ticks;
 }
 
-static int factory_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, const int us[3], const int vs[3]) {
-    if (!s_factory_water_active || ((page >> 7) & 3) != 1 || clut_x != 320) return 0;
-    if (clut_y >= 288 && clut_y < 312) return clut_y < 300 ? 1 : 2;
-    if (clut_y < 216 || clut_y >= 228) return 0;
+static int level_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, const int us[3], const int vs[3]) {
+    if (!s_level_material_mission || ((page >> 7) & 3) != 1 || clut_x != 320) return 0;
+    const int fortress = s_level_material_mission == 13;
+    if (!fortress && clut_y >= 288 && clut_y < 312) return clut_y < 300 ? 1 : 2;
+    if (fortress ? clut_y < 228 || clut_y >= 240 : clut_y < 216 || clut_y >= 228) return 0;
 
     const int u = us[0] & 224, v = vs[0] & 224;
     for (int i = 1; i < 3; ++i)
         if ((us[i] & 224) != u || (vs[i] & 224) != v) return 0;
+    if (fortress) return psx_fortress_pool_atlas_index(page, u, v) >= 0 ? 2 : 0;
     const int x = ((page & 15) * 64 + u / 2) & 1023;
     const int y = ((page & 16) * 16 + v) & 511;
     static const int corners[4][2] = {{992, 256}, {976, 384}, {976, 352}, {976, 320}};
@@ -131,6 +246,22 @@ static int factory_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, con
 /* Integer river offsets preserve the texture phase when the 16-bit tick wraps. */
 #define FACTORY_WATER_FRAGMENT \
     "uniform float u_factory_water_tick;\n" \
+    "uniform usampler2D u_fortress_water_patch;\n" \
+    "uniform bool u_fortress_water_patch_ready;\n" \
+    "int fortress_water_index(ivec2 pos, int phase, int index){\n" \
+    "  if (!u_fortress_water_patch_ready) return index;\n" \
+    "  ivec2 lane = (pos + ivec2(1)) & ivec2(31);\n" \
+    "  bool horizontal = lane.y < 2;\n" \
+    "  if (!horizontal && lane.x >= 2) return index;\n" \
+    "  int across = horizontal ? pos.x : pos.y;\n" \
+    "  int seam = ((horizontal ? pos.y : pos.x) + 1) % 96;\n" \
+    "  int stripe = phase * 12 + (horizontal ? 0 : 6) + (seam / 32) * 2 + (seam & 31);\n" \
+    "  int patch = int(texelFetch(u_fortress_water_patch, ivec2(across,stripe), 0).r);\n" \
+    "  return patch != 0 && (patch & 255) == index ? patch >> 8 : index;\n" \
+    "}\n" \
+    "int water_clut_base(int family){\n" \
+    "  return family == 1 ? 288 : (v_clut.y < 240 ? 228 : 300);\n" \
+    "}\n" \
     "vec3 factory_water_texel(ivec2 pos, int side, int phase){\n" \
     "  pos = ivec2(mod(vec2(pos), float(32 * side)));\n" \
     "  if (side == 5 && phase == 1 &&\n" \
@@ -142,17 +273,25 @@ static int factory_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, con
     "  ivec2 cell;\n" \
     "  if (side == 2) {\n" \
     "    cell = phase == 0 ? ivec2(43 - 2 * tile, 14) : ivec2(42 - 2 * tile, 13);\n" \
+    "  } else if (side == 3) {\n" \
+    "    int index = 15 + 9 * phase - tile;\n" \
+    "    cell = ivec2(36 + index / 10, 6 + index % 10);\n" \
     "  } else {\n" \
     "    bool odd = (tile & 1) != 0;\n" \
     "    cell.x = 35 - tile / 2 - (odd && phase == 2 ? 1 : 0);\n" \
     "    cell.y = odd ? (phase == 2 ? 15 : 11 - phase) : 14 - phase;\n" \
     "  }\n" \
     "  int word = vram_at(cell.x * 16 + (pos.x & 31) / 2, cell.y * 32 + (pos.y & 31));\n" \
-    "  return col5(vram_at(v_clut.x + ((word >> ((pos.x & 1) * 8)) & 255), g_row));\n" \
+    "  int index = (word >> ((pos.x & 1) * 8)) & 255;\n" \
+    "  if (side == 3) index = fortress_water_index(pos, phase, index);\n" \
+    "  return col5(vram_at(v_clut.x + index, g_row));\n" \
     "}\n" \
     "vec3 factory_water_sample(vec2 point, int side, int phase){\n" \
-    "  vec2 edge = mod(point + 16.0, 32.0) - 16.0;\n" \
-    "  vec2 at = point - 0.65 * edge * (1.0 - smoothstep(vec2(0.0), vec2(3.0), abs(edge))) - 0.5;\n" \
+    "  vec2 at = point - 0.5;\n" \
+    "  if (side != 3) {\n" \
+    "    vec2 edge = mod(point + 16.0, 32.0) - 16.0;\n" \
+    "    at = point - 0.65 * edge * (1.0 - smoothstep(vec2(0.0), vec2(3.0), abs(edge))) - 0.5;\n" \
+    "  }\n" \
     "  ivec2 first = ivec2(floor(at)); vec2 weight = fract(at);\n" \
     "  vec3 top = mix(factory_water_texel(first, side, phase), factory_water_texel(first + ivec2(1, 0), side, phase), weight.x);\n" \
     "  vec3 bottom = mix(factory_water_texel(first + ivec2(0, 1), side, phase),\n" \
@@ -170,6 +309,10 @@ static int factory_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, con
     "    if (y >= 6 && y <= 14 && x >= 36 && x <= 43) tile = (42 + (x & 1) - x) / 2;\n" \
     "    else if (y == 15 && x >= 35 && x <= 42) tile = (42 - (x & 1) - x) / 2;\n" \
     "    else return false;\n" \
+    "  } else if (water_clut_base(family) == 228) {\n" \
+    "    int index = (x - 36) * 10 + y - 13;\n" \
+    "    if (y < 6 || y >= 16 || index < 0 || index >= 27) return false;\n" \
+    "    side = 3; tile = 8 - index % 9; phase = index / 9;\n" \
     "  } else {\n" \
     "    side = 5;\n" \
     "    if (x < 23 || x > 35) return false;\n" \
@@ -181,6 +324,10 @@ static int factory_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, con
     "  }\n" \
     "  vec2 local = clamp((uv - vec2(origin)) / 31.0, 0.0, 1.0);\n" \
     "  vec2 point = (vec2(tile % side, tile / side) + local) * 32.0;\n" \
+    "  if (side == 3) {\n" \
+    "    int shift = int(v_material_animation.y);\n" \
+    "    point += 32.0 * vec2(shift % 3, shift / 3);\n" \
+    "  }\n" \
     "  if (family == 2) { color = factory_water_sample(point, side, phase); return true; }\n" \
     "  float tick = u_factory_water_tick > 0.0 ? u_factory_water_tick - 1.0 : v_material_animation.y;\n" \
     "  float time = tick / 1024.0;\n" \

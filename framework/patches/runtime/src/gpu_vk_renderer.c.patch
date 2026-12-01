@@ -1,0 +1,107 @@
+diff --git a/runtime/src/gpu_vk_renderer.c b/runtime/src/gpu_vk_renderer.c
+index 0faa63c67cd91e3133a3ead52b692c38d7aa0d79..717affc876ea5a0f4e779b6a0ae75c3b3c4ffa3e 100644
+--- a/runtime/src/gpu_vk_renderer.c
++++ b/runtime/src/gpu_vk_renderer.c
+@@ -41,7 +41,15 @@
+ void vk_renderer_shutdown(void) {}
+ int  vk_renderer_present_vram(int a,int b,int c,int d,int e,int f){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;return 0;}
+ int  vk_renderer_present_wide(int a,int b,int c,int d){(void)a;(void)b;(void)c;(void)d;return 0;}
+-void vk_renderer_present_cpu(const uint32_t*p,int w,int h,int l,int f){(void)p;(void)w;(void)h;(void)l;(void)f;}
++void vk_renderer_present_cpu(const uint32_t *pixels, int width, int height, int linear,
++                             int force_4_3, const PsxMovieArea *movie_fill) {
++    (void)pixels;
++    (void)width;
++    (void)height;
++    (void)linear;
++    (void)force_4_3;
++    (void)movie_fill;
++}
+ void vk_renderer_present_blank(void){}
+ void vk_renderer_sync_cpu(void){}
+ void vk_renderer_restage_vram_after_savestate(void){}
+@@ -2017,27 +2025,36 @@
+ }
+ 
+ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
+-                             int linear, int force_4_3) {
+-    (void)force_4_3;
++                             int linear, int force_4_3, const PsxMovieArea *movie_fill) {
+     if (!s_ctx_ok || !pixels || src_w <= 0 || src_h <= 0) { vk_renderer_present_blank(); return; }
+     flush_tex_batch(); flush_geometry(); gpu_sync();
+ 
+-    if (s_cpres_w != src_w || s_cpres_h != src_h) {
++    const int cover = movie_fill && psx_movie_area_valid(*movie_fill, src_w, src_h);
++    /* The image edge clamps the filter to the movie's actual picture. */
++    const PsxMovieArea source = cover ? *movie_fill : (PsxMovieArea){0, 0, src_w, src_h};
++    if (s_cpres_w != source.width || s_cpres_h != source.height) {
+         p_vkQueueWaitIdle(s_queue);      /* old resources may be in flight */
+         cpres_cache_free();
+-        if (!make_staging((VkDeviceSize)src_w * src_h * 4,
++        if (!make_staging((VkDeviceSize)source.width * source.height * 4,
+                           &s_cpres_buf, &s_cpres_mem, &s_cpres_map)) {
+             vk_renderer_present_blank(); return;
+         }
+-        if (!make_image(VK_FORMAT_B8G8R8A8_UNORM, src_w, src_h,
++        if (!make_image(VK_FORMAT_B8G8R8A8_UNORM, source.width, source.height,
+                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                         VK_IMAGE_ASPECT_COLOR_BIT, &s_cpres_img, &s_cpres_imem, NULL)) {
+             cpres_cache_free(); vk_renderer_present_blank(); return;
+         }
+-        s_cpres_w = src_w; s_cpres_h = src_h;
++        s_cpres_w = source.width; s_cpres_h = source.height;
+         s_cpres_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+     }
+-    memcpy(s_cpres_map, pixels, (size_t)src_w * src_h * 4);
++    const uint32_t *first = pixels + (size_t)source.y * src_w + source.x;
++    if (source.width == src_w) {
++        memcpy(s_cpres_map, first, (size_t)src_w * source.height * 4);
++    } else {
++        uint32_t *dest = s_cpres_map;
++        for (int row = 0; row < source.height; ++row)
++            memcpy(dest + (size_t)row * source.width, first + (size_t)row * src_w, (size_t)source.width * 4);
++    }
+     VkBuffer buf = s_cpres_buf;
+     VkImage img = s_cpres_img;
+ 
+@@ -2046,7 +2063,7 @@
+     img_to(cb, img, &s_cpres_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+     VkBufferImageCopy bc = {0};
+     bc.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; bc.imageSubresource.layerCount = 1;
+-    bc.imageExtent.width = src_w; bc.imageExtent.height = src_h; bc.imageExtent.depth = 1;
++    bc.imageExtent.width = source.width; bc.imageExtent.height = source.height; bc.imageExtent.depth = 1;
+     p_vkCmdCopyBufferToImage(cb, buf, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
+     img_to(cb, img, &s_cpres_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+ 
+@@ -2055,10 +2072,14 @@
+                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+     sc_clear_black(cb, sc);
+ 
+-    VkOffset3D dst[2];
+-    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height, force_4_3 ? 4 : s_aspect_num, force_4_3 ? 3 : s_aspect_den, dst);
++    const int output_w = (int)s_sc_extent.width, output_h = (int)s_sc_extent.height;
++    const PsxMovieArea crop = cover
++        ? psx_movie_fill_crop(source, src_w, src_h, output_w, output_h) : (PsxMovieArea){0};
++    VkOffset3D dst[2] = {{0, 0, 0}, {output_w, output_h, 1}};
++    if (!crop.width)
++        letterbox(output_w, output_h, force_4_3 ? 4 : s_aspect_num, force_4_3 ? 3 : s_aspect_den, dst);
+     /* Short GP1(07h) bands: letterbox inside the 4:3 rect (see GL present). */
+-    if (src_h > 0 && src_h < 240) {
++    if (!crop.width && src_h > 0 && src_h < 240) {
+         int box_h = dst[1].y - dst[0].y;
+         int content_h = (box_h * src_h) / 240;
+         if (content_h < 1) content_h = 1;
+@@ -2068,7 +2089,13 @@
+     }
+     VkImageBlit blit = {0};
+     blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; blit.srcSubresource.layerCount = 1;
+-    blit.srcOffsets[1].x = src_w; blit.srcOffsets[1].y = src_h; blit.srcOffsets[1].z = 1;
++    if (crop.width) {
++        blit.srcOffsets[0].x = crop.x - source.x;
++        blit.srcOffsets[0].y = crop.y - source.y;
++    }
++    blit.srcOffsets[1].x = crop.width ? blit.srcOffsets[0].x + crop.width : source.width;
++    blit.srcOffsets[1].y = crop.height ? blit.srcOffsets[0].y + crop.height : source.height;
++    blit.srcOffsets[1].z = 1;
+     blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount = 1;
+     blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+     p_vkCmdBlitImage(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,

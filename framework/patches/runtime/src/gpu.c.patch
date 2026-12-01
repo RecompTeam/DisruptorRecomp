@@ -1,16 +1,20 @@
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b2363c6656ae 100644
+index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..64910776d2a7edd4310265caf162f70188e5c8cf 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
-@@ -11,6 +11,7 @@
+@@ -11,7 +11,11 @@
   */
  
  #include "gpu.h"
++#include "gpu_ddgi.h"
 +#include "gte_precision.h"
++#include "gte_pose.h"
  #include "gpu_gl_renderer.h"
++#include "gpu_world_texel.h"
  #include "mod_texture_banks.h"
  #include "display_scanout.h"
-@@ -38,7 +39,25 @@
+ #include "pgxp.h"
+@@ -38,7 +42,25 @@
  #include "ws_cull_edge.h"
  #include "ws_backdrop_margin.h"
  #include "ws_aspect_cone_math.h"
@@ -36,7 +40,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  #include "ws_primitive_roles.h"
  #include "ws_scene_latch.h"
  #include "ws_backdrop_extent.h"
-@@ -225,6 +244,37 @@
+@@ -225,6 +247,40 @@
   * in native-wide mode. */
  static int      ws_mode    = 0;
  static int      ws_cfg_num = 4, ws_cfg_den = 3;
@@ -46,6 +50,9 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +static uint32_t s_texture_correction_triangles = 0;
 +static double   s_geometry_camera_yaw_residual = 0.0;
 +static double   s_geometry_camera_projection_center_y = 120.0;
++static double   s_geometry_camera_projection_focal_scale = 1.0;
++static double   s_geometry_camera_cull_focal_scale = 1.0;
++static int      s_geometry_camera_portal_projection = 0;
 +static uint64_t ws_geometry_world_triangles = 0;
 +static uint64_t ws_geometry_precise_triangles = 0;
 +static GpuGeometryCorrectionCounters s_geometry_diag_cumulative;
@@ -74,7 +81,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  static void ws_nw_sync_target(void);
  
  #define WS_TAG_BUCKETS 4096                  /* power of two */
-@@ -236,6 +286,15 @@
+@@ -236,6 +292,19 @@
      int screen_space;
      WsPrepassPacketGuard packet_guard;
      int32_t stretch_left, stretch_right, left_anchor, right_anchor;
@@ -82,7 +89,11 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    uint8_t content_validated;
 +    uint8_t placed, sized, shadow, whole, effect;
 +    uint32_t pose_actor;
-+    float light;                /* the game's gain for a shot's light, 0 for what its picture gives */
++    float light;                /* the game's gain for a shot's light, 0 for no light */
++    float muzzle_u, muzzle_v, muzzle_power;
++    float contact_axis[2];
++    GpuDdgiContact contact;
++    uint32_t sprite_view;
 +    int32_t centre_x, offset_y; /* 16.16: a sprite's unrounded centre, and how far above or below its row */
 +    int32_t row, width, height; /* 16.16: the unrounded row it is centred on and its unrounded sides */
 +    float upper[4];
@@ -90,7 +101,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  } WsTag;
  static WsTag    ws_tags[WS_TAG_BUCKETS];
  static WsHudAnchorTag ws_hud_anchor_tags[WS_HUD_ANCHOR_TABLE_SIZE];
-@@ -260,6 +319,8 @@
+@@ -260,6 +329,8 @@
  
  /* Forward decls: defined later but used by psx_ws_backdrop_x above them. */
  static int32_t ws_scale_about(int32_t x, int32_t ax);
@@ -99,7 +110,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  static int32_t ws_disp_x(void);
  static int32_t ws_disp_w(void);
  static int32_t ws_disp_h(void);
-@@ -326,6 +387,8 @@
+@@ -326,6 +397,8 @@
   * intro-cutscene flicker). Only a genuine full-2D screen — no GTE projection for
   * this many consecutive frames (save/options/memory-card) — reverts to 4:3. */
  #define WS_GTE_GAME_MODE_HYSTERESIS 45u
@@ -108,7 +119,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  void gpu_ws_set_gte_game_mode(int on) { ws_gte_game_mode_cfg = on ? 1 : 0; }
  void gpu_pgxp_rederive_enable(void);
  void gpu_ws_set_precise_nclip(int on) {
-@@ -403,6 +466,7 @@
+@@ -403,6 +476,7 @@
  
  void psx_ws_note_gte_project(int nverts) {
      uint32_t f = (uint32_t)s_frame_count;
@@ -116,7 +127,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      if (f != ws_gte_frame) {
          if (f == ws_gte_frame + 1u) ws_gte_prev_verts = ws_gte_count;
          else                        ws_gte_prev_verts = 0;
-@@ -433,16 +497,23 @@
+@@ -433,16 +507,23 @@
  static int ws_mod_world_scene(void) {
      return ws_mode == 2 && s_ws_world_scene_predicate && s_ws_world_scene_predicate();
  }
@@ -143,7 +154,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  
  /* True when the current frame is presented at native 4:3 (NOT stretched), so
   * ALL squash must be suppressed and the content rendered pixel-native:
-@@ -528,8 +599,17 @@
+@@ -528,8 +609,17 @@
      s_ws_native_scene_predicate = predicate;
  }
  
@@ -162,7 +173,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      if (s_ws_native_scene_predicate && s_ws_native_scene_predicate())
          return 1;
      int hold_enabled = ws_mode == 2 && s_ws_retained_scene_predicate != NULL;
-@@ -546,7 +626,7 @@
+@@ -546,7 +636,7 @@
          ws_last_world3d_stamp = ws_sust_world3d_stamp = expired;
          ws_ovh_count = 0;
      }
@@ -171,7 +182,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      if (!game_mode) ws_scene_latch.confirmed = 0;
      int native_43 = !game_mode || ws_2d_only_scene();
      if (!hold_enabled && native_43) return 1;      /* unchanged default */
-@@ -561,6 +641,17 @@
+@@ -561,6 +651,17 @@
              hold, native_43, s_ws_fmv_cached, origin);
      return s_ws_fmv_cached;
  }
@@ -189,7 +200,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  
  /* Squash applies only when configured AND the frame is being stretched. */
  static int ws_active(void) { return ws_configured() && !gpu_ws_present_native_43(); }
-@@ -1335,6 +1426,36 @@
+@@ -1335,6 +1436,36 @@
      if (widened > ws_angle_max_widened)
          ws_angle_max_widened = widened;
      return widened;
@@ -226,7 +237,40 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  int psx_ws_angle_site(uint32_t pc, uint32_t instr, uint32_t *out) {
-@@ -1992,7 +2113,7 @@
+@@ -1664,6 +1795,12 @@
+     return (int)(w / 2u);
+ }
+ 
++static int geometry_camera_x_margin(int margin) {
++    if (s_geometry_camera_cull_focal_scale >= 1.0) return margin;
++    const double extra = (1.0 / s_geometry_camera_cull_focal_scale - 1.0) * (ws_cull_half_width() + margin);
++    return margin + (int)ceil(extra);
++}
++
+ int psx_ws_x_margin(void) {
+     if (ws_local_view_only && !ws_local_view_scope) return 0;
+     if (ws_margin_override >= 0) return ws_margin_override;
+@@ -1679,14 +1816,14 @@
+     if (ws_native_wide_configured())
+         /* A constant envelope covers both possible edge origins. Do not shrink
+          * actor activation as the view slides, or prebuilt spawn lists go stale. */
+-        return ws_nw_configured_offset() * ((ws_view_camera_addr || ws_view_manual) ? 2 : 1)
+-               + ws_cull_guard_pixels;
+-    if (!ws_active()) return 0;
++        return geometry_camera_x_margin(ws_nw_configured_offset() * ((ws_view_camera_addr || ws_view_manual) ? 2 : 1)
++                                       + ws_cull_guard_pixels);
++    if (!ws_active()) return geometry_camera_x_margin(0);
+     /* The reveal is a fraction of the game's own half-width: a 512-wide mode
+      * (Army Men in-game) hides 256*(1/s-1) px per side, not the 160*(1/s-1)
+      * a 320 mode does. The screen-X compares live in that mode's pixels. */
+-    return (ws_cull_half_width() * (ws_xden - ws_xnum) + ws_xnum / 2) / ws_xnum
+-           + ws_cull_guard_pixels;
++    return geometry_camera_x_margin((ws_cull_half_width() * (ws_xden - ws_xnum) + ws_xnum / 2) / ws_xnum
++                                   + ws_cull_guard_pixels);
+ }
+ 
+ /* A pixel quantity of the current display mode on the 320-pixel basis. */
+@@ -1992,7 +2129,7 @@
   * Off-map columns fill tile 0 (the renderer skips them) = the engine's own void; at a
   * horizontal map-loop seam (engine early-return) we skip the column. Gated on
   * native-wide + ~320 mode, so 4:3 and the 512 hi-res title stay byte-identical. */
@@ -235,7 +279,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  
  static void bg2d_clear_column(int layer, int ringcol, int worldY) {
      int rows = 0x12;
-@@ -2243,6 +2364,20 @@
+@@ -2243,6 +2380,20 @@
      return ((int32_t)sx < bound - psx_ws_x_margin()) ? 1 : 0;
  }
  
@@ -256,7 +300,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  /* Signed left-edge widen for the funnel's `bltz maxSX, reject`: reject only
   * when the prim ends left of the REVEALED edge (maxSX < -margin). Returns the
   * branch predicate. Identity at margin 0 (4:3). */
-@@ -2344,6 +2479,24 @@
+@@ -2344,6 +2495,28 @@
      if (!ws_active()) return (int16_t)x;
      int32_t cx = ws_disp_x() + ws_disp_w() / 2;   /* screen centre (=160 @ 320) */
      return ws_scale_about((int16_t)x, cx);
@@ -264,6 +308,10 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +
 +/* CPU-projected screen X squashed so the game's 0..display-width portal spans stay valid. 64-bit: near-plane overshoot. */
 +int psx_ws_project_x(int x) {
++    if (s_geometry_camera_portal_projection) {
++        const int64_t projected = 160 + llround(((double)x - 160.0) * s_geometry_camera_cull_focal_scale);
++        x = (int32_t)(projected < INT32_MIN ? INT32_MIN : projected > INT32_MAX ? INT32_MAX : projected);
++    }
 +    if (ws_mode != 1 || !ws_configured()) return x;
 +    int64_t cx = (int64_t)ws_disp_w() / 2;
 +    int64_t d = (int64_t)(int32_t)x - cx;
@@ -281,7 +329,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* Backdrop PRELOAD predicate + value substitution ([widescreen.cull]
-@@ -2645,17 +2798,10 @@
+@@ -2645,17 +2818,10 @@
      ws_nw_sync_target();
  }
  
@@ -302,7 +350,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      uint32_t now = (uint32_t)s_frame_count;
      uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
      uint32_t victim = idx;
-@@ -2667,11 +2813,341 @@
+@@ -2667,11 +2833,423 @@
      }
      ws_tags[victim].key      = key;
      ws_tags[victim].stamp    = now;
@@ -329,6 +377,20 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +
 +#define TEMPORAL_SPRITE_BUCKETS 4096
 +static WsTag temporal_sprites[TEMPORAL_SPRITE_BUCKETS];
++typedef struct {
++    const WsTag *bodies[256];  /* one per deferred actor slot */
++    size_t count;
++    uint32_t number;
++} SpriteView;
++static SpriteView sprite_views[3];
++static uint32_t sprite_view_number;
++
++void gpu_temporal_sprites_begin_frame(void) {
++    ++sprite_view_number;
++    SpriteView *view = &sprite_views[sprite_view_number % 3u];
++    view->number = sprite_view_number;
++    view->count = 0u;
++}
 +
 +static WsTag *temporal_sprite_slot(uint32_t key, int claim) {
 +    const uint32_t now = (uint32_t)s_frame_count;
@@ -358,7 +420,11 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    t->content_validated = 1;
 +    t->placed = t->sized = t->shadow = t->whole = t->effect = 0;
 +    t->pose_actor = 0;
-+    t->light = t->ground = t->reach = 0.0f;
++    t->light = 1.0f;
++    t->ground = t->reach = 0.0f;
++    t->muzzle_power = 0.0f;
++    t->contact = GPU_DDGI_CONTACT_ROUND;
++    t->sprite_view = sprite_view_number;
 +    memset(t->upper, 0, sizeof t->upper);
 +}
 +
@@ -371,7 +437,25 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +void gpu_temporal_light_sprite(uint32_t primitive_addr, float gain) {
 +    const uint32_t key = psx_mod_gpu_dma_resolve_address(primitive_addr);
 +    WsTag *t = key ? temporal_sprite_slot(key, 0) : NULL;
-+    if (t && t->stamp == (uint32_t)s_frame_count && gain > 0.0f) t->light = gain;
++    if (t && t->stamp == (uint32_t)s_frame_count && gain >= 0.0f) t->light = gain;
++}
++
++void gpu_ddgi_muzzle_sprite(uint32_t primitive_addr, float u, float v, float power) {
++    if (!gl_renderer_ddgi_lamps()) return;
++    const uint32_t key = psx_mod_gpu_dma_resolve_address(primitive_addr);
++    WsTag *t = key ? temporal_sprite_slot(key, 0) : NULL;
++    if (!t || t->stamp != (uint32_t)s_frame_count || !t->content_validated || !(power > 0.0f)) return;
++    t->muzzle_u = u;
++    t->muzzle_v = v;
++    t->muzzle_power = power;
++}
++
++void gpu_ddgi_contact_sprite(uint32_t primitive_addr, GpuDdgiContact contact, const float axis[2]) {
++    const uint32_t key = psx_mod_gpu_dma_resolve_address(primitive_addr);
++    WsTag *t = key ? temporal_sprite_slot(key, 0) : NULL;
++    if (!t || t->stamp != (uint32_t)s_frame_count) return;
++    t->contact = contact;
++    memcpy(t->contact_axis, axis, sizeof t->contact_axis);
 +}
 +
 +void gpu_temporal_place_sprite(uint32_t primitive_addr, int32_t centre_x16, int32_t offset_y16) {
@@ -394,6 +478,13 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    t->row = row16;
 +    t->width = width16;
 +    t->height = height16;
++    if (t->shadow || t->contact != GPU_DDGI_CONTACT_BODY) return;
++    SpriteView *view = &sprite_views[t->sprite_view % 3u];
++    if (view->number != t->sprite_view) return;
++    for (size_t index = 0; index < view->count; ++index)
++        if (view->bodies[index] == t) return;
++    if (view->count < sizeof(view->bodies) / sizeof(view->bodies[0]))
++        view->bodies[view->count++] = t;
 +}
 +
 +void gpu_temporal_pose_sprite(uint32_t primitive_addr, const float upper[4], uint32_t pose_actor) {
@@ -425,12 +516,21 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +#endif
 +}
 +
++#if defined(PSX_HAS_GAME_HOST) && !defined(PSX_DISABLE_FRAME_INTERPOLATION)
++static void gpu_static_fog_packet_origin(int words);
++#endif
++
 +int gpu_current_packet_fade(void) {
 +#ifdef PSX_HAS_GAME_HOST
 +    if (gp0_cmd_source_addr == 0xFFFFFFFFu) return -1;
 +    const uint32_t key = psx_mod_gpu_dma_resolve_address(gp0_cmd_source_addr - 4u);
 +    const int words = gp0_words_needed < 16 ? gp0_words_needed : 16;
-+    return key ? psx_game_packet_fade(key, psx_gpu_command_signature(gp0_cmd_buf, words)) : -1;
++    const int fade = key ? psx_game_packet_fade(key, psx_gpu_command_signature(gp0_cmd_buf, words)) : -1;
++#ifndef PSX_DISABLE_FRAME_INTERPOLATION
++    if (fade >= PSX_PACKET_FOG_DETAIL_BASE && gl_renderer_tracks_static_fog())
++        gpu_static_fog_packet_origin(words);
++#endif
++    return fade;
 +#else
 +    return -1;
 +#endif
@@ -447,9 +547,23 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    return t;
 +}
 +
++/* A weapon dropped at a body's anchor goes one GTE unit in front, using the tags as they stand at draw time. */
++static float temporal_sprite_draw_depth(const WsTag *t, float depth) {
++    if (!t || !t->sized || t->shadow || t->contact != GPU_DDGI_CONTACT_WEAPON || depth <= 16.0f) return depth;
++    const SpriteView *view = &sprite_views[t->sprite_view % 3u];
++    if (view->number != t->sprite_view) return depth;
++    for (size_t index = 0; index < view->count; ++index) {
++        const WsTag *body = view->bodies[index];
++        if (body->sprite_view == t->sprite_view && body->sized && !body->shadow && body->contact == GPU_DDGI_CONTACT_BODY &&
++            body->anchor_x == t->anchor_x && body->centre_x == t->centre_x &&
++            2 * llabs((int64_t)body->row - t->row) < (int64_t)body->height + t->height) return depth - 1.0f;
++    }
++    return depth;
++}
++
 +/* How far the presentation moves each side of a sprite's rectangle. Returns its camera depth, 0 without one. */
-+static float temporal_sprite_sides(int x, int y, int w, int h, int raw_w, int raw_h, int squashed, float sides[4]) {
-+    const WsTag *t = temporal_sprite_tag();
++static float temporal_sprite_sides(const WsTag *t, int x, int y, int w, int h, int raw_w, int raw_h,
++                                   int squashed, float sides[4]) {
 +    sides[0] = sides[1] = sides[2] = sides[3] = 0.0f;
 +    if (!t) return 0.0f;
 +    const GpuTemporalSprite sprite = gpu_temporal_sprite_from_fixed(
@@ -457,19 +571,35 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    gpu_temporal_sprite_sides(&sprite, (float)x, (float)y, w, h, raw_w, raw_h,
 +                              squashed ? (float)ws_xnum / (float)ws_xden : 1.0f, gpu_shadow_shape(),
 +                              (float)s_geometry_camera_projection_center_y, sides);
++    const float scale = (float)s_geometry_camera_projection_focal_scale;
++    if (scale != 1.0f) {
++        const float center = (float)ws_disp_w() * 0.5f, horizon = (float)s_geometry_camera_projection_center_y;
++        sides[0] = gpu_sprite_fov_delta((float)x, sides[0], center, scale);
++        sides[1] = gpu_sprite_fov_delta((float)y, sides[1], horizon, scale);
++        sides[2] = gpu_sprite_fov_delta((float)(x + w), sides[2], center, scale);
++        sides[3] = gpu_sprite_fov_delta((float)(y + h), sides[3], horizon, scale);
++    }
 +    return (float)t->anchor_x;
 +}
 +
 +/* The same sprite turned to face the camera's point, when Sprites face the camera is on. */
-+static int temporal_sprite_card(int x, int y, int w, int h, int raw_w, int raw_h, int squashed, float card[8]) {
-+    const WsTag *t = s_facing_sprites ? temporal_sprite_tag() : NULL;
-+    if (!t) return 0;
++static int temporal_sprite_card(const WsTag *t, int x, int y, int w, int h, int raw_w, int raw_h,
++                               int squashed, float card[8]) {
++    if (!s_facing_sprites || !t) return 0;
 +    const GpuTemporalSprite sprite = gpu_temporal_sprite_from_fixed(
 +        t->placed, t->sized, t->shadow, t->whole, t->centre_x, t->offset_y, t->row, t->width, t->height);
 +    GpuSpriteCard turned;
 +    if (!gpu_sprite_card(&sprite, (float)x, (float)y, w, h, raw_w, raw_h, squashed ? (float)ws_xnum / (float)ws_xden : 1.0f,
 +                         (float)s_geometry_camera_projection_center_y, &turned))
 +        return 0;
++    const float scale = (float)s_geometry_camera_projection_focal_scale;
++    if (scale != 1.0f) {
++        const float center = (float)ws_disp_w() * 0.5f, horizon = (float)s_geometry_camera_projection_center_y;
++        turned.x[0] = gpu_sprite_fov_delta((float)x, turned.x[0], center, scale);
++        turned.x[1] = gpu_sprite_fov_delta((float)(x + w), turned.x[1], center, scale);
++        for (int corner = 0; corner < 4; ++corner)
++            turned.y[corner] = gpu_sprite_fov_delta((float)(y + (corner >= 2 ? h : 0)), turned.y[corner], horizon, scale);
++    }
 +    const float corners[8] = {turned.x[0], turned.x[1], turned.y[0], turned.y[1], turned.y[2], turned.y[3], turned.q[0], turned.q[1]};
 +    memcpy(card, corners, sizeof corners);
 +    return 1;
@@ -645,7 +775,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  static int ws_hud_command_words(uint32_t command_addr, uint32_t *words,
-@@ -3073,7 +3549,7 @@
+@@ -3073,7 +3651,7 @@
          uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
          for (int i = 0; i < WS_TAG_PROBES; i++) {
              WsTag *t = &ws_tags[(idx + i) & (WS_TAG_BUCKETS - 1)];
@@ -654,7 +784,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
                  (!t->screen_space || (ws_mode == 1 && variant == 0 &&
                                        ws_screen_packet_matches(t)))) {
                  *out_ax = t->anchor_x;
-@@ -3217,7 +3693,7 @@
+@@ -3217,7 +3795,7 @@
          uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
          for (int i = 0; i < WS_TAG_PROBES; i++) {
              WsTag *t = &ws_tags[(idx + i) & (WS_TAG_BUCKETS - 1)];
@@ -663,7 +793,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
                  (!t->screen_space || (ws_mode == 1 && variant == 0 &&
                                        ws_screen_packet_matches(t))))
                  return 1;
-@@ -3263,6 +3739,12 @@
+@@ -3263,6 +3841,12 @@
      GpuDisplayInfo di;
      gpu_get_display_info(&di);
      return di.height ? (int32_t)di.height : 240;
@@ -676,7 +806,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* Full-screen fades and environmental filters are authored as 320x240 TILEs.
-@@ -3285,13 +3767,14 @@
+@@ -3285,13 +3869,14 @@
   * the middle third to centre. A composite (counter box + digits) sits inside
   * one zone, so its pieces share a pivot and stay aligned. (Full-2D menu
   * screens never reach here — they get zero squash + 4:3 pillarbox instead.) */
@@ -695,7 +825,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* Automatic UI correction is deliberately tied to draw provenance, not to
-@@ -3465,60 +3948,137 @@
+@@ -3465,60 +4050,137 @@
      return 1;
  }
  
@@ -869,7 +999,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
          *x0 = ws_scale_about(*x0, ws_hud_pivot(*x0, w));
          return (int)ws_scale_len(w);
      }
-@@ -3646,6 +4206,10 @@
+@@ -3646,6 +4308,10 @@
   * the game's dedicated HUD packet arena reaches here, never world polygons. */
  static void ws_nw_hud_shift_vertices(int32_t *vx, int count) {
      if (count <= 0) return;
@@ -880,7 +1010,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      int32_t explicit_delta = 0;
      if (ws_nw_explicit_hud_delta(&explicit_delta)) {
          if (explicit_delta)
-@@ -3731,6 +4295,7 @@
+@@ -3731,10 +4397,13 @@
   * CPU-visible transfer remains ordered because GP0 accepts no next command
   * until this payload is complete. Maximum PS1 transfer = full VRAM (1 MiB). */
  static uint16_t vram_write_pixels[1024 * 512];
@@ -888,10 +1018,19 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  
  /* Depth24 CPU→VRAM upload span (halfwords, exclusive end). See
   * gpu_depth24_rgb_limit — declared early so gpu_reset_state can clear it. */
-@@ -3747,6 +4312,56 @@
+ static uint32_t s_d24_upload_x1 = 0;
++static uint32_t s_d24_confirmed_x1 = 0; /* confirmed coverage in the current scanout range */
++static int      s_d24_movie_seen = 0;
+ static int      s_d24_present_hold = 0; /* vblanks to skip Swap after GP1(07h) */
+ /* Whether the latest guest VBlank was held: presents after it skip their
+  * Swap. Both the count and this flag are guest state, set only at guest
+@@ -3745,7 +4414,57 @@
+  * rollback load, so replay != live). */
+ static int      s_d24_present_skip = 0;
  static uint32_t s_d24_prev_disp_h = 0;  /* last GP1(07h) band height */
- static void depth24_note_upload(uint32_t x, uint32_t w);
- 
+-static void depth24_note_upload(uint32_t x, uint32_t w);
++static void depth24_note_upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
++
 +/* The wide front end's logo and paint are in the renderer's video memory alone, the one the game reads and a save state holds. */
 +static uint16_t ws_menu_kept[PSX_WS_MENU_LOGO_ROWS * PSX_WS_MENU_LOGO_WIDE], ws_menu_under[PSX_WS_MENU_LOGO_ROWS * PSX_WS_MENU_LOGO_WIDE];
 +static uint16_t ws_menu_painted[PSX_WS_MENU_LOGO_ROWS * PSX_WS_MENU_WORDS], ws_menu_uploaded[PSX_WS_MENU_LOGO_ROWS * PSX_WS_MENU_WORDS];
@@ -941,18 +1080,18 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    gr_vram_transfer_in(PSX_WS_MENU_X, PSX_WS_MENU_LOGO_TOP, PSX_WS_MENU_WORDS, PSX_WS_MENU_LOGO_ROWS, ws_menu_painted);
 +    ws_menu_logo = ws_menu_lent = ws_menu_rows = 1;
 +}
-+
+ 
  static void gp0_commit_cpu_to_vram(void) {
      for (uint32_t row = 0; row < vram_write_h; row++)
-         for (uint32_t col = 0; col < vram_write_w; col++)
-@@ -3755,7 +4370,15 @@
+@@ -3755,7 +4474,15 @@
                       ((vram_write_x + col) & 1023u)];
      gr_vram_upload_commit(vram_write_x, vram_write_y,
                            vram_write_w, vram_write_h, vram_write_pixels);
+-    depth24_note_upload(vram_write_x, vram_write_w);
 +    if (psx_texture_row_fix(vram, (int)vram_write_x, (int)vram_write_y, (int)vram_write_w, (int)vram_write_h))
 +        gr_vram_transfer_in(PSX_TEXTURE_ROW_X, PSX_TEXTURE_ROW_Y, PSX_TEXTURE_ROW_WORDS, 1,
 +                            &vram[PSX_TEXTURE_ROW_Y * 1024 + PSX_TEXTURE_ROW_X]);
-     depth24_note_upload(vram_write_x, vram_write_w);
++    depth24_note_upload(vram_write_x, vram_write_y, vram_write_w, vram_write_h);
 +    if (psx_ws_menu_is_picture(vram_write_x, vram_write_y, vram_write_w, vram_write_h)) {
 +        ws_menu_rows = 0; /* the renderer's rows are the game's again */
 +        ws_menu_fresh = psx_ws_menu_has_logo(&vram[PSX_WS_MENU_X], 1024, ws_menu_palette());
@@ -961,7 +1100,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      gp0_state = GP0_IDLE;
      vram_write_remaining = 0;
      text_xlate_vram_upload(vram_write_x, vram_write_y,
-@@ -3773,6 +4396,34 @@
+@@ -3773,6 +4500,36 @@
  /* Texture page / draw mode (set by GP0(E1h), reflected in GPUSTAT bits 0-10) */
  static uint32_t texpage_x;         /* bits 0-3: texture page X base (N*64) */
  static uint32_t texpage_y;         /* bit 4: texture page Y base (0 or 256) */
@@ -984,6 +1123,8 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    }
 +    PsxWsHeldPlace place;
 +    ws_hud_held_sided = psx_ws_hud_held_place(*x, w, ws_hud_held_pivot, ws_xnum, ws_xden, &place);
++    if (ws_hud_held_sided)
++        psx_ws_hud_held_clip_right(&place, *x, w, ws_disp_x() + ws_disp_w());
 +    ws_hud_held_sides[0] = place.sides[0];
 +    ws_hud_held_sides[1] = place.sides[1];
 +    *x = place.left;
@@ -996,7 +1137,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  static uint32_t semi_transparency; /* bits 5-6 */
  static uint32_t texpage_colors;    /* bits 7-8: 4bit/8bit/15bit */
  static uint32_t dither_enabled;    /* bit 9 */
-@@ -4000,25 +4651,189 @@
+@@ -4000,25 +4757,209 @@
   * when native-wide is active and that buffer is a known display buffer; else
   * disable mirroring for this draw. Called when the draw env changes. */
  static void ws_nw_sync_target(void) {
@@ -1170,10 +1311,12 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    /* Y stays relative to the drawing band, GL adds the GP0(E5) offset after flushing the prior batch. */
 +    const double center_y =
 +        (double)s_geometry_camera_projection_center_y;
-+    double focal = center;
++    const double focal_y = center * s_geometry_camera_projection_focal_scale;
++    double focal_x = focal_y;
 +    if (ws_mode == 1 && ws_xden != 0)
-+        focal = focal * (double)ws_xnum / (double)ws_xden;
-+    gr_set_presentation_yaw(geometry_camera_presentation_yaw(), GEOMETRY_CAMERA_FULL_TURN, center, center_y, focal);
++        focal_x = focal_x * (double)ws_xnum / (double)ws_xden;
++    gr_set_presentation_yaw(geometry_camera_presentation_yaw(), GEOMETRY_CAMERA_FULL_TURN,
++                            center, center_y, focal_x, focal_y);
 +}
 +
 +void gpu_geometry_camera_yaw_residual_set(double yaw_units) {
@@ -1184,7 +1327,8 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +void gpu_geometry_camera_projection_center_y_set(double center_y) {
 +    double next = 120.0;
 +    /* The fraction stays: a tilt moves the world by fractions of a row, as GTE OFY does. */
-+    if (isfinite(center_y) && center_y >= 24.0 && center_y <= 216.0)
++    const double reach = 96.0 * fmax(s_geometry_camera_projection_focal_scale, 1.0);
++    if (isfinite(center_y) && fabs(center_y - 120.0) <= reach)
 +        next = center_y;
 +    if (next == s_geometry_camera_projection_center_y) return;
 +
@@ -1195,10 +1339,27 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +
 +double gpu_geometry_camera_projection_center_y_get(void) {
 +    return s_geometry_camera_projection_center_y;
++}
++
++void gpu_geometry_camera_projection_focal_scale_set(double scale) {
++    if (!isfinite(scale) || scale <= 0.0) scale = 1.0;
++    s_geometry_camera_cull_focal_scale = scale;
++    if (scale == s_geometry_camera_projection_focal_scale) return;
++    s_geometry_camera_projection_focal_scale = scale;
++    geometry_camera_presentation_update();
++}
++
++void gpu_geometry_camera_portal_projection(int on) {
++    s_geometry_camera_portal_projection = on && s_geometry_camera_cull_focal_scale != 1.0;
++}
++
++void gpu_geometry_camera_projection_end(void) {
++    s_geometry_camera_cull_focal_scale = 1.0;
++    s_geometry_camera_portal_projection = 0;
  }
  
  static void ws_clear_all_reveal_margins(void) {
-@@ -4054,18 +4869,24 @@
+@@ -4054,18 +4995,24 @@
   * stage art. A stale reveal tile is safer than deleting submitted content. */
  void gpu_ws_begin_linked_list(void) {
      gp0_ot_rank = 0xFFFFu;
@@ -1223,7 +1384,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  void gpu_ws_restore_linked_list_rank(uint32_t rank) {
-@@ -4131,6 +4952,13 @@
+@@ -4131,6 +5078,13 @@
          gpu_vram_dirty_mark_all();
      }
      gr_init(vram);
@@ -1237,7 +1398,12 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  
      /* Reset GP0 state machine (+ leftover cmd/xfer crumbs that survive in
       * gpu_snapshot and fork av digests on rematch). */
-@@ -4220,6 +5048,14 @@
+@@ -4217,9 +5171,22 @@
+     ws_scene_hold_reset(&s_ws_scene_hold);
+     ws_world_scale_reset(&ws_world_scale, (uint32_t)s_frame_count);
+     s_d24_upload_x1 = 0;
++    s_d24_confirmed_x1 = 0;
++    s_d24_movie_seen = 0;
      s_d24_present_hold = 0;
      s_d24_present_skip = 0;
      s_d24_prev_disp_h = 0;
@@ -1248,11 +1414,14 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    gr_set_draw_offset(draw_offset_x, draw_offset_y);
 +    s_geometry_camera_yaw_residual = 0.0;
 +    s_geometry_camera_projection_center_y = 120.0;
++    s_geometry_camera_projection_focal_scale = 1.0;
++    s_geometry_camera_cull_focal_scale = 1.0;
++    s_geometry_camera_portal_projection = 0;
 +    geometry_camera_presentation_update();
  }
  
  void gpu_init(void) {
-@@ -4515,6 +5351,8 @@
+@@ -4515,6 +5482,8 @@
      }
      split_trace_reset(&split_trace_this);
      gpustat_poll_count = 0;
@@ -1261,7 +1430,95 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      /* Trusted package-selected plugins run on guest VBlank, independent of
       * host presentation, pacing, turbo, or skipped frames. */
      mod_runtime_on_vblank();
-@@ -4885,8 +5723,8 @@
+@@ -4546,31 +5515,33 @@
+  * width — MotK's Star Wars crawl leaves ~8px of stale VRAM on the right.
+  * Only FB-class A0s (w >= 256 halfwords) grow the span; texture uploads must
+  * not collapse it. During present-hold, ignore updates entirely. */
+-static void depth24_note_upload(uint32_t x, uint32_t w) {
++static void depth24_note_upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+     if (!(display_depth & 1u) || w < 256u) return;
+     if (s_d24_present_hold > 0) return;
+     uint32_t x1 = x + w;
+     if (x1 > 1024u) x1 = 1024u;
+     if (x1 > s_d24_upload_x1) s_d24_upload_x1 = x1;
++    if (x <= display_area_x && x1 > display_area_x &&
++        ((display_area_y - y) & 511u) < h && x1 > s_d24_confirmed_x1)
++        s_d24_confirmed_x1 = x1;
+ }
+ 
+ uint32_t gpu_depth24_rgb_limit(uint32_t display_x, uint32_t crtc_w) {
+     if (!(display_depth & 1u) || crtc_w == 0u)
+         return crtc_w;
+-    /* No uploads yet → treat as uncovered (present blanks until first blit). */
+-    if (s_d24_upload_x1 == 0u)
+-        return 0u;
+-    uint32_t dx = display_x & 1023u;
+-    if (s_d24_upload_x1 <= dx) return 0u;
+-    uint32_t hw = s_d24_upload_x1 - dx;
+-    uint32_t rgb = (hw * 2u) / 3u;
+-    if (rgb == 0u) return 0u;
+-    if (rgb >= crtc_w) return crtc_w;
+-    return rgb;
++    return psx_depth24_rgb_width(s_d24_upload_x1, display_x, crtc_w);
+ }
+ 
+ void gpu_depth24_upload_span_reset(void) {
+     s_d24_upload_x1 = 0;
++}
++
++void gpu_depth24_note_movie_frame(void) {
++    if (display_depth & 1u) s_d24_movie_seen = 1;
++}
++
++int gpu_depth24_movie_seen(void) {
++    return s_d24_movie_seen;
+ }
+ 
+ int gpu_depth24_present_hold_tick(void) {
+@@ -4731,8 +5702,9 @@
+  * (lim == 0) only the last `margin` columns are blanked: blanking [0..w) left
+  * MotK's FMV permanently black after the GP1(07h) hold reset the span.
+  * Returns the source rows staged. */
+-uint32_t gpu_depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
+-                                   uint32_t w, uint32_t margin) {
++uint32_t gpu_depth24_stage_scanout_with_width(const GpuDisplayInfo *di, uint32_t *buf,
++                                              uint32_t w, uint32_t margin, uint32_t *picture_width) {
++    if (picture_width) *picture_width = 0u;
+     if (!di || !buf || w == 0u || di->screen_height == 0u)
+         return 0u;
+     const size_t count = (size_t)w * di->screen_height;
+@@ -4747,16 +5719,24 @@
+     for (uint32_t y = 0; y < rows; y++)
+         gpu_depth24_present_row(di, di->screen_source_skip_y + y,
+                                 source + (size_t)y * w, w);
+-    if (rows == 0u || w < 8u || margin == 0u || margin >= w)
+-        return rows;
+-    uint32_t start = w - margin;
+-    uint32_t lim = gpu_depth24_rgb_limit(di->display_x, w);
+-    if (lim > 0u && lim < w && lim < start)
+-        start = lim;
++    if (rows == 0u) return 0u;
++    uint32_t limit = 0u;
++    if (picture_width || (w >= 8u && margin > 0u && margin < w)) {
++        const uint32_t upload_end = picture_width ? s_d24_confirmed_x1 : s_d24_upload_x1;
++        limit = psx_depth24_rgb_width(upload_end, di->display_x, w);
++    }
++    const uint32_t start = psx_depth24_picture_width(w, margin, limit, picture_width != NULL);
++    if (picture_width) *picture_width = start;
++    if (start == w) return rows;
+     for (uint32_t y = 0; y < rows; y++)
+         for (uint32_t x = start; x < w; x++)
+             source[(size_t)y * w + x] = 0xFF000000u;
+     return rows;
++}
++
++uint32_t gpu_depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
++                                   uint32_t w, uint32_t margin) {
++    return gpu_depth24_stage_scanout_with_width(di, buf, w, margin, NULL);
+ }
+ 
+ int gpu_display_is_depth24(void) {
+@@ -4885,8 +5865,8 @@
      *y = sign_extend((word >> 16) & 0x7FFu, 11);
  }
  
@@ -1271,7 +1528,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  static int s_native_wide_projection_correction = 0;
  static PGXPProjectiveScope s_render_pgxp_scope;
  static int s_render_projective, s_render_scope;
-@@ -5006,6 +5844,10 @@
+@@ -5006,6 +5986,10 @@
  
  void gpu_texture_correction_set(int enabled) {
      s_texture_correction_enabled = enabled ? 1 : 0;
@@ -1282,7 +1539,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      gpu_pgxp_rederive_enable();
  }
  
-@@ -5013,229 +5855,549 @@
+@@ -5013,229 +5997,606 @@
      return s_texture_correction_enabled;
  }
  
@@ -1352,6 +1609,37 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +        return 0;
 +    *out = gp0_cmd_source_addr + delta;
 +    return 1;
++}
++
++int gpu_current_fortress_pool_shift(uint16_t page, uint16_t clut_x, uint16_t clut_y, int u, int v) {
++    if (((page >> 7) & 3) != 1 || clut_x != 320 || clut_y < 228 || clut_y >= 240) return 0;
++    const int atlas_index = psx_fortress_pool_atlas_index(page, u, v);
++    const uint32_t opcode = gp0_cmd_buf[0] >> 24;
++    if (atlas_index < 0 || (opcode & 0xe4u) != 0x24u || gp0_cmd_source_addr == UINT32_MAX) return 0;
++
++    const int corners = opcode & 8u ? 4 : 3;
++    const int stride = opcode & 16u ? 3 : 2;
++    int shift = -1;
++    for (int corner = 0; corner < corners; ++corner) {
++        const int word = 1 + corner * stride;
++        if (word + 1 >= gp0_words_needed) return 0;
++        const uint32_t uv = gp0_cmd_buf[word + 1];
++        const int source_u = uv & 255u, source_v = (uv >> 8) & 255u;
++        if (psx_fortress_pool_atlas_index(page, source_u, source_v) != atlas_index) return 0;
++
++        uint32_t address, sequence;
++        uint64_t identity;
++        GteCameraPose pose;
++        if (!gp0_source_word_address(word, &address) ||
++            gte_precision_load_pose(address, gp0_cmd_buf[word], &sequence, &identity) != GTE_PRECISION_LOOKUP_ACCEPTED ||
++            !(identity >> 63) || !gte_pose_get(sequence, &pose)) continue;
++        const int64_t world_x = (int64_t)pose.offset[0] + (int16_t)identity;
++        const int64_t world_z = (int64_t)pose.offset[2] + (int16_t)(identity >> 32);
++        const int corner_shift = psx_fortress_pool_shift(atlas_index, source_u, source_v, world_x, world_z);
++        if (corner_shift < 0 || (shift >= 0 && shift != corner_shift)) return 0;
++        shift = corner_shift;
++    }
++    return shift < 0 ? 0 : shift;
 +}
 +
 +static int32_t fixed16_integer_floor(int32_t value) {
@@ -1567,6 +1855,31 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    memcpy(s_precise_vertex_depth, moved, sizeof(moved));
 +}
 +#endif
++#if defined(PSX_HAS_GAME_HOST) && !defined(PSX_DISABLE_FRAME_INTERPOLATION)
++static void gpu_static_fog_packet_origin(int words) {
++    const uint32_t opcode = gp0_cmd_buf[0] >> 24;
++    const int corners = opcode & 8u ? 4 : 3;
++    const int stride = opcode & 16u ? 3 : 2;
++    uint32_t pose = 0;
++    int mixed = 0;
++    for (int corner = 0; corner < corners; ++corner) {
++        const int word = 1 + corner * stride;
++        uint32_t address, sequence;
++        uint64_t identity;
++        if (word >= words || !gp0_source_word_address(word, &address) ||
++            gte_precision_load_pose(address, gp0_cmd_buf[word], &sequence, &identity) != GTE_PRECISION_LOOKUP_ACCEPTED ||
++            !(identity >> 63)) {
++            gl_renderer_set_static_fog_origin(NULL);
++            return;
++        }
++        mixed |= !sequence || (pose && sequence != pose);
++        pose = sequence;
++    }
++    GteCameraPose camera;
++    gl_renderer_set_static_fog_origin(!mixed && gte_pose_get(pose, &camera) ? camera.offset : NULL);
++}
++#endif
++
 +static int resolve_precise_vertices(const int *indices, int count,
 +                                    int triangle_count,
 +                                    const int32_t *vx, const int32_t *vy,
@@ -1688,6 +2001,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +        s_near_face = 1;
 +        resolved = count;
 +    }
++    if (!triangle_count && !s_near_face) return 0;
 +    if (resolved != count) {
 +        if (resolved != 0) {
 +            geometry_diag_note_rejection(
@@ -2038,7 +2352,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* Write a single pixel to VRAM with draw area clipping and mask bit handling */
-@@ -5273,13 +6435,18 @@
+@@ -5273,13 +6634,18 @@
   * and contributed the original generalized fix in psxrecomp PR #73:
   * https://github.com/mstan/psxrecomp/pull/73
   * Keep that credit with this guarded framebuffer-target variant. */
@@ -2061,7 +2375,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  static inline void draw_area_host_x_bounds(int32_t *left, int32_t *right) {
-@@ -5429,8 +6596,7 @@
+@@ -5429,8 +6795,7 @@
      }
      if (draw_area_out_bbox(vx, vy, 3)) return;
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2071,7 +2385,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      gr_draw_flat_triangle(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2], color);
  }
  
-@@ -5511,6 +6677,7 @@
+@@ -5511,6 +6876,7 @@
          gr_draw_flat_rect(x, y, w, h, color);
          return;
      }
@@ -2079,7 +2393,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      if (!radial_mask && !screen_mask) {
          ws_nw_backdrop_stretch_quad(vx, vy);
          ws_nw_hud_shift_vertices(vx, 4);
-@@ -5539,16 +6706,17 @@
+@@ -5539,16 +6905,17 @@
              return;
          }
      }
@@ -2103,7 +2417,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
          gr_draw_flat_triangle(vx[2], vy[2], vx[1], vy[1], vx[3], vy[3], color);
      }
  }
-@@ -5572,8 +6740,7 @@
+@@ -5572,8 +6939,7 @@
      }
      if (draw_area_out_bbox(vx, vy, 3)) return;
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2113,7 +2427,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      gr_draw_gouraud_triangle(vx[0], vy[0], c[0],
                               vx[1], vy[1], c[1],
                               vx[2], vy[2], c[2]);
-@@ -5620,18 +6787,19 @@
+@@ -5620,18 +6986,19 @@
          }
      }
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2139,7 +2453,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
          gr_draw_gouraud_triangle(vx[2], vy[2], c[2],
                                   vx[1], vy[1], c[1],
                                   vx[3], vy[3], c[3]);
-@@ -5717,7 +6885,37 @@
+@@ -5717,7 +7084,41 @@
      return 1;
  }
  
@@ -2169,15 +2483,19 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +        if (pieces[piece].outside) pieces[piece].outside = kind;
 +    return count;
 +}
-+static void band_piece(const PsxCoveragePiece *pieces, int count, int piece) {
-+    if (count == 0) return;
-+    s_piece_outside = pieces[piece].outside;
-+    if (count > 1) gr_set_column_band(pieces[piece].low, pieces[piece].high, piece == 0);
++static void band_piece(const PsxCoveragePiece *pieces, int count, int piece, int canonical) {
++    if (count != 0) s_piece_outside = pieces[piece].outside;
++    if (count > 1 || !canonical) {
++        const int target = canonical ? (piece == 0 ? GR_COLUMN_BOTH : GR_COLUMN_MIRROR_ONLY) : GR_COLUMN_NEAR_ONLY;
++        const int low = count ? pieces[piece].low : -PSX_SUPPLEMENTAL_FAR;
++        const int high = count ? pieces[piece].high : PSX_SUPPLEMENTAL_FAR;
++        gr_set_column_band(low, high, target);
++    }
 +}
  static void gp0_exec_textured_tri(void) {
      if (native_wide_projective_draw()) return;
      uint32_t color24 = gp0_cmd_buf[0] & 0xFFFFFFu;
-@@ -5750,13 +6948,21 @@
+@@ -5750,13 +7151,21 @@
      if (draw_area_out_bbox(vx, vy, 3)) return;
  
      setup_textured_draw(color24, semi_trans, raw_texture);
@@ -2194,7 +2512,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    PsxCoveragePiece band[PSX_COVERAGE_PIECES];
 +    const int pieces = band_pieces(vx, precise_x, precise, 0, 1, 2, band);
 +    for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {
-+        band_piece(band, pieces, piece);
++        band_piece(band, pieces, piece, 1);
 +        queue_precise_triangle(precise, precise_x, precise_y, 0, 1, 2);
 +        prepare_texture_triangle(precise, 1, 3, 5);
 +        gr_draw_textured_triangle(vx[0], vy[0], u[0], v[0],
@@ -2206,7 +2524,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* Execute textured quad (GP0 0x2C-0x2F) */
-@@ -5788,11 +6994,16 @@
+@@ -5788,11 +7197,16 @@
  
      /* Widescreen: tagged billboard quads carry CPU-computed pixel offsets the
       * GTE squash never saw — re-squash every X around the prim's anchor. */
@@ -2225,27 +2543,56 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      ws_auto_ui_transform_quad(vx, vy);
      ws_nw_backdrop_stretch_quad(vx, vy);   /* full-frame 2D backdrop image stretch (no-op else) */
      ws_nw_hud_shift_vertices(vx, 4);
-@@ -5829,6 +7040,41 @@
+@@ -5801,14 +7215,22 @@
+         vx[i] += draw_offset_x;
+         vy[i] += draw_offset_y;
+     }
+-    if (draw_area_out_bbox(vx, vy, 4)) return;
+-
+-    setup_textured_draw(color24, semi_trans, raw_texture);
+-
+     int as_rect = vy[0] == vy[1] && vy[2] == vy[3] &&
+                   vx[0] == vx[2] && vx[1] == vx[3] &&
+                   u[0] == u[2] && u[1] == u[3] &&
+                   v[0] == v[1] && v[2] == v[3];
++#ifndef PSX_DISABLE_FRAME_INTERPOLATION
++    const WsTag *tag = NULL;
++#endif
++    if (draw_area_out_bbox(vx, vy, 4)) {
++#ifndef PSX_DISABLE_FRAME_INTERPOLATION
++        /* A wider field can bring a world sprite into the picture after this integer packet's clip. */
++        if (!as_rect || s_geometry_camera_projection_focal_scale >= 1.0 || !(tag = temporal_sprite_tag()))
++#endif
++            return;
++    }
++    setup_textured_draw(color24, semi_trans, raw_texture);
++
+     static const int k_quad_words[4] = { 1, 3, 5, 7 };
+     if (as_rect) {
+         const int n_precise = textured_quad_precise_vertices(k_quad_words);
+@@ -5829,6 +7251,44 @@
          int top_v   = vy[0] < vy[2] ? v[0] : v[2];
          int bot_v   = vy[0] < vy[2] ? v[2] : v[0];
          if (w > 0 && h > 0) {
 +            geometry_diag_note_rectangle_fast_path();
 +#ifndef PSX_DISABLE_FRAME_INTERPOLATION
++            if (!tag) tag = temporal_sprite_tag();
 +            float sides[4];
 +            const float sprite_depth = temporal_sprite_sides(
-+                x - draw_offset_x, y - draw_offset_y, w, h, raw_w, raw_h, squashed, sides);
++                tag, x - draw_offset_x, y - draw_offset_y, w, h, raw_w, raw_h, squashed, sides);
 +            float card[10] = {0};
 +            const int carded = sprite_depth > 0.0f &&
-+                temporal_sprite_card(x - draw_offset_x, y - draw_offset_y, w, h, raw_w, raw_h, squashed, card);
-+            if (ddgi_note_sprite(x - draw_offset_x, y - draw_offset_y, w, h, sides, sprite_depth, left_u, top_v, right_u, bot_v,
++                temporal_sprite_card(tag, x - draw_offset_x, y - draw_offset_y, w, h, raw_w, raw_h, squashed, card);
++            if (ddgi_note_sprite(tag, x - draw_offset_x, y - draw_offset_y, w, h, sides, sprite_depth, left_u, top_v, right_u, bot_v,
 +                                 clut, tpage, color24, semi_trans, raw_texture, carded))
 +                return;
 +            if (sprite_depth <= 0.0f && semi_trans)
 +                ddgi_note_flash(x - draw_offset_x, y - draw_offset_y, w, h, left_u, top_v, right_u, bot_v, clut, tpage, color24,
 +                                raw_texture, 1.0f);
-+            const WsTag *noted = sprite_depth > 0.0f ? temporal_sprite_tag() : NULL;
++            const WsTag *noted = sprite_depth > 0.0f ? tag : NULL;
 +            gr_set_temporal_sprite_ground(noted ? noted->ground : 0.0f, noted ? noted->reach : 0.0f);
-+            gr_set_temporal_sprite(sprite_depth, sides);
++            const float draw_depth = temporal_sprite_draw_depth(noted, sprite_depth);
++            gr_set_temporal_sprite(draw_depth, sides);
 +            int animate_pose = 0;
 +            if (noted && (noted->pose_actor || noted->upper[0] || noted->upper[1] || noted->upper[2] || noted->upper[3]))
 +                gl_renderer_interpolation_diag(&animate_pose, NULL, NULL, NULL, NULL, NULL);
@@ -2256,18 +2603,19 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +                    card[6] = card[7] = 1.0f;
 +                }
 +                const int mirror = right_u < left_u;
-+                const float span = mirror ? -(float)w : (float)w;
++                const float scale = (float)s_geometry_camera_projection_focal_scale;
++                const float span = (mirror ? -(float)w : (float)w) * scale;
 +                card[8] = noted->upper[mirror ? 2 : 0] * span;
 +                card[9] = noted->upper[mirror ? 0 : 2] * span;
-+                card[2] += noted->upper[mirror ? 3 : 1] * h;
-+                card[3] += noted->upper[mirror ? 1 : 3] * h;
++                card[2] += noted->upper[mirror ? 3 : 1] * h * scale;
++                card[3] += noted->upper[mirror ? 1 : 3] * h * scale;
 +                gr_set_animated_sprite_card(card, noted->pose_actor);
 +            } else if (carded) gr_set_sprite_card(card);
 +#endif
              if (right_u - left_u == w && bot_v - top_v == h) {
                  gr_draw_textured_rect(x, y, w, h, left_u, top_v,
                                        clut_x, clut_y, tpage);
-@@ -5841,25 +7087,44 @@
+@@ -5841,25 +7301,44 @@
          }
      }
  
@@ -2294,7 +2642,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +        PsxCoveragePiece band[PSX_COVERAGE_PIECES];
 +        const int pieces = band_pieces(vx, precise_x, precise_quad, 0, 1, 2, band);
 +        for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {
-+            band_piece(band, pieces, piece);
++            band_piece(band, pieces, piece, 1);
 +            queue_precise_triangle(precise_quad, precise_x, precise_y, 0, 1, 2);
 +            queue_texture_triangle(perspective_quad, texture_q, 0, 1, 2);
 +            gr_draw_textured_triangle(vx[0], vy[0], u[0], v[0],
@@ -2316,7 +2664,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +        PsxCoveragePiece band[PSX_COVERAGE_PIECES];
 +        const int pieces = band_pieces(vx, precise_x, precise_quad, 2, 1, 3, band);
 +        for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {
-+            band_piece(band, pieces, piece);
++            band_piece(band, pieces, piece, 1);
 +            queue_precise_triangle(precise_quad, precise_x, precise_y, 2, 1, 3);
 +            queue_texture_triangle(perspective_quad, texture_q, 2, 1, 3);
 +            gr_draw_textured_triangle(vx[2], vy[2], u[2], v[2],
@@ -2328,7 +2676,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      }
  }
  
-@@ -5902,31 +7167,21 @@
+@@ -5902,31 +7381,21 @@
                        !gl_renderer_select_texture_bank(host_bank))) return;
  
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2363,7 +2711,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 +    PsxCoveragePiece band[PSX_COVERAGE_PIECES];
 +    const int pieces = band_pieces(vx, precise_x, precise, 0, 1, 2, band);
 +    for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {
-+        band_piece(band, pieces, piece);
++        band_piece(band, pieces, piece, 1);
 +        queue_precise_triangle(precise, precise_x, precise_y, 0, 1, 2);
 +        prepare_texture_triangle(precise, 1, 4, 7);
 +        gr_draw_shaded_textured_triangle(vx[0], vy[0], u[0], v[0], c[0],
@@ -2375,22 +2723,30 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* Execute shaded textured quad (GP0 0x3C-0x3F) */
-@@ -5970,25 +7225,44 @@
+@@ -5958,7 +7427,9 @@
+     set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
+     int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
+     int rej_b = gpu_triangle_rejected(vx, vy, 2, 1, 3);
+-    if (rej_a && rej_b) return;
++    /* The pinned near-wall packet can exceed the PS1 size limit while its real face is visible. */
++    const int may_recover = (rej_a || rej_b) && !semi_trans && gr_has_column_band() && geometry_diag_presentation_live();
++    if (rej_a && rej_b && !may_recover) return;
+ 
+     ws_screen_transform_quad(vx);
+     ws_auto_ui_transform_quad(vx, vy);
+@@ -5969,26 +7440,47 @@
+     }
      if (draw_area_out_bbox(vx, vy, 4)) return;
  
-     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
 +    const int precise_indices[4] = { 1, 4, 7, 10 };
 +    int32_t precise_x[4], precise_y[4];
 +    const int precise_quad = prepare_precise_quad_vertices(
 +        precise_indices, (!rej_a) + (!rej_b),
 +        vx, vy, precise_x, precise_y);
-+#ifndef PSX_DISABLE_FRAME_INTERPOLATION
-+    if (semi_trans) ddgi_note_turned(vx, vy, u, v, clut, tpage, ddgi_mean_colour(c), raw_texture, precise_quad, !rej_a, !rej_b);
-+#endif
-+    float texture_q[4];
-+    const int perspective_quad = resolve_texture_vertices(
-+        precise_quad, precise_indices, 4, texture_q);
-     if (!rej_a) {
++    const int recovered = may_recover && precise_quad && s_near_face;
++    if (rej_a && rej_b && !recovered) return;
+     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
+-    if (!rej_a) {
 -        int32_t tx[3] = { vx[0], vx[1], vx[2] };
 -        int32_t ty[3] = { vy[0], vy[1], vy[2] };
 -        prepare_precise_triangle(1, 4, 7, tx, ty);
@@ -2399,20 +2755,8 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 -                                         vx[1], vy[1], u[1], v[1], c[1],
 -                                         vx[2], vy[2], u[2], v[2], c[2],
 -                                         clut_x, clut_y, tpage, raw_texture);
-+        PsxCoveragePiece band[PSX_COVERAGE_PIECES];
-+        const int pieces = band_pieces(vx, precise_x, precise_quad, 0, 1, 2, band);
-+        for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {
-+            band_piece(band, pieces, piece);
-+            queue_precise_triangle(precise_quad, precise_x, precise_y, 0, 1, 2);
-+            queue_texture_triangle(perspective_quad, texture_q, 0, 1, 2);
-+            gr_draw_shaded_textured_triangle(vx[0], vy[0], u[0], v[0], c[0],
-+                                             vx[1], vy[1], u[1], v[1], c[1],
-+                                             vx[2], vy[2], u[2], v[2], c[2],
-+                                             clut_x, clut_y, tpage, raw_texture);
-+        }
-+        s_piece_outside = -1;
-     }
-     if (!rej_b) {
+-    }
+-    if (!rej_b) {
 -        int32_t tx[3] = { vx[2], vx[1], vx[3] };
 -        int32_t ty[3] = { vy[2], vy[1], vy[3] };
 -        prepare_precise_triangle(7, 4, 10, tx, ty);
@@ -2421,10 +2765,31 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
 -                                         vx[1], vy[1], u[1], v[1], c[1],
 -                                         vx[3], vy[3], u[3], v[3], c[3],
 -                                         clut_x, clut_y, tpage, raw_texture);
++#ifndef PSX_DISABLE_FRAME_INTERPOLATION
++    if (semi_trans) ddgi_note_turned(vx, vy, u, v, clut, tpage, ddgi_mean_colour(c), raw_texture, precise_quad, !rej_a, !rej_b);
++#endif
++    float texture_q[4];
++    const int perspective_quad = resolve_texture_vertices(
++        precise_quad, precise_indices, 4, texture_q);
++    if (!rej_a || recovered) {
++        PsxCoveragePiece band[PSX_COVERAGE_PIECES];
++        const int pieces = band_pieces(vx, precise_x, precise_quad, 0, 1, 2, band);
++        for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {
++            band_piece(band, pieces, piece, !rej_a);
++            queue_precise_triangle(precise_quad, precise_x, precise_y, 0, 1, 2);
++            queue_texture_triangle(perspective_quad, texture_q, 0, 1, 2);
++            gr_draw_shaded_textured_triangle(vx[0], vy[0], u[0], v[0], c[0],
++                                             vx[1], vy[1], u[1], v[1], c[1],
++                                             vx[2], vy[2], u[2], v[2], c[2],
++                                             clut_x, clut_y, tpage, raw_texture);
++        }
++        s_piece_outside = -1;
++    }
++    if (!rej_b || recovered) {
 +        PsxCoveragePiece band[PSX_COVERAGE_PIECES];
 +        const int pieces = band_pieces(vx, precise_x, precise_quad, 2, 1, 3, band);
 +        for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {
-+            band_piece(band, pieces, piece);
++            band_piece(band, pieces, piece, !rej_b);
 +            queue_precise_triangle(precise_quad, precise_x, precise_y, 2, 1, 3);
 +            queue_texture_triangle(perspective_quad, texture_q, 2, 1, 3);
 +            gr_draw_shaded_textured_triangle(vx[2], vy[2], u[2], v[2], c[2],
@@ -2436,7 +2801,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      }
  }
  
-@@ -6062,22 +7336,7 @@
+@@ -6062,22 +7554,7 @@
          return;
      }
      ws_expand_fullscreen_rect(&x0, y0, &w, h);
@@ -2460,7 +2825,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      x0 += ws_nw_hud_shift(x0, w);   /* native-wide HUD corner re-anchor (no-op else) */
      x0 += draw_offset_x; y0 += draw_offset_y;
      if (draw_area_out_rect(x0, y0, w, h)) return;
-@@ -6210,35 +7469,147 @@
+@@ -6210,35 +7687,147 @@
      /* Widescreen: tagged sprite parts squash around their projected anchor;
       * untagged SPRTs are screen-space 2D (HUD/menus) and squash around the
       * display centre. Texels keep full coverage via the scaled-rect path. */
@@ -2620,7 +2985,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* Execute 1x1 dot (GP0 0x68-0x6B) */
-@@ -6247,7 +7618,7 @@
+@@ -6247,7 +7836,7 @@
      uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
      int32_t x, y;
      parse_vertex(gp0_cmd_buf[1], &x, &y);
@@ -2629,7 +2994,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      x += ws_nw_hud_shift(x, 1);
      x += draw_offset_x; y += draw_offset_y;
      if (draw_area_out_point(x, y)) return;
-@@ -6281,12 +7652,12 @@
+@@ -6281,12 +7870,12 @@
      int raw_texture = (gp0_cmd_buf[0] >> 24) & 1;
      int32_t x0, y0;
      parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -2645,7 +3010,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      int u0 = gp0_cmd_buf[2] & 0xFF;
      int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
      uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
-@@ -6294,8 +7665,9 @@
+@@ -6294,8 +7883,9 @@
      uint16_t clut_y = (clut >> 6) & 0x1FF;
  
      setup_textured_draw(color24, semi_trans, raw_texture);
@@ -2657,7 +3022,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
                                       clut_x, clut_y, current_texpage());
      else
          gr_draw_textured_rect(x0, y0, 8, 8, u0, v0, clut_x, clut_y, current_texpage());
-@@ -6307,16 +7679,12 @@
+@@ -6307,16 +7897,12 @@
      uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
      int32_t x0, y0;
      parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -2678,7 +3043,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* Execute 16x16 textured sprite (GP0 0x7C-0x7F) */
-@@ -6329,14 +7697,9 @@
+@@ -6329,14 +7915,9 @@
      /* Never suppress MMX6 BG packets at a guessed finite-map boundary. The
       * classifier cannot distinguish an authored layer entering the reveal from
       * a stale ring slot; suppressing here caused the stage-start black flicker. */
@@ -2696,7 +3061,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      x0 += draw_offset_x; y0 += draw_offset_y;
      int u0 = gp0_cmd_buf[2] & 0xFF;
      int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
-@@ -6344,23 +7707,15 @@
+@@ -6344,23 +7925,15 @@
      uint16_t clut_x = (clut & 0x3F) * 16;
      uint16_t clut_y = (clut >> 6) & 0x1FF;
  
@@ -2725,7 +3090,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  }
  
  /* ---- GP0 command execution ---- */
-@@ -6385,16 +7740,16 @@
+@@ -6385,16 +7958,16 @@
      /* Fill ignores draw area, mask bits, and draw offset — writes directly to
       * VRAM. Routed through the renderer so it also fills the hi-res
       * supersampling mirror (no-op cost when supersampling is off). */
@@ -2747,7 +3112,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
            dst_x == (uint32_t)local_base))) {
          gr_wide_clear((int)dst_x, (int)dst_y, (int)height, color16);
      }
-@@ -6431,6 +7786,11 @@
+@@ -6431,6 +8004,11 @@
      gr_set_texture_window(texture_window_value);
  }
  
@@ -2759,7 +3124,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  static void gp0_exec_draw_area_tl(void) {
      /* 0xE3 — Set Drawing Area Top-Left
       * Bits 0-9: X
-@@ -6441,7 +7801,12 @@
+@@ -6441,7 +8019,12 @@
      split_trace_note_draw_area();
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
@@ -2772,7 +3137,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      gpu_timeline_note(GTL_DRAW_AREA, draw_area_left, draw_area_top);
  }
  
-@@ -6455,6 +7820,7 @@
+@@ -6455,6 +8038,7 @@
      split_trace_note_draw_area();
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
@@ -2780,7 +3145,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
  }
  
-@@ -6463,8 +7829,10 @@
+@@ -6463,8 +8047,10 @@
       * Bits 0-10: X (signed 11-bit)
       * Bits 11-21: Y (signed 11-bit) */
      uint32_t param = gp0_cmd_buf[0] & 0x00FFFFFFu;
@@ -2791,7 +3156,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      if (draw_offset_y < g_doff_min_this) g_doff_min_this = draw_offset_y;
      if (draw_offset_y > g_doff_max_this) g_doff_max_this = draw_offset_y;
      g_doff_cnt_this++;
-@@ -6551,8 +7919,11 @@
+@@ -6551,8 +8137,11 @@
      /* 0 means max dimension */
      vram_write_w = (w == 0) ? 0x400 : (uint16_t)w;
      vram_write_h = (h == 0) ? 0x200 : (uint16_t)h;
@@ -2803,7 +3168,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      /* A full history retains old uploads; later transfers must not append
       * to the last slot and overflow its diagnostic word counter. */
      a0_capture_slot = -1;
-@@ -6647,6 +8018,7 @@
+@@ -6647,6 +8236,7 @@
      uint32_t h = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
      vram_read_w = (w == 0) ? 0x400 : (uint16_t)w;
      vram_read_h = (h == 0) ? 0x200 : (uint16_t)h;
@@ -2811,7 +3176,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  
      /* Record for debug */
      {
-@@ -6922,7 +8294,100 @@
+@@ -6922,7 +8512,100 @@
      return gap <= WS_UI_GROUP_STACK_GAP;
  }
  
@@ -2912,7 +3277,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      ws_ui_prepass_count = 0;
      ws_ui_prepass_nodes_reset();
      ws_ui_prepass_rank = 0xFFFFu;
-@@ -7614,8 +9079,13 @@
+@@ -7614,8 +9297,13 @@
          gr_wide_set_view(ws_view_enabled(), v.shift, v.pad_left, v.pad_right);
      }
  
@@ -2926,7 +3291,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
          int32_t cvx, cvy;
          parse_vertex(gp0_cmd_buf[1], &cvx, &cvy);
          ws_census_record(opcode, cvx, cvy);
-@@ -7715,7 +9185,7 @@
+@@ -7715,7 +9403,7 @@
              gp0_exec_mono_rect();
              break;
          case 0x64: case 0x65: case 0x66: case 0x67:
@@ -2935,7 +3300,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
              break;
          case 0x68: case 0x69: case 0x6A: case 0x6B:
              gp0_exec_mono_dot();
-@@ -7735,13 +9205,10 @@
+@@ -7735,13 +9423,10 @@
              uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
              int32_t x0, y0;
              parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -2951,7 +3316,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
              break;
          }
          case 0x7C: case 0x7D: case 0x7E: case 0x7F:
-@@ -7766,7 +9233,17 @@
+@@ -7766,7 +9451,17 @@
              int h = (gp0_cmd_buf[3] >> 16) & 0x1FF;
              if (w == 0) w = 0x400;
              if (h == 0) h = 0x200;
@@ -2969,7 +3334,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
              break;
          }
  
-@@ -8010,6 +9487,7 @@
+@@ -8010,6 +9705,7 @@
          polyline_has_prev = 0;
          gr_set_semi_transparency(polyline_semi_trans, (int)semi_transparency);
          gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
@@ -2977,16 +3342,153 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
          gp0_draw_count++;
          /* Record polyline header (variable-length body not captured;
           * just enough so per-frame stream shows the polyline existed). */
-@@ -8142,6 +9620,8 @@
+@@ -8045,6 +9741,45 @@
+     g_exec_phase = prev_phase;
+ }
+ 
++uint32_t gpu_gp0_words_to_boundary(uint8_t opcode) {
++    if (gp0_state == GP0_COLLECTING && gp0_words_collected < gp0_words_needed)
++        return (uint32_t)(gp0_words_needed - gp0_words_collected);
++    if (gp0_state == GP0_IDLE) {
++        const int length = gp0_command_word_count(opcode);
++        if (length > 0) return (uint32_t)length;
++    }
++    return 1u;
++}
++
++uint32_t gpu_write_gp0_words(uint32_t address, const uint8_t *data, uint32_t count) {
++    if (count < 2u) return 0;
++    const uint32_t pending = gpu_gp0_words_to_boundary(data[3]);
++    const uint32_t used = count < pending ? count : pending;
++    if (used < 2u) return 0;
++
++    extern int g_exec_phase;
++    const int prev_phase = g_exec_phase;
++    g_exec_phase = 4;
++    if (gp0_state == GP0_IDLE) {
++        gp0_cmd_source_addr = address;
++        gp0_words_needed = (int)pending;
++        gp0_words_collected = 0;
++        gp0_state = GP0_COLLECTING;
++    }
++    for (uint32_t i = 0; i < used; ++i, data += 4u) {
++        gp0_cmd_buf[gp0_words_collected++] = data[0] | (uint32_t)data[1] << 8 |
++                                           (uint32_t)data[2] << 16 | (uint32_t)data[3] << 24;
++    }
++    gp0_next_source_addr = address + 4u * (used - 1u);
++    gp0_write_count += used;
++    if (gp0_words_collected == gp0_words_needed) {
++        gp0_state = GP0_IDLE;
++        gp0_execute_command();
++    }
++    g_exec_phase = prev_phase;
++    return used;
++}
++
+ /* ---- GP1 write (0x1F801814 write) ---- */
+ 
+ static void gp1_reset(void) {
+@@ -8091,8 +9826,10 @@
+     /* GP1(05h): Start of display area in VRAM
+      * bits 0-9: X (in halfwords, 0-1023)
+      * bits 10-18: Y (0-511) */
+-    display_area_x = val & 0x3FF;
+-    display_area_y = (val >> 10) & 0x1FF;
++    const uint32_t new_x = val & 0x3ffu, new_y = (val >> 10u) & 0x1ffu;
++    if (new_x != display_area_x || new_y != display_area_y) s_d24_confirmed_x1 = 0u;
++    display_area_x = new_x;
++    display_area_y = new_y;
+     ws_note_display_base(display_area_x);  /* learn the display buffer set (native-wide) */
+     gpu_timeline_note(GTL_DISP_START, display_area_x, display_area_y);
+ }
+@@ -8101,8 +9838,13 @@
+     /* GP1(06h): Horizontal display range
+      * bits 0-11: X1
+      * bits 12-23: X2 */
+-    h_display_x1 = val & 0xFFF;
+-    h_display_x2 = (val >> 12) & 0xFFF;
++    const uint32_t x1 = val & 0xfffu, x2 = (val >> 12) & 0xfffu;
++    if (x1 != h_display_x1 || x2 != h_display_x2) {
++        s_d24_confirmed_x1 = 0u;
++        s_d24_movie_seen = 0;
++    }
++    h_display_x1 = x1;
++    h_display_x2 = x2;
+ }
+ 
+ static void gp1_v_display_range(uint32_t val) {
+@@ -8112,6 +9854,10 @@
+     uint32_t y1 = val & 0x3FF;
+     uint32_t y2 = (val >> 10) & 0x3FF;
+     uint32_t h = (y2 > y1) ? (y2 - y1) : 0u;
++    if (y1 != v_display_y1 || y2 != v_display_y2) {
++        s_d24_confirmed_x1 = 0u;
++        s_d24_movie_seen = 0;
++    }
+     /* MotK intro→crawl retargets the band while staying in depth24. Stale
+      * trailing RGB from the prior movie would flash for a frame or two —
+      * reset the upload span and hold present (skip Swap) for 3 vblanks. */
+@@ -8134,14 +9880,22 @@
+      * bit 6: horizontal resolution 2 (0=normal, 1=368)
+      * bit 7: "reverseflag" */
+     uint32_t new_depth = (val >> 4) & 1;
++    const uint32_t new_pal = (uint32_t)psx_gp1_display_mode_is_pal(val);
++    if (new_depth != display_depth || hres1 != (val & 3u) || hres2 != ((val >> 6u) & 1u) ||
++        vres != ((val >> 2u) & 1u) || video_mode != new_pal) {
++        s_d24_confirmed_x1 = 0u;
++        s_d24_movie_seen = 0;
++    }
+     hres1 = val & 3;
+     vres = (val >> 2) & 1;
+-    video_mode = (uint32_t)psx_gp1_display_mode_is_pal(val);
++    video_mode = new_pal;
+     /* VBlank rate, Timer 1 HBlank clock and host pacing follow the live
+      * standard, whatever the disc region (psx_video_timing.h). */
      (void)psx_video_timing_set_pal((int)video_mode);
      if (new_depth != display_depth)
-         s_d24_upload_x1 = 0; /* rising/falling: drop stale coverage */
+-        s_d24_upload_x1 = 0; /* rising/falling: drop stale coverage */
++        s_d24_upload_x1 = 0;
 +    /* 24-bit scanout reads the CPU copy of VRAM, stale under a GPU backend: sync once at the switch, after the movie area is blacked. */
 +    if (new_depth && !display_depth) (void)gr_vram_read(0, 0);
      display_depth = new_depth;
      vertical_interlace = (val >> 5) & 1;
      /* GPUSTAT.13 holds the legacy constant 0 in progressive (see the vblank
-@@ -8341,11 +9821,16 @@
+@@ -8285,8 +10039,10 @@
+     WH(vram_write_col); WH(vram_write_row); WU(vram_write_remaining);
+     WI(vram_read_active); WH(vram_read_x); WH(vram_read_y); WH(vram_read_w); WH(vram_read_h);
+     WH(vram_read_col); WH(vram_read_row);
+-    /* Depth24 present helpers (MotK FMV) — must resume with upload span. */
+-    WU(s_d24_upload_x1); WI(s_d24_present_hold | 0x200 | (s_d24_present_skip ? 0x100 : 0));
++    const PsxDepth24PresentState depth24 = {
++        (uint32_t)s_d24_present_hold, (uint32_t)s_d24_present_skip, (uint32_t)s_d24_movie_seen, s_d24_confirmed_x1
++    };
++    WU(s_d24_upload_x1); WU(psx_depth24_present_pack(depth24));
+     WU(s_d24_prev_disp_h);
+ #undef WU
+ #undef WI
+@@ -8320,14 +10076,13 @@
+     RH(vram_write_col); RH(vram_write_row); RU(vram_write_remaining);
+     RI(vram_read_active); RH(vram_read_x); RH(vram_read_y); RH(vram_read_w); RH(vram_read_h);
+     RH(vram_read_col); RH(vram_read_row);
+-    RU(s_d24_upload_x1); RI(s_d24_present_hold); RU(s_d24_prev_disp_h);
+-    /* Bit 9 marks an explicit skip flag (bit 8). GP1 can arm a positive
+-     * count before VBlank, when skip is still false: that state must round
+-     * trip exactly. Older snaps without the marker infer skip from count. */
+-    s_d24_present_skip = (s_d24_present_hold & 0x200)
+-        ? (s_d24_present_hold & 0x100) != 0
+-        : (s_d24_present_hold & 0x100) || (s_d24_present_hold & 0xFF) > 0;
+-    s_d24_present_hold &= 0xFF;
++    uint32_t depth24_flags;
++    RU(s_d24_upload_x1); RU(depth24_flags); RU(s_d24_prev_disp_h);
++    const PsxDepth24PresentState depth24 = psx_depth24_present_unpack(depth24_flags);
++    s_d24_present_hold = (int)depth24.hold;
++    s_d24_present_skip = (int)depth24.skip;
++    s_d24_movie_seen = (display_depth & 1u) && depth24.movie_seen;
++    s_d24_confirmed_x1 = depth24.upload_end <= 1024u ? depth24.upload_end : 0u;
+ #undef RU
+ #undef RI
+ #undef RH
+@@ -8341,11 +10096,16 @@
  }
  void gpu_snapshot_write(uint8_t *p) {
      PstW w; uint32_t n = gpu_snapshot_bytes();
@@ -3004,7 +3506,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
  void gpu_cosim_dump(char *out, int cap) {
      if (!out || cap <= 0) return;
      char *p = out;
-@@ -8390,6 +9875,13 @@
+@@ -8390,6 +10150,13 @@
      if (len != gpu_snapshot_bytes()) return 0;
      pst_r_init(&r, p, len);
      if (!gpu_snap_parse(&r)) return 0;
@@ -3018,7 +3520,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..a1d0671a502e5dbca369f4e1b0a1b236
      (void)psx_video_timing_set_pal((int)video_mode);
      ws_reset_scene_history();
      ws_scene_hold_reset(&s_ws_scene_hold);
-@@ -8406,6 +9898,8 @@
+@@ -8406,6 +10173,8 @@
       * on a stale draw area after savestate load. */
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);

@@ -109,10 +109,6 @@ void set_deadzone_live(int percent) {
     psx_input_set_deadzone(g_preferences.pending.deadzone);
 }
 
-void mark_geometry(bool value) { mark("disruptor.geometry_correction", value); }
-
-void mark_textures(bool value) { mark("disruptor.perspective_textures", value); }
-
 void mark_vsync(int value) { mark("video.vsync", value + 1); }
 
 void mark_aspect(int numerator, int denominator, bool adaptive) {
@@ -160,10 +156,8 @@ void mark_occlusion_shape(int reach, int strength) {
     mark("disruptor.occlusion_strength", strength);
 }
 
-void mark_smooth_fade(bool value) { mark("disruptor.smooth_fade", value); }
 void mark_dynamic_resolution(bool value) { mark("disruptor.dynamic_resolution", value); }
 void mark_resolution(int index) { mark("disruptor.resolution", index); }
-void mark_render_thread(bool value) { mark("disruptor.render_thread", value); }
 int apply_resolution(std::string_view text) {
     const disruptor::resolution::Size size = disruptor::resolution::parse(text);
     return psx_host_video_set_resolution(size.width, size.height);
@@ -185,23 +179,15 @@ void mark_fog_shape(int shape) { mark("disruptor.fog_shape", shape); }
 
 void mark_detailed_logging(bool value) { mark("disruptor.detailed_logging", value); }
 
-void mark_gap_filling(bool value) { mark("disruptor.gap_filling", value); }
-
-void mark_world_depth(bool value) { mark("disruptor.depth_sorted_world", value); }
-
 void mark_facing_sprites(bool value) { mark("disruptor.facing_sprites", value); }
 
 // What the renderer took, so a value it clamped or a variable set is saved as seen.
 void mark_lighting() {
+    mark("disruptor.dynamic_shadows", gl_renderer_ddgi_shadows() != 0);
+    mark("disruptor.shot_lights", gl_renderer_ddgi_lamps() != 0);
+#if DISRUPTOR_DEV_TOOLS
     const auto percent = [](float amount) { return static_cast<int>(std::lround(amount * 100.0f)); };
     mark("disruptor.probe_lighting", gl_renderer_ddgi() != 0);
-    mark("disruptor.probe_strength", percent(gl_renderer_ddgi_strength()));
-    mark("disruptor.dynamic_shadows", gl_renderer_ddgi_shadows() != 0);
-    mark("disruptor.shadow_strength", percent(gl_renderer_ddgi_shadow_strength()));
-    mark("disruptor.shadow_fill", percent(gl_renderer_ddgi_shadow_fill()));
-    mark("disruptor.shadow_underneath", percent(gl_renderer_ddgi_contact()));
-    mark("disruptor.shot_lights", gl_renderer_ddgi_lamps() != 0);
-    mark("disruptor.shot_light_strength", percent(gl_renderer_ddgi_lamp_strength()));
     mark("disruptor.sun_lighting", gl_renderer_ddgi_sun() != 0);
     mark("disruptor.air_light", gl_renderer_ddgi_air() != 0);
     mark("disruptor.air_open", gl_renderer_ddgi_air_open() != 0);
@@ -209,16 +195,16 @@ void mark_lighting() {
     mark("disruptor.air_sun", percent(gl_renderer_ddgi_air_sun()));
     mark("disruptor.air_lamps", percent(gl_renderer_ddgi_air_lamps()));
     mark("disruptor.air_shots", percent(gl_renderer_ddgi_air_shots()));
+#endif
 }
 
-void mark_sun(const int amounts[2]) {
-    mark("disruptor.sun_turn", amounts[0]);
-    mark("disruptor.sun_raise", amounts[1]);
+void mark_sun(int mission, const int amounts[2]) {
+    g_preferences.pending.sky_light_offsets[mission] = {amounts[0], amounts[1]};
 }
 
 namespace {
 
-// A release does not offer the lighting prototype or the diagnostic views: a developer build's saved setting leaves them off.
+// Only developer builds apply diagnostic views and lighting authoring overrides.
 #if DISRUPTOR_DEV_TOOLS
 constexpr bool kDeveloperBuild = true;
 #else
@@ -226,30 +212,48 @@ constexpr bool kDeveloperBuild = false;
 #endif
 
 void apply_lighting(const PSXRecompV4::UserSettings &settings) {
-    const auto value = [&](const char *key) { return kDeveloperBuild ? stored(settings, *find_option(key)) : 0; };
+    const auto value = [&](const char *key) { return stored(settings, *find_option(key)); };
     gl_renderer_set_ddgi_environment(kDeveloperBuild);
     gl_renderer_set_ddgi_strength(value("disruptor.probe_strength") / 100.0f);
     gl_renderer_set_ddgi_shadow_strength(value("disruptor.shadow_strength") / 100.0f);
     gl_renderer_set_ddgi_shadow_fill(value("disruptor.shadow_fill") / 100.0f);
     gl_renderer_set_ddgi_contact(value("disruptor.shadow_underneath") / 100.0f);
     gl_renderer_set_ddgi_lamp_strength(value("disruptor.shot_light_strength") / 100.0f);
-    gl_renderer_set_ddgi(value("disruptor.probe_lighting"));
-    gl_renderer_set_ddgi_shadows(value("disruptor.dynamic_shadows"));
-    gl_renderer_set_ddgi_lamps(value("disruptor.shot_lights"));
-    gl_renderer_set_ddgi_sun(value("disruptor.sun_lighting"));
-    gl_renderer_set_ddgi_air_open(value("disruptor.air_open"));
-    gl_renderer_set_ddgi_air_haze(value("disruptor.air_haze") / 100.0f);
-    gl_renderer_set_ddgi_air_sun(value("disruptor.air_sun") / 100.0f);
-    gl_renderer_set_ddgi_air_lamps(value("disruptor.air_lamps") / 100.0f);
-    gl_renderer_set_ddgi_air_shots(value("disruptor.air_shots") / 100.0f);
-    gl_renderer_set_ddgi_air(value("disruptor.air_light"));
+    const int shadows = value("disruptor.dynamic_shadows"), shots = value("disruptor.shot_lights");
+    const bool replay = kDeveloperBuild && env_override_present("PSX_DISRUPTOR_CAPSULE_REPLAY");
+    gl_renderer_set_ddgi_shadows(shadows);
+    gl_renderer_set_ddgi_lamps(shots);
+    gl_renderer_set_ddgi(replay ? value("disruptor.probe_lighting") : shots);
+    gl_renderer_set_ddgi_sun(replay ? value("disruptor.sun_lighting") : shadows);
+    if (kDeveloperBuild) {
+        gl_renderer_set_ddgi_air_open(value("disruptor.air_open"));
+        gl_renderer_set_ddgi_air_haze(value("disruptor.air_haze") / 100.0f);
+        gl_renderer_set_ddgi_air_sun(value("disruptor.air_sun") / 100.0f);
+        gl_renderer_set_ddgi_air_lamps(value("disruptor.air_lamps") / 100.0f);
+        gl_renderer_set_ddgi_air_shots(value("disruptor.air_shots") / 100.0f);
+    }
+    gl_renderer_set_ddgi_air(kDeveloperBuild && value("disruptor.air_light"));
 }
 
-// The player's turn and raise of the sun each level's fit finds.
+void apply_mission_sun(int mission, PSXRecompV4::SkyLightOffset offset) {
+    const float sun[4] = {static_cast<float>(offset.turn), static_cast<float>(offset.raise), 0.0f, 0.0f};
+    gl_renderer_ddgi_sun_set_mission(mission, sun);
+}
+
 void apply_sun(const PSXRecompV4::UserSettings &settings) {
-    const auto value = [&](const char *key) { return stored(settings, *find_option(key)); };
-    const float sun[4] = {static_cast<float>(value("disruptor.sun_turn")), static_cast<float>(value("disruptor.sun_raise")), 0.0f, 0.0f};
-    gl_renderer_ddgi_sun_set(sun);
+#if DISRUPTOR_DEV_TOOLS
+    const float legacy[4] = {static_cast<float>(settings.sun_turn), static_cast<float>(settings.sun_raise), 0.0f, 0.0f};
+    gl_renderer_ddgi_sun_set(legacy);
+    for (int mission = DISRUPTOR_FIRST_MISSION; mission <= DISRUPTOR_LAST_MISSION; ++mission) {
+        const auto found = settings.sky_light_offsets.find(mission);
+        if (found != settings.sky_light_offsets.end())
+            apply_mission_sun(mission, found->second);
+        else
+            gl_renderer_ddgi_sun_set_mission(mission, nullptr);
+    }
+#else
+    (void)settings;
+#endif
 }
 
 }  // namespace
@@ -269,12 +273,10 @@ void mark_diagnostic_view(int value) {
 }
 
 // With the vertical divided too a renderer turn of one step misses the game's next step in a median of 8604 pixels of 307200, without in 24274.
-void apply_smooth_turn(bool enabled) {
+static void apply_smooth_turn(bool enabled) {
     disruptor_high_precision_camera_set_enabled(enabled ? 1 : 0);
     if (!env_override_present("PSX_GEOMETRY_FULL_YAW")) gl_renderer_set_full_yaw(enabled ? 1 : 0);
 }
-
-void mark_smooth_turn(bool value) { mark("disruptor.high_precision_camera", value); }
 
 void mark_present_rate(int value) { mark("video.frame_interpolation_fps", value); }
 
@@ -286,6 +288,8 @@ void merge_dirty_preferences(PSXRecompV4::UserSettings &settings) {
     const auto &pending = g_preferences.pending;
     for (const Option *option : g_preferences.changed)
         option->set(settings, option->get(pending));
+    for (const auto& [mission, offset] : pending.sky_light_offsets)
+        settings.sky_light_offsets[mission] = offset;
     if (g_preferences.language_disc_changed) {
         settings.has_language_disc = true;
         settings.language_disc = pending.language_disc;
@@ -294,6 +298,7 @@ void merge_dirty_preferences(PSXRecompV4::UserSettings &settings) {
         settings.has_diagnostic_view = true;
         settings.diagnostic_view = pending.diagnostic_view;
     }
+    if (g_preferences.menu_size_changed) settings.settings_menu_size = pending.settings_menu_size;
 }
 
 }  // namespace
@@ -351,6 +356,7 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
     disruptor_number_keys_set_enabled(settings.has_number_keys && settings.number_keys);
     disruptor_psionic_keys_use_set_enabled(stored(settings, *find_option("disruptor.psionic_keys_use")) != 0);
     disruptor_smooth_movies_set_enabled(stored(settings, *find_option("disruptor.movie_filter")) != 0);
+    disruptor_movie_fill_set_enabled(settings.movie_fill);
     if (settings.has_horizontal_sensitivity &&
         !env_override_present("PSX_DISRUPTOR_MOUSE_SENSITIVITY"))
         (void)disruptor_mouse_set_horizontal_sensitivity(
@@ -384,21 +390,23 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
     /* main.cpp applies these fields before the environment layer. Repeat the
      * live application here so a host-UI soft session also gets the saved
      * state, while still respecting explicit per-launch overrides. */
-    if (settings.has_geometry_correction &&
+    const bool replay = env_override_present("PSX_DISRUPTOR_CAPSULE_REPLAY");
+    if ((!replay || settings.has_geometry_correction) &&
         !env_override_present("PSX_GEOMETRY_CORRECTION"))
-        gpu_geometry_correction_set(settings.geometry_correction ? 1 : 0);
-    if (settings.has_perspective_textures &&
+        gpu_geometry_correction_set(!replay || settings.geometry_correction);
+    if ((!replay || settings.has_perspective_textures) &&
         !env_override_present("PSX_TEXTURE_CORRECTION")) {
         gpu_texture_correction_set(
-            settings.perspective_textures &&
-                    gpu_geometry_correction_enabled()
-                ? 1 : 0);
+            (!replay || settings.perspective_textures) && gpu_geometry_correction_enabled());
     }
     if (settings.has_supersampling)
         (void)disruptor_adaptive_resolution_set_scale(settings.supersampling);
     if (settings.has_dynamic_resolution) disruptor_adaptive_resolution_set_enabled(settings.dynamic_resolution ? 1 : 0);
     if (settings.has_resolution) (void)apply_resolution(settings.resolution);
-    gl_renderer_render_thread_request(!settings.has_render_thread || settings.render_thread ? 1 : 0);
+    if (const char *thread = std::getenv("PSX_RENDER_THREAD"))
+        gl_renderer_render_thread_request(thread[0] && thread[0] != '0');
+    else
+        gl_renderer_render_thread_request(!replay || !settings.has_render_thread || settings.render_thread);
     if (settings.has_fullscreen)
         g_menu.fullscreen_apply_failed =
             psx_host_video_set_fullscreen_mode(settings.fullscreen) == 0;
@@ -423,7 +431,6 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
                                       env_override_present("PSX_DISRUPTOR_CAPSULE_REPLAY")
                                   ? settings.diagnostic_view : 0);
     }
-    if (settings.has_smooth_fade) gl_renderer_set_smooth_fade(settings.smooth_fade ? 1 : 0);
     // A file may name one half of the list: the other is off, as the list starts.
     gl_renderer_set_multisampling(settings.multisampling);
     gl_renderer_set_sample_shading(settings.sample_shading ? 1 : 0);
@@ -440,21 +447,24 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
             ? static_cast<float>(settings.occlusion_reach) : -1.0f,
         !env_override_present("PSX_GL_SSAO_STRENGTH")
             ? settings.occlusion_strength / 100.0f : -1.0f);
-    if (settings.has_gap_filling && !env_override_present("PSX_GL_CRACK_FILL") && !env_override_present("PSX_GL_GROWN_UNDER"))
-        gl_renderer_set_gap_fill(settings.gap_filling ? 1 : 0);
-    if (settings.has_depth_sorted_world && !env_override_present("PSX_GL_WORLD_DEPTH"))
-        gl_renderer_set_world_depth(settings.depth_sorted_world ? 1 : 0);
+    if ((!replay || settings.has_gap_filling) && !env_override_present("PSX_GL_CRACK_FILL") && !env_override_present("PSX_GL_GROWN_UNDER"))
+        gl_renderer_set_gap_fill(!replay || settings.gap_filling);
+    if ((!replay || settings.has_depth_sorted_world) && !env_override_present("PSX_GL_WORLD_DEPTH"))
+        gl_renderer_set_world_depth(!replay || settings.depth_sorted_world);
     if (settings.has_facing_sprites) gpu_facing_sprites_set(settings.facing_sprites ? 1 : 0);
     if (settings.has_sprite_depth_read) gl_renderer_set_sprite_depth_read(settings.sprite_depth_read ? 1 : 0);
     disruptor::gamepad::apply_settings(settings);
     // The renderer reads the PSX_DDGI variables at its first update, after this: they still win.
     apply_sun(settings);
     apply_lighting(settings);
+    disruptor_field_of_view_set(settings.field_of_view);
     // The session's start switched it off after the mouse module read its variable, so the variable is applied here too.
     if (const char *forced = std::getenv("PSX_DISRUPTOR_HIGH_PRECISION_CAMERA"))
         apply_smooth_turn(forced[0] != '\0' && forced[0] != '0');
-    else
+    else if (replay)
         apply_smooth_turn(stored(settings, *find_option("disruptor.high_precision_camera")) != 0);
+    else
+        apply_smooth_turn(true);
 }
 
 void apply_pending_preferences() {
@@ -471,6 +481,8 @@ void apply_pending_preferences() {
         disruptor_psionic_keys_use_set_enabled(pending.psionic_keys_use);
     if (changed("disruptor.movie_filter"))
         disruptor_smooth_movies_set_enabled(stored(pending, *find_option("disruptor.movie_filter")) != 0);
+    if (changed("disruptor.movie_fill"))
+        disruptor_movie_fill_set_enabled(pending.movie_fill);
     if (changed("disruptor.horizontal_sensitivity"))
         (void)disruptor_mouse_set_horizontal_sensitivity(
             pending.horizontal_sensitivity);
@@ -503,13 +515,6 @@ void apply_pending_preferences() {
     if (changed("disruptor.analog_movement")) sticks.analog_movement = pending.analog_movement;
     if (changed("disruptor.vibration")) sticks.vibration = pending.vibration;
     disruptor::sticks::tune(sticks);
-    if (changed("disruptor.geometry_correction"))
-        gpu_geometry_correction_set(pending.geometry_correction ? 1 : 0);
-    if (changed("disruptor.perspective_textures"))
-        gpu_texture_correction_set(
-            pending.perspective_textures &&
-                    gpu_geometry_correction_enabled()
-                ? 1 : 0);
     if (changed("video.vsync"))
         (void)psx_host_video_set_vsync(pending.vsync);
     if (changed("video.aspect_ratio")) {
@@ -525,13 +530,17 @@ void apply_pending_preferences() {
         disruptor_adaptive_resolution_set_enabled(pending.dynamic_resolution ? 1 : 0);
     if (changed("disruptor.resolution"))
         (void)apply_resolution(pending.resolution);
-    if (changed("disruptor.render_thread"))
-        gl_renderer_render_thread_request(pending.render_thread ? 1 : 0);
     if (changed("video.fullscreen"))
         g_menu.fullscreen_apply_failed =
             psx_host_video_set_fullscreen_mode(pending.fullscreen) == 0;
     if (changed("audio.master_volume"))
         (void)psx_host_audio_set_master_volume(pending.master_volume);
+    if (changed("disruptor.music_volume"))
+        retail_options::set(retail_options::Control::music, pending.music_volume);
+    if (changed("disruptor.sound_volume"))
+        retail_options::set(retail_options::Control::sound, pending.sound_volume);
+    if (changed("disruptor.camera_sway"))
+        retail_options::set(retail_options::Control::sway, pending.camera_sway);
     if (changed("audio.muted"))
         (void)psx_host_audio_set_muted(pending.audio_muted ? 1 : 0);
     if (changed("disruptor.mute_in_background"))
@@ -556,40 +565,33 @@ void apply_pending_preferences() {
     if (changed("disruptor.occlusion_reach") ||
         changed("disruptor.occlusion_strength"))
         gl_renderer_set_ssao_shape(static_cast<float>(pending.occlusion_reach), pending.occlusion_strength / 100.0f);
-    if (changed("disruptor.smooth_fade"))
-        gl_renderer_set_smooth_fade(pending.smooth_fade ? 1 : 0);
     if (changed("disruptor.multisampling")) {
         gl_renderer_set_multisampling(pending.multisampling);
         gl_renderer_set_sample_shading(pending.sample_shading ? 1 : 0);
     }
     if (changed("disruptor.texture_filtering"))
         set_texture_filtering(stored(pending, *find_option("disruptor.texture_filtering")));
+    if (changed("disruptor.field_of_view"))
+        disruptor_field_of_view_set(pending.field_of_view);
     if (changed("disruptor.draw_distance"))
         (void)disruptor_far_rendering_set_preset(stored(pending, *find_option("disruptor.draw_distance")));
     if (changed("disruptor.fog_shape"))
         disruptor_far_rendering_set_fog_exponent(stored(pending, *find_option("disruptor.fog_shape")) + 1);
     if (changed("disruptor.detailed_logging"))
         disruptor_diagnostics_set_detailed(pending.detailed_logging ? 1 : 0);
-    if (changed("disruptor.gap_filling"))
-        gl_renderer_set_gap_fill(pending.gap_filling ? 1 : 0);
-    if (changed("disruptor.depth_sorted_world"))
-        gl_renderer_set_world_depth(pending.depth_sorted_world ? 1 : 0);
     if (changed("disruptor.facing_sprites"))
         gpu_facing_sprites_set(pending.facing_sprites ? 1 : 0);
-    if (changed("disruptor.probe_lighting") || changed("disruptor.probe_strength") || changed("disruptor.dynamic_shadows") ||
-        changed("disruptor.shadow_strength") || changed("disruptor.shadow_fill") ||
-        changed("disruptor.shadow_underneath") || changed("disruptor.shot_lights") ||
-        changed("disruptor.shot_light_strength") || changed("disruptor.sun_lighting") || changed("disruptor.air_light") ||
+    if (changed("disruptor.probe_lighting") || changed("disruptor.dynamic_shadows") || changed("disruptor.shot_lights") ||
+        changed("disruptor.sun_lighting") || changed("disruptor.air_light") ||
         changed("disruptor.air_open") ||
         changed("disruptor.air_haze") || changed("disruptor.air_sun") || changed("disruptor.air_lamps") ||
         changed("disruptor.air_shots"))
         apply_lighting(pending);
-    if (changed("disruptor.sun_turn") || changed("disruptor.sun_raise"))
-        apply_sun(pending);
+    if (kDeveloperBuild)
+        for (const auto& [mission, offset] : pending.sky_light_offsets)
+            apply_mission_sun(mission, offset);
     if (g_preferences.diagnostic_view_changed)
         apply_diagnostic_view(pending.diagnostic_view);
-    if (changed("disruptor.high_precision_camera"))
-        apply_smooth_turn(pending.high_precision_camera);
 #ifndef PSX_DISABLE_FRAME_INTERPOLATION
     if (changed("video.frame_interpolation"))
         (void)disruptor_present_rate_enable(pending.frame_interpolation ? 1 : 0);
@@ -601,16 +603,25 @@ void apply_pending_preferences() {
 }  // namespace
 
 void load_preferences_for_session() {
+    const bool replay = env_override_present("PSX_DISRUPTOR_CAPSULE_REPLAY");
     const char *path = psx_host_user_settings_path();
     if (!path || !path[0]) {
+        retail_options::configure({}, replay);
+        gl_renderer_set_smooth_fade(1);
         g_preferences.loaded = false;
         g_preferences.status = "Runtime settings path is unavailable";
         return;
     }
     const std::string_view text(path);
     g_preferences.path = fs::path(std::u8string(text.begin(), text.end()));
-    const PSXRecompV4::UserSettings settings =
+    PSXRecompV4::UserSettings settings =
         PSXRecompV4::load_user_settings(g_preferences.path);
+    retail_options::configure(settings, replay);
+    if (!replay || !settings.has_smooth_fade) {
+        settings.has_smooth_fade = true;
+        settings.smooth_fade = true;
+    }
+    gl_renderer_set_smooth_fade(settings.smooth_fade);
     if (settings.parse_error) {
         g_preferences.loaded = false;
         g_preferences.status =
@@ -618,6 +629,7 @@ void load_preferences_for_session() {
         std::printf("disruptor: settings at start: the settings file is invalid and was not applied\n");
         return;
     }
+    g_preferences.pending.settings_menu_size = settings.settings_menu_size;
     std::printf("disruptor: settings at start: %s\n", disruptor::settings::describe(settings).c_str());
     apply_saved_preferences(disruptor::settings::with_defaults(settings));
     apply_pending_preferences();

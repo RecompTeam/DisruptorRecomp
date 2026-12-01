@@ -252,6 +252,28 @@ void test_a_held_sprite_is_placed_between_pixels() {
            "a sprite without width is placed");
     expect(psx_ws_hud_held_place(83, 122, 160, 3, 0, &place) == 0 && place.left == 83 && place.width == 122 && place.sides[0] == 0.0f,
            "a squash without a denominator is used");
+
+    expect(psx_ws_hud_held_place(215, 104, 317, 1441, 1920, &place) == 1, "the resting baton can sway a column left");
+    const auto left = place.left;
+    const auto left_side = place.sides[0];
+    psx_ws_hud_held_clip_right(&place, 215, 104, kWidth);
+    expect(place.left == left && place.sides[0] == left_side && place.left + place.width == kWidth && place.sides[1] == 0.0f,
+           "the baton keeps its left sway while the cropped right side covers the viewport edge");
+
+    expect(psx_ws_hud_held_place(191, 128, 316, 1441, 1920, &place) == 1 && place.left + place.width == 318,
+           "the wider gun can leave two projected columns uncovered");
+    const auto gun_left = place.left;
+    const auto gun_left_side = place.sides[0];
+    psx_ws_hud_held_clip_right(&place, 191, 128, kWidth);
+    expect(place.left == gun_left && place.sides[0] == gun_left_side && place.left + place.width == kWidth &&
+               place.sides[1] == 0.0f,
+           "the wider gun keeps its sway and covers the right edge too");
+
+    expect(psx_ws_hud_held_place(191, 128, 160, 1441, 1920, &place) == 1, "the middle pivot pulls the weapon away");
+    const auto detached = place;
+    psx_ws_hud_held_clip_right(&place, 191, 128, kWidth);
+    expect(place.width == detached.width && place.sides[1] == detached.sides[1],
+           "a sprite placed away from the edge keeps its original size");
 }
 
 void test_a_held_weapon_slides_to_the_edge_it_touches() {

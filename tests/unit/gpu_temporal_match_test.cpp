@@ -37,6 +37,54 @@ void reject(const GpuTemporalTriangle &a, const GpuTemporalTriangle &b,
     expect(match == -1, message);
 }
 
+void textured_material() {
+    constexpr size_t stride = 19;
+    std::array<float, 3 * stride> before{}, after{};
+    const auto key = [](const auto &vertices, uint64_t *model = nullptr) {
+        return gpu_temporal_textured_material(UINT64_C(14695981039346656037), vertices.data(), stride, model);
+    };
+    const auto set_raw = [](auto &vertices, uint32_t raw) {
+        for (size_t corner = 0; corner < 3; ++corner) vertices[corner * stride + 13] = static_cast<float>(raw);
+    };
+    before[2] = after[2] = 31.0f;
+    set_raw(before, 0x200000u | (256u << 2));
+    set_raw(after, 0x200000u | (170u << 2));
+    uint64_t model_before = 0, model_after = 0;
+    const auto strict_before = key(before, &model_before);
+    const auto strict_after = key(after, &model_after);
+    reject(triangle(0.0f, 0.0f, strict_before), triangle(5.0f, 0.0f, strict_after),
+           "a disappearing face and a projected look-alike cannot use the fog-independent key");
+    expect(model_before == model_after, "entrance visibility is absent only from the model key");
+    expect(after[13] == static_cast<float>(0x200000u | (170u << 2)), "the shader still receives the full fog amount");
+
+    after[13] = static_cast<float>(0x200000u | (77u << 2));
+    key(before, &model_before);
+    key(after, &model_after);
+    expect(model_before == model_after, "different corner fog amounts share one normalized texture state");
+    set_raw(after, 0x600000u | (170u << 2));
+    key(after, &model_after);
+    expect(model_before != model_after, "supplemental and ordinary geometry stay distinct in the model key");
+    expect(gpu_temporal_material_raw(0x200000u | (1u << 11)) == (0x200000u | (1u << 11)) &&
+               gpu_temporal_material_raw(2u | (3400u << 2)) == (2u | (3400u << 2)),
+           "the entrance mask leaves higher bits and ordinary sprite fog intact");
+    set_raw(before, 2u | (270u << 2));
+    set_raw(after, 2u | (3400u << 2));
+    const auto sprite_before = key(before, &model_before);
+    const auto sprite_after = key(after, &model_after);
+    expect(sprite_before != sprite_after && model_before == 0 && model_after == 0,
+           "sprite fog coverage keeps the ordinary key and never proposes model motion");
+    set_raw(before, 6u << 2);
+    set_raw(after, 7u << 2);
+    expect(key(before) != key(after), "the glyph identifier stays part of an unfogged material");
+    set_raw(after, 6u << 2);
+    after[stride + 10] = 16.0f;
+    expect(key(before) != key(after), "a colour table change at any corner stays distinct");
+    before[stride + 10] = 16.0f;
+    expect(key(before) == key(after), "identical nonuniform states match");
+    after[2 * stride + 3] = 31.0f;
+    expect(key(before) != key(after), "the UV order stays part of the key");
+}
+
 void interpolation() {
     const auto a = triangle();
     auto b = triangle(8.0f, -6.0f);
@@ -271,6 +319,7 @@ void scale_and_fallback() {
 } // namespace
 
 int main() {
+    textured_material();
     interpolation();
     correspondence();
     invalid_geometry();

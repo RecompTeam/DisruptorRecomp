@@ -243,7 +243,7 @@ require(
     in main_cpp,
     "visible host UI stops the interpolation unless it goes into a layer that could be made",
 )
-layer_update = function_body(gl, "interp_layer_update")
+layer_update = function_body(gl[gl.index("static void interp_layer_update(") :], "interp_layer_update")
 require(
     "const uint32_t ui_flags = ctx_ui_flags();" in layer_update
     and "psx_host_ui_in_layer(ui_flags)" in layer_update
@@ -279,8 +279,8 @@ require(
     "psx_host_ui_allows_render_thread(psx_host_ui_gl_flags())" in function_body(render_thread, "gl_rth_eligible")
     and "static uint32_t ctx_ui_flags(void) { return rth_replaying() ? s_rthx_ui : psx_host_ui_gl_flags(); }"
     in render_thread
+    and "s_rthx_ui = (uint32_t)v[10];" in render_thread
     and "s_rthx_ui = (uint32_t)v[12];" in render_thread
-    and "s_rthx_ui = (uint32_t)v[14];" in render_thread
     and "case RTH_PRESENT_BLANK: s_rthx_ui = (uint32_t)v[0];" in render_thread
     and "psx_host_ui_gl_visible" not in gl
     and "psx_host_ui_capture_flags" not in gl
@@ -440,32 +440,24 @@ for token in (
 ):
     require(token in menu, f"developer menu is missing {token}")
 
-launcher_settings = read("src/launcher/launcher_settings.cpp")
 require(
-    all(
-        f'#if DISRUPTOR_DEV_TOOLS\n            if (ImGui::BeginTabItem("{tab}")) {{\n' in menu
-        for tab in ("Experimental", "Cheats")
-    )
+    '#if DISRUPTOR_DEV_TOOLS\n            if (ImGui::BeginTabItem("Cheats")) {\n' in menu
+    and '            if (ImGui::BeginTabItem("Experimental")) {\n                draw_experimental_tab();\n' in menu
+    and '#if DISRUPTOR_DEV_TOOLS\n            if (ImGui::BeginTabItem("Experimental"))' not in menu
     and "#if DISRUPTOR_DEV_TOOLS\nconstexpr bool kDeveloperBuild = true;\n#else\nconstexpr bool kDeveloperBuild = false;\n"
     in menu
-    and "return kDeveloperBuild ? stored(settings, *find_option(key)) : 0; };\n"
-    "    gl_renderer_set_ddgi_environment(kDeveloperBuild);\n"
+    and "return stored(settings, *find_option(key)); };\n    gl_renderer_set_ddgi_environment(kDeveloperBuild);\n"
     in menu
+    and 'gl_renderer_set_ddgi_air(kDeveloperBuild && value("disruptor.air_light"));' in menu
+    and '    mark("disruptor.shot_lights", gl_renderer_ddgi_lamps() != 0);\n#if DISRUPTOR_DEV_TOOLS\n' in menu
+    and '    mark("disruptor.air_shots", percent(gl_renderer_ddgi_air_shots()));\n#endif\n' in menu
     and "        apply_diagnostic_view(kDeveloperBuild && settings.has_diagnostic_view &&\n" in menu
     and '#if DISRUPTOR_DEV_TOOLS\n    ImGui::Separator();\n    if (ImGui::Button("Record the screen")' in menu
     and "    ImGui::Separator();\n    draw_mission_select();\n#endif\n" in menu
     and "    if (!asked && s_ddgi_environment) {\n" in read("psxrecomp/runtime/src/gpu_gl_ddgi.c.inc")
-    and "bool page_rows_shown(Page page, bool dev_tools) { return dev_tools || page != Page::experimental; }"
-    in launcher_settings
-    and "#if DISRUPTOR_DEV_TOOLS\nbool page_rows_shown(Page page) { return page_rows_shown(page, true); }\n#else\n"
-    in launcher_settings
-    and "    if (page_rows_shown(static_cast<Page>(page_))) rows();\n    else coming_soon();\n"
-    in read("src/launcher/view.cpp")
-    and "    target_compile_definitions(disruptor-launcher-model PUBLIC DISRUPTOR_DEV_TOOLS=1)\n"
-    in read("src/launcher/CMakeLists.txt")
+    and "    rows();\n    if (controls" in read("src/launcher/view.cpp")
     and '"DISRUPTOR_DEV_TOOLS": "OFF",' in read("tools/package_release.py"),
-    "a release has no Experimental tab, a note in place of the Experimental page's rows, no Cheats tab and no recorder, views or probes on Debug, and its"
-    " lighting and views stay off whatever a developer build saved",
+    "release players can use Experimental while Cheats, recording tools, diagnostic views and lighting overrides stay developer-only",
 )
 
 for forbidden in (
@@ -708,12 +700,22 @@ for token in (
     'SeparatorText("Rendering resolution")',
     'option_list("video.supersampling", &selected)',
     "kScaleCount = 8",
-    "psx_host_video_get_internal_scale",
     "disruptor_adaptive_resolution_set_scale",
     "mark_supersampling",
     'draw_status_badge("LIVE"',
 ):
     require(token in scale_controls, f"live internal-resolution controls are missing {token}")
+display_controls = function_body(menu, "draw_display_tab")
+window_controls = function_body(menu, "draw_fullscreen_controls")
+require(
+    window_controls.index('option_list("video.fullscreen"')
+    < window_controls.index('option_list("video.vsync"')
+    < window_controls.index('option_list("disruptor.resolution"')
+    and display_controls.index('option_slider("disruptor.hud_scale"')
+    < display_controls.index('option_toggle("disruptor.dynamic_resolution"')
+    < display_controls.index("psx_host_video_get_internal_scale"),
+    "the display page groups syncing with the window and ends with the live HUD scale and dynamic resolution",
+)
 require(
     'void mark_supersampling(int value) { mark("video.supersampling", value - 1); }\n' in menu
     and MERGED in function_body(menu, "merge_dirty_preferences")
@@ -917,8 +919,9 @@ require(
 
 saved = function_body(menu, "apply_saved_preferences")
 require(
-    '    if (settings.has_geometry_correction &&\n        !env_override_present("PSX_GEOMETRY_CORRECTION"))\n' in saved
-    and '    if (settings.has_perspective_textures &&\n        !env_override_present("PSX_TEXTURE_CORRECTION")) {\n'
+    '    if ((!replay || settings.has_geometry_correction) &&\n        !env_override_present("PSX_GEOMETRY_CORRECTION"))\n'
+    in saved
+    and '    if ((!replay || settings.has_perspective_textures) &&\n        !env_override_present("PSX_TEXTURE_CORRECTION")) {\n'
     in saved
     and "    pgxp_cfg.video_geometry = g_video_geometry_correction || gpu_geometry_correction_enabled();\n" in main_cpp
     and 'std::getenv("PSX_TEXTURE_CORRECTION")' in main_cpp,
@@ -966,12 +969,49 @@ staged_keys = set(re.findall(r'\bmark\("([\w.]+)"', menu)) | set(
     re.findall(r'g_preferences\.changed\.insert\(\s*find_option\("([\w.]+)"\)\)', menu)
 )
 applied_keys = set(re.findall(r'\bchanged\("([\w.]+)"\)', function_body(menu, "apply_pending_preferences")))
+legacy_light_offsets = {"disruptor.sun_turn", "disruptor.sun_raise"}
+automatic_render_controls = {
+    "disruptor.render_thread",
+    "disruptor.geometry_correction",
+    "disruptor.perspective_textures",
+    "disruptor.gap_filling",
+    "disruptor.depth_sorted_world",
+    "disruptor.high_precision_camera",
+    "disruptor.smooth_fade",
+}
+fixed_light_amounts = {
+    "disruptor.probe_strength",
+    "disruptor.shadow_strength",
+    "disruptor.shadow_fill",
+    "disruptor.shadow_underneath",
+    "disruptor.shot_light_strength",
+}
 require(
-    len(shared_keys) == 81
-    and staged_keys == shared_keys
-    and applied_keys == shared_keys
+    len(shared_keys) == 86
+    and staged_keys == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls
+    and applied_keys == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls
+    and all(f'option_slider("{key}"' not in function_body(menu, "draw_lighting") for key in fixed_light_amounts)
     and set(re.findall(r'\bfind_option\("([\w.]+)"', menu)) <= shared_keys,
-    "the menu must stage every shared option, apply every one it staged and name no key the table lacks",
+    "the menu stages editable options and keeps the fixed lighting amounts out of its controls",
+)
+require(
+    "gpu_geometry_correction_set(!replay || settings.geometry_correction)" in menu
+    and "(!replay || settings.perspective_textures) && gpu_geometry_correction_enabled()" in menu
+    and "gl_renderer_set_gap_fill(!replay || settings.gap_filling)" in menu
+    and "gl_renderer_set_world_depth(!replay || settings.depth_sorted_world)" in menu
+    and "apply_smooth_turn(true)" in menu
+    and "disruptor_mouse_aim_set_enabled(mouse_aim ? 1 : 0)" in menu,
+    "geometry improvements and smooth turning apply at normal startup with mouse input still under its own switch",
+)
+require(
+    "#if DISRUPTOR_DEV_TOOLS\n    float place[4];\n    const int mission = gl_renderer_ddgi_sun_get(place);\n"
+    in function_body(menu, "draw_lighting")
+    and "gl_renderer_ddgi_sun_set_mission(mission, sun_now);" in function_body(menu, "draw_lighting")
+    and "mark_sun(mission, amounts);" in function_body(menu, "draw_lighting")
+    and "g_preferences.pending.sky_light_offsets[mission] = {amounts[0], amounts[1]};"
+    in function_body(menu, "mark_sun")
+    and "settings.sky_light_offsets[mission] = offset;" in function_body(menu, "merge_dirty_preferences"),
+    "the developer light controls stage and save their changes under the displayed mission",
 )
 require(
     'void mark_vsync(int value) { mark("video.vsync", value + 1); }\n' in menu
@@ -995,8 +1035,14 @@ require(
     STAGED in menu
     and "    return g_preferences.changed.contains(find_option(key));\n" in menu
     and "    std::set<const Option *> changed;\n" in menu
-    and "        return !changed.empty() || language_disc_changed ||\n               diagnostic_view_changed;\n" in menu
-    and "        changed.clear();\n        language_disc_changed = diagnostic_view_changed = false;\n" in menu
+    and "        return !changed.empty() || !pending.sky_light_offsets.empty() ||\n"
+    "               language_disc_changed || diagnostic_view_changed || menu_size_changed;\n"
+    in menu
+    and "        changed.clear();\n        pending.sky_light_offsets.clear();\n"
+    "        language_disc_changed = diagnostic_view_changed = menu_size_changed = false;\n"
+    in menu
+    and "if (g_preferences.menu_size_changed) settings.settings_menu_size = pending.settings_menu_size;"
+    in function_body(menu, "merge_dirty_preferences")
     and "    if (!g_preferences.dirty()) return true;\n" in function_body(menu, "flush_preferences")
     and "    g_preferences.clean();\n    g_preferences.save_failed = false;\n"
     in function_body(menu, "flush_preferences")
@@ -1006,7 +1052,7 @@ require(
     '        "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/options.cpp"\n'
     '        "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/preferences.cpp"\n'
     in cmake,
-    "a staged change must be an option of the shared table, and a save must write and then forget every one",
+    "a save merges the shared options and the in-game window size into the current file, then clears each dirty flag",
 )
 
 HELPERS = (
@@ -1064,21 +1110,22 @@ drawn_keys = set(re.findall(r'\boption_(?:toggle|slider|list)\("([\w.]+)"', menu
     re.findall(r'find_option\("([\w.]+)"\)->label', menu)
 )
 present = read("src/game/frame/present_rate.cpp")
+automatic_lighting = {"disruptor.probe_lighting", "disruptor.sun_lighting"}
 require(
     HELPERS in menu
     and "bool option_list(const char *key, int *index, size_t skipped = 0);\n" in menu
-    and len(shared_labels) == 81
-    and drawn_keys == shared_keys
+    and len(shared_labels) == len(shared_keys)
+    and drawn_keys == shared_keys - fixed_light_amounts - automatic_lighting - automatic_render_controls
     and not [text for text in [*shared_labels, *shared_choices] if f'"{text}"' in menu + present]
     and "    static constexpr int kScaleCount = 8;\n" in menu
     and '"1x (native)", "2x", "3x", "4x", "5x", "6x", "7x", "8x"' in options
     and '{"4:3", "16:9", "21:9", "32:9", "Match window (up to 32:9)"}' in options
     and '{"Windowed", "Borderless fullscreen", "Exclusive fullscreen"}' in options
-    and '{"Adaptive", "Immediate", "Synchronised"}' in options
+    and '{"Adaptive", "Immediate (Off)", "Synchronised (On)"}' in options
     and '"Sensitivity", 80,\n           "", 5, 2000, Unit::thousandths,' in options
     and '"Vertical sensitivity", 80,\n           "", 5, 2000, Unit::thousandths,' in options
     and '"Master volume", 100,\n           "", 0, 100, Unit::percent,' in options,
-    "the menu must draw every shared option by its key, with the table's label, bounds and choices and none of its own",
+    "the menu must draw each editable option using the table's label, bounds and choices",
 )
 
 RULE = (
@@ -1130,7 +1177,7 @@ table_rows = re.split(
 needing = {}
 for row in table_rows:
     row = row.split("\n};")[0]
-    ending = re.search(r"\b(needs_\w+)(?:, \w+_offered(?:,\s*\"[^\"]*\")?)?\),?\s*$", row)
+    ending = re.search(r"\b(needs_\w+)(?:, (?:\w+_offered|0)(?:,\s*\"[^\"]*\")?)?\),?\s*$", row)
     if ending:
         key = re.search(r'"([\w.]+)"', row)
         assert key is not None
@@ -1140,9 +1187,15 @@ told = set(re.findall(r'key == "([\w.]+)"', function_body(menu, "prerequisite_on
 require(
     RULE in options
     and LIVE in menu
-    and len(needing) == 48
+    and len(needing) == 49
+    and needing["disruptor.field_of_view"] == ["disruptor.geometry_correction"]
     and needing["disruptor.high_precision_camera"] == ["disruptor.mouse_aim", "disruptor.geometry_correction"]
-    and asked == set(needing) - {"video.frame_interpolation_fps"}
+    and asked
+    == set(needing)
+    - {"video.frame_interpolation_fps"}
+    - fixed_light_amounts
+    - automatic_lighting
+    - automatic_render_controls
     and told == {key for keys in needing.values() for key in keys} - {"video.frame_interpolation"}
     and "    if (!enabled) ImGui::BeginDisabled();\n" in function_body(present, "disruptor_present_rate_control")
     and "if (!geometry)" not in menu
@@ -1170,14 +1223,14 @@ def greyed_by_own_rule(source: str, key: str) -> bool:
 
 greyed = asked - {"video.frame_interpolation"}
 require(
-    len(greyed) == 46
+    len(greyed) == 35
     and all(greyed_by_own_rule(menu, key) for key in greyed)
     and not greyed_by_own_rule(
-        menu.replace("    if (!textures_apply) ImGui::BeginDisabled();\n", "    if (false) ImGui::BeginDisabled();\n"),
-        "disruptor.perspective_textures",
+        menu.replace("    if (!fog_applies) ImGui::BeginDisabled();\n", "    if (false) ImGui::BeginDisabled();\n"),
+        "disruptor.fog_shape",
     )
     and not greyed_by_own_rule(
-        menu.replace('applies("disruptor.gap_filling")', 'applies("disruptor.vsync")'), "disruptor.gap_filling"
+        menu.replace('applies("disruptor.fog_shape")', 'applies("disruptor.vsync")'), "disruptor.fog_shape"
     ),
     "each control that needs something must be drawn inside a disabled block opened by its own rule",
 )
@@ -1209,14 +1262,15 @@ LITERAL = r'"((?:[^"\\]|\\.)*)"'
 shared_hints = [
     "".join(re.findall(LITERAL, pieces))
     for pieces in re.findall(
-        r'\b(?:toggle(?:<[^>]*>)?|choice|slider)\(\s*"[\w.]+",\s*"[^"]+",\s*-?\d+,\s*((?:"(?:[^"\\]|\\.)*"\s*)+)',
+        r'\b(?:toggle(?:<[^>]*>)?|choice|slider)\(\s*"[\w.]+",\s*"[^"]+",\s*'
+        r'(?:-?\d+|PSXRecompV4::\w+),\s*((?:"(?:[^"\\]|\\.)*"\s*)+)',
         options,
     )
 ]
 written = "".join(re.findall(LITERAL, menu + present))
 require(
     HINT in read("src/game/ui/hint.h")
-    and len(shared_hints) == 81
+    and len(shared_hints) == len(shared_keys)
     and all(not text or 20 <= len(text) <= 240 for text in shared_hints)
     and not [text for text in shared_hints if text and text[:32] in written]
     and "Also needs Exact-provenance geometry"

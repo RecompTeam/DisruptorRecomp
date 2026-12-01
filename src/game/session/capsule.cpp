@@ -22,6 +22,8 @@
 
 #ifndef DISRUPTOR_CAPSULE_NO_HOST
 #include "cdrom.h"
+#include "config_loader.h"
+#include "game/settings/retail_options.h"
 #include "gpu.h"
 #include "gpu_gl_renderer.h"
 #include "gpu_presentation.h"
@@ -40,6 +42,7 @@ extern "C" double disruptor_mouse_vertical_pitch(void);
 extern "C" void disruptor_mouse_set_vertical_pitch(double pitch);
 extern "C" const char *psx_host_user_settings_path(void);
 extern "C" int psx_netplay_active(void);
+extern "C" int gl_renderer_smooth_fade(void);
 extern "C" int gl_renderer_snap_shown(int width);
 extern "C" int gl_renderer_snap_shown_async(int width);
 extern "C" void gl_renderer_snap_cancel(void);
@@ -732,8 +735,20 @@ bool keep_settings() {
     std::error_code failed;
     const char *settings = psx_host_user_settings_path();
     if (!settings || !fs::exists(from_utf8(settings), failed)) return false;
-    fs::copy_file(from_utf8(settings), g_capsule.made / "settings.toml", fs::copy_options::overwrite_existing, failed);
-    return !failed;
+    const fs::path copy = g_capsule.made / "settings.toml";
+    if (!fs::copy_file(from_utf8(settings), copy, fs::copy_options::overwrite_existing, failed)) return false;
+    auto recorded = PSXRecompV4::load_user_settings(copy);
+    if (recorded.parse_error) return true;
+    const bool add_sway = !recorded.has_camera_sway;
+    const bool smooth_fade = gl_renderer_smooth_fade() != 0;
+    const bool update_fade = recorded.has_smooth_fade && recorded.smooth_fade != smooth_fade;
+    if (!add_sway && !update_fade) return true;
+    if (add_sway) {
+        recorded.has_camera_sway = true;
+        recorded.camera_sway = disruptor::retail_options::get(disruptor::retail_options::Control::sway);
+    }
+    if (update_fade) recorded.smooth_fade = smooth_fade;
+    return PSXRecompV4::save_user_settings(copy, recorded);
 }
 
 /* Writes what was recorded. Its last frame is there for its memory alone: a replay ends on it. */

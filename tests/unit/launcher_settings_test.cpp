@@ -70,9 +70,10 @@ void table() {
         if (one.kind == Kind::choice && one.highest < static_cast<int>(one.choices.size()) - 1)
             require(std::string_view(one.key) == "disruptor.draw_distance" || std::string_view(one.key) == "disruptor.fog_shape",
                     "only the draw distance and the fog shape offer fewer choices than they name");
-        require(!one.notice || (one.kind == Kind::choice && one.highest < static_cast<int>(one.choices.size()) - 1) ||
+        require(!one.notice || std::string_view(one.key) == "disruptor.multisampling" ||
+                    (one.kind == Kind::choice && one.highest < static_cast<int>(one.choices.size()) - 1) ||
                     (one.kind == Kind::toggle && one.highest == 0),
-                "a notice stands only beside choices that are not all offered, or a switch held off");
+                "a notice describes limited choices, a disabled switch or the cost of anti-aliasing");
         if (one.kind == Kind::toggle) require(one.initial == 0 || one.initial == 1, "a toggle starts as neither");
         for (const char* need : one.needs)
             require((option(need).kind == Kind::toggle || option(need).kind == Kind::choice) && &option(need) != &one,
@@ -227,6 +228,33 @@ void draw_distance_list() {
     require(stored(farther, list) == 0, "a longer distance saved by an older build starts at the original");
 }
 
+void field_of_view_in_degrees(const fs::path& folder) {
+    const Option& slider = option("disruptor.field_of_view");
+    require(slider.kind == Kind::slider && slider.unit == Unit::degrees &&
+                slider.lowest == 81 && slider.initial == 90 && slider.highest == 103,
+            "FoV offers horizontal degrees from 81 to 103 with an original view of 90");
+    require(disruptor::settings::with_defaults(Settings{}).field_of_view == 100,
+            "the default angle uses the original projection");
+
+    const fs::path path = folder / "fov.toml";
+    write(path, "[disruptor]\nfield_of_view = 110\n");
+    SettingsFile file(path, folder);
+    require(file.load() && file.shown(slider) == 96, "legacy percentages display as the camera's rounded angle");
+    require(file.set(option("audio.master_volume"), 70) && has(path, "field_of_view = 110"),
+            "saving another setting preserves the legacy FoV percentage exactly");
+
+    for (int degrees = slider.lowest; degrees <= slider.highest; ++degrees) {
+        Settings staged;
+        slider.set(staged, degrees);
+        require(slider.saved(staged) && slider.get(staged) == degrees, "every selectable FoV round-trips in the menu");
+    }
+    for (const auto& [degrees, percent] : {std::pair{81, 85}, std::pair{90, 100}, std::pair{103, 125}}) {
+        require(file.set(slider, degrees) && file.load() && file.shown(slider) == degrees &&
+                    has(path, "field_of_view = " + std::to_string(percent)),
+                "the endpoint and original angles persist as compatible percentages");
+    }
+}
+
 void fog_shape_list() {
     const Option& list = option("disruptor.fog_shape");
     require(list.kind == Kind::choice && list.initial == 0 && list.choices.size() == 3 && list.needs.size() == 1 &&
@@ -297,11 +325,8 @@ void described() {
             "the number keys pick no weapon until their option is on");
     const Option& use = *find_option("disruptor.psionic_keys_use");
     require(use.kind == Kind::toggle && use.initial == 0 && stored(settings, use) == 0 && use.needs.size() == 1 &&
-                std::string_view(use.needs[0]) == "disruptor.number_keys" && !experimental(use),
+                std::string_view(use.needs[0]) == "disruptor.number_keys",
             "a power's key only picks the power at first, and uses it only under the weapon and psionic keys");
-    require(experimental(wheels) && !experimental(numbers) && !experimental(*find_option("disruptor.vertical_look")) &&
-                !experimental(*find_option("disruptor.modern_controls")),
-            "the wheels carry the experimental tag, the vertical look, the number keys and the scheme do not");
     require(logging.kind == Kind::toggle && logging.initial == 0 && stored(settings, logging) == 0 && stored(settings, volume) == 100,
             "an option the file does not name has a fresh installation's value, and the detailed log starts off");
     logging.set(settings, 1);
@@ -327,16 +352,26 @@ void placements() {
         require(static_cast<size_t>(row.page) < page_labels().size(), "a row is on no page");
     }
     require(placed.size() == options().size(), "an option is on no page");
-    require(page_labels().size() == 7 && std::wstring_view(page_labels()[5]) == L"Troubleshooting" &&
-                std::wstring_view(page_labels()[6]) == L"Achievements",
-            "the sixth page is Troubleshooting and the last Achievements");
+    for (const char* key : {"disruptor.air_light", "disruptor.air_open", "disruptor.air_haze", "disruptor.air_sun",
+                            "disruptor.air_lamps", "disruptor.air_shots", "disruptor.sun_turn", "disruptor.sun_raise",
+                            "disruptor.probe_lighting", "disruptor.sun_lighting"})
+        require(placed.contains(key) && !row_shown(key), "lighting authoring controls stay off the launcher pages");
+    require(row_shown("disruptor.shot_lights") && row_shown("disruptor.dynamic_shadows"),
+            "the ordinary lighting switches remain available");
+    require(!row_shown("disruptor.render_thread"), "the render thread starts automatically without a launcher switch");
+    std::vector<std::string_view> display;
+    for (const auto& row : layout())
+        if (row.page == Page::display && row_shown(row.key)) display.emplace_back(row.key);
+    require(display == std::vector<std::string_view>{"video.fullscreen", "video.vsync", "disruptor.resolution", "video.aspect_ratio",
+                                                     "video.supersampling", "disruptor.hud_scale", "disruptor.dynamic_resolution"},
+            "VSync follows Display mode and the HUD and dynamic resolution are the last display controls");
+    constexpr std::wstring_view pages[] = {L"Display", L"Enhancements", L"Controls", L"Movies", L"Audio",
+                                           L"Experimental", L"Troubleshooting", L"Achievements"};
+    require(std::ranges::equal(page_labels(), pages, {}, [](const wchar_t* label) { return std::wstring_view(label); }),
+            "Movies sits between Controls and Audio in the launcher");
     for (const auto& row : layout())
         require((std::string_view(row.key) == "disruptor.detailed_logging") == (row.page == Page::troubleshooting),
                 "the Troubleshooting page holds the detailed log's switch and nothing else");
-    for (int page = 0; page < static_cast<int>(page_labels().size()); ++page)
-        require(page_rows_shown(static_cast<Page>(page), true) &&
-                    page_rows_shown(static_cast<Page>(page), false) == (static_cast<Page>(page) != Page::experimental),
-                "a developer build shows every page's rows, a release all but Experimental's");
     require(wide("caf\xC3\xA9") == L"café" && wide("").empty(), "an option's text is read as UTF-8");
     require(wide("a\xFF" "b\xC3") == L"a\uFFFDb\uFFFD" && wide("\xE0\x80\x80") == L"\uFFFD\uFFFD\uFFFD" &&
                 wide("\xED\xA0\x80") == L"\uFFFD\uFFFD\uFFFD",
@@ -378,17 +413,29 @@ void placements() {
                 "the Mouse look rows stand in the agreed order and depths, the crosshair's style under Crosshair");
     require(aim_row + std::size(mouse_look) < rows.size() && rows[aim_row + std::size(mouse_look)].depth == 0,
             "and no other row hangs at their end");
-    std::vector<std::string> enhancements;
-    for (const auto& row : rows)
+    std::vector<std::string_view> enhancements, movies, experimental;
+    for (const auto& row : rows) {
         if (row.page == Page::enhancements) enhancements.emplace_back(row.key);
-    require(enhancements.size() == 18 && enhancements.front() == "disruptor.frame_unlock" && rows[8].group &&
-                std::string_view(rows[8].key) == "disruptor.frame_unlock",
-            "Enhancements opens with its frame rate group, 60 FPS gameplay first");
+        if (row.page == Page::movies) movies.emplace_back(row.key);
+        if (row.page == Page::experimental && row_shown(row.key)) experimental.emplace_back(row.key);
+    }
+    require(enhancements.size() >= 3 && enhancements[0] == "disruptor.frame_unlock" &&
+                enhancements[1] == "video.frame_interpolation" && enhancements[2] == "video.frame_interpolation_fps",
+            "Enhancements opens with 60 FPS gameplay and In-between frames");
+    require(at("disruptor.camera_sway") == at("disruptor.draw_distance") + 1,
+            "Camera sway follows Draw distance");
+    require(movies == std::vector<std::string_view>{"disruptor.movie_filter", "disruptor.movie_fill"},
+            "Movies holds the filter and screen filling controls");
+    require(experimental == std::vector<std::string_view>{"disruptor.field_of_view", "disruptor.shot_lights",
+                                                           "disruptor.dynamic_shadows", "disruptor.selection_wheels"},
+            "Experimental shows the player controls with Weapon and psionic wheels last");
 }
 
 void absent(const fs::path& folder) {
     SettingsFile settings(folder / "none" / "settings.toml");
     require(settings.load() && settings.readable(), "a missing file must read as defaults");
+    require(settings.shown(option("disruptor.crosshair_size")) == 70 && Settings{}.crosshair_size == 70,
+            "a new profile uses a 70 percent crosshair in the launcher and the game");
     for (const auto& one : options()) {
         if (std::string_view(one.key) == "video.frame_interpolation_fps") continue;
         require(settings.shown(one) == one.initial, "a missing key must show what a new installation has");
@@ -479,6 +526,7 @@ void second_keys_saved(const fs::path& folder) {
 void round_trip(const fs::path& folder) {
     const fs::path file = folder / "settings.toml";
     for (const auto& one : options()) {
+        if (!row_shown(one.key)) continue;
         SettingsFile settings(file);
         settings.set_display_rate(240.0);
         require(settings.load(), "the file must load");
@@ -505,6 +553,7 @@ void whole_range(const fs::path& folder) {
     settings.set_display_rate(1000.0);
     require(settings.set(option("video.frame_interpolation"), 1), "in-between frames must switch on");
     for (const auto& one : options()) {
+        if (!row_shown(one.key)) continue;
         const int highest = settings.highest(one);
         const int step = one.kind == Kind::slider ? highest - one.lowest : 1;
         for (int value = one.lowest; value <= highest; value += step) {
@@ -526,49 +575,38 @@ void whole_range(const fs::path& folder) {
 void dependants(const fs::path& folder) {
     const fs::path file = folder / "settings.toml";
     SettingsFile settings(file);
-    const Option& geometry = option("disruptor.geometry_correction");
-    const Option& textures = option("disruptor.perspective_textures");
     const Option& frames = option("video.frame_interpolation");
     const Option& rate = option("video.frame_interpolation_fps");
-    require(settings.set(geometry, 1) && settings.shown(textures) == 1, "switching a toggle on must leave its dependants");
-    require(settings.set(frames, 1) && settings.applies(textures) && settings.applies(frames) && settings.applies(rate),
-            "rows apply while what they need is on");
-    require(settings.set(geometry, 0), "geometry must switch off");
-    require(settings.shown(textures) == 1 && settings.shown(frames) == 1 && !settings.applies(textures) &&
-            !settings.applies(frames) && !settings.applies(rate), "what needs geometry greys out and keeps its value");
-    require(!has(file, "perspective_textures = false") && has(file, "frame_interpolation = true"),
-            "and nothing is written for it");
-    require(settings.set(geometry, 1) && settings.shown(textures) == 1 && settings.applies(textures) &&
-            settings.applies(frames) && settings.applies(rate), "switching geometry back on brings every row back as it was");
+    write(file, "[video]\nframe_interpolation = true\n\n[disruptor]\ngeometry_correction = false\n"
+                "perspective_textures = false\ngap_filling = false\ndepth_sorted_world = false\nhigh_precision_camera = false\n"
+                "smooth_fade = false\n");
+    require(settings.load(), "older options still load");
+    const std::string old_values = read(file);
+    for (const char* key : {"disruptor.geometry_correction", "disruptor.perspective_textures", "disruptor.gap_filling",
+                            "disruptor.depth_sorted_world", "disruptor.smooth_fade"}) {
+        const Option& fixed = option(key);
+        require(!row_shown(key) && settings.shown(fixed) == 1 && !settings.set(fixed, 0),
+                "geometry improvements are active even when an old file switched them off");
+    }
+    require(settings.shown(frames) == 1 && settings.applies(frames) && settings.applies(rate) && read(file) == old_values,
+            "older values leave the geometry dependencies available and are not rewritten");
     const Option& aim = option("disruptor.mouse_aim");
     const Option& smooth = option("disruptor.high_precision_camera");
     const Option& vertical = option("disruptor.vertical_look");
     const Option& crosshair = option("disruptor.crosshair");
-    const Option& gaps = option("disruptor.gap_filling");
-    const Option& by_depth = option("disruptor.depth_sorted_world");
     const Option& occlusion = option("disruptor.ambient_occlusion");
     const Option& reach = option("disruptor.occlusion_reach");
-    require(settings.set(aim, 1) && settings.set(smooth, 1) && settings.applies(smooth) && settings.set(aim, 0) &&
-            settings.shown(smooth) == 1 && !settings.applies(smooth) && has(file, "high_precision_camera = true"),
-            "smooth turning needs mouse aim and keeps its value without it");
-    require(settings.set(aim, 1) && settings.set(geometry, 0) && !settings.applies(smooth) && settings.shown(smooth) == 1 &&
-            settings.set(geometry, 1) && settings.applies(smooth), "and geometry, and comes back with both");
+    require(!row_shown(smooth.key) && !settings.set(smooth, 0) && settings.set(aim, 1) && settings.shown(smooth) == 1 &&
+                settings.set(aim, 0) && settings.shown(smooth) == 0 && settings.set(aim, 1) && settings.shown(smooth) == 1 &&
+                has(file, "high_precision_camera = false"),
+            "smooth turning follows mouse turning independently of the stored legacy choice");
     require(settings.set(vertical, 1) && settings.shown(crosshair) == 1 && settings.set(aim, 0) && settings.shown(vertical) == 1 &&
                 settings.shown(crosshair) == 1 && !settings.applies(vertical) && !settings.applies(crosshair) &&
                 settings.set(aim, 1) && settings.applies(crosshair) && !has(file, "vertical_look = false") &&
                 !has(file, "crosshair = false"),
             "Mouse turning off and on again leaves Vertical mouse look and the crosshair as they were");
-    require(settings.set(gaps, 1) && settings.set(by_depth, 1) && settings.set(occlusion, 1) && settings.applies(gaps) &&
-                settings.applies(by_depth) && settings.applies(reach),
-            "the new rows apply with geometry on");
-    require(settings.set(geometry, 0) && settings.shown(gaps) == 1 && settings.shown(by_depth) == 1 &&
-                settings.shown(occlusion) == 1 && !settings.applies(gaps) && !settings.applies(reach),
-            "and keep their values with it off");
-    require(settings.set(geometry, 1) && settings.set(occlusion, 1) && settings.applies(reach) && settings.set(occlusion, 0) &&
+    require(settings.set(occlusion, 1) && settings.applies(reach) && settings.set(occlusion, 0) &&
             !settings.applies(reach), "the occlusion's sliders need its switch");
-    write(file, "[video]\nframe_interpolation = true\n\n[disruptor]\ngeometry_correction = false\n");
-    require(settings.load() && settings.shown(frames) == 1 && !settings.applies(frames) && !settings.applies(rate),
-            "a row whose need does not apply itself does not apply either");
     const std::string before = read(file);
 #ifdef _WIN32
     const fs::path locked = file;
@@ -576,14 +614,14 @@ void dependants(const fs::path& folder) {
     const fs::path locked = file.parent_path();  // a rename replaces a read-only file here: the folder refuses it
 #endif
     fs::permissions(locked, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
-    const bool written = settings.set(geometry, 1);
+    const bool written = settings.set(frames, 0);
     fs::permissions(locked, fs::perms::owner_write, fs::perm_options::add);
 #ifdef _WIN32
     const bool refusable = true;
 #else
     const bool refusable = geteuid() != 0;  // root writes into any folder, so there this save cannot be made to fail
 #endif
-    require(!refusable || (!written && settings.readable() && settings.shown(geometry) == 0 && read(file) == before),
+    require(!refusable || (!written && settings.readable() && settings.shown(frames) == 1 && read(file) == before),
             "a save that fails must be reported and must not be shown as done");
     fs::remove(file);
 }
@@ -591,15 +629,36 @@ void dependants(const fs::path& folder) {
 void reset_to_new(const fs::path& folder) {
     const fs::path file = folder / "settings.toml";
     SettingsFile settings(file);
+    const auto& sway = option("disruptor.camera_sway");
+    require(sway.choices.size() == 3 && std::string_view(sway.choices[0]) == "Normal" &&
+                std::string_view(sway.choices[1]) == "Light" && std::string_view(sway.choices[2]) == "Off" &&
+                settings.shown(sway) == 1,
+            "Camera sway shows Normal, Light and Off, starting at Light");
+    Settings old_normal;
+    old_normal.has_camera_sway = true;
+    old_normal.camera_sway = PSXRecompV4::kDisruptorSwayNormal;
+    require(stored(old_normal, sway) == 0, "an existing Normal value keeps its meaning");
     require(settings.set(option("disruptor.hud_scale"), 60) && settings.set(option("audio.master_volume"), 30) &&
-                settings.set(option("disruptor.geometry_correction"), 0) && settings.set(option("video.aspect_ratio"), 1),
+                settings.set(option("disruptor.facing_sprites"), 1) && settings.set(option("video.aspect_ratio"), 1) &&
+                settings.set(option("disruptor.music_volume"), 7) && settings.set(option("disruptor.sound_volume"), 0) &&
+                settings.set(sway, 2),
             "changes must be saved");
 
     require(settings.choose_language_disc(french) && settings.reset(Page::display), "a reset must be saved");
     require(settings.shown(option("disruptor.hud_scale")) == option("disruptor.hud_scale").initial &&
                 settings.shown(option("video.aspect_ratio")) == option("video.aspect_ratio").initial &&
-                settings.shown(option("audio.master_volume")) == 30 && settings.shown(option("disruptor.geometry_correction")) == 0,
+                settings.shown(option("audio.master_volume")) == 30 && settings.shown(option("disruptor.facing_sprites")) == 1,
             "a reset of one page leaves the other pages as they were");
+    require(has(file, "music_volume = 7") && has(file, "sound_volume = 0") && has(file, "camera_sway = 0") &&
+                settings.shown(option("disruptor.music_volume")) == 7 && settings.shown(option("disruptor.sound_volume")) == 0 &&
+                settings.shown(sway) == 2,
+            "the original audio levels and the Off sway mode survive a different page's reset");
+    const Option& movie_filter = option("disruptor.movie_filter");
+    const Option& movie_fill = option("disruptor.movie_fill");
+    require(settings.set(movie_filter, 0) && settings.set(movie_fill, 0) && settings.reset(Page::movies) &&
+                settings.shown(movie_filter) == movie_filter.initial && settings.shown(movie_fill) == movie_fill.initial &&
+                settings.shown(sway) == 2 && settings.shown(option("audio.master_volume")) == 30,
+            "resetting Movies restores the playback defaults and preserves camera sway and audio");
     for (const auto& row : layout())
         require(settings.reset(row.page), "every page can be reset");
     for (const auto& one : options())
@@ -607,6 +666,16 @@ void reset_to_new(const fs::path& folder) {
                 "every page reset shows what a new installation has");
     require(has(file, "mouse_aim = true") && has(file, "master_volume = 100") && has(file, "frame_interpolation_fps = 0") &&
             settings.language_disc() == french, "a reset writes the page's rows and leaves the language");
+
+    write(file, "[disruptor]\nfield_of_view = 125\ndynamic_shadows = true\nshot_lights = true\n"
+                "air_light = true\nair_haze = 66\nsun_turn = 24\nsun_raise = -12\nsun_lighting = true\n");
+    require(settings.load() && settings.shown(option("disruptor.field_of_view")) == 103 &&
+                settings.shown(option("disruptor.dynamic_shadows")) == 1 && settings.shown(option("disruptor.shot_lights")) == 1 &&
+                settings.reset(Page::experimental) && settings.shown(option("disruptor.field_of_view")) == 90 &&
+                !settings.shown(option("disruptor.dynamic_shadows")) && !settings.shown(option("disruptor.shot_lights")) &&
+                has(file, "sun_lighting = true") && has(file, "air_light = true") &&
+                has(file, "air_haze = 66") && has(file, "sun_turn = 24") && has(file, "sun_raise = -12"),
+            "resetting Experimental switches off the displayed effects and preserves hidden replay settings");
     fs::remove(file);
 }
 
@@ -779,7 +848,15 @@ void log(const fs::path& folder) {
 
 // The game fills in each of its own options the file does not name, and the window shows what it runs with.
 void defaults_filled(const fs::path& folder) {
-    const Settings filled = disruptor::settings::with_defaults(Settings{});
+    const Settings empty;
+    const Settings filled = disruptor::settings::with_defaults(empty);
+    require(!filled.probe_lighting && !filled.dynamic_shadows && !filled.shot_lights && !filled.sun_lighting && !filled.air_light,
+            "experimental lighting starts disabled");
+    require(filled.probe_strength == 100 && filled.shadow_strength == 180 && filled.shadow_fill == 50 &&
+                filled.shadow_underneath == 100 && filled.shot_light_strength == 150,
+            "the lighting controls have the defaults for first use");
+    require(empty.shadow_strength == filled.shadow_strength && empty.shadow_fill == filled.shadow_fill,
+            "the stored settings and option table start with the same shadows");
     for (const auto& one : options()) {
         const bool ours = std::string_view(one.key).starts_with("disruptor.");
         require(one.saved(filled) == ours, "only the game's own options are filled in, the runtime's keep game.toml's");
@@ -806,6 +883,38 @@ void defaults_filled(const fs::path& folder) {
     const Settings half = disruptor::settings::with_defaults(shading);
     require(!half.has_multisampling && half.multisampling == 0 && half.sample_shading,
             "a file naming one half of anti-aliasing keeps it, the other half is off as the list starts");
+}
+
+void fixed_lighting_amounts(const fs::path& folder) {
+    const fs::path file = folder / "old-lighting.toml";
+    const std::string previous = "[disruptor]\nprobe_lighting = false\ndynamic_shadows = true\nshot_lights = true\nsun_lighting = false\n"
+                                 "probe_strength = 150\nshadow_strength = 230\nshadow_fill = 30\n"
+                                 "shadow_underneath = 150\nshot_light_strength = 215\n";
+    write(file, previous);
+    SettingsFile settings(file);
+    require(settings.load(), "a profile with stored lighting amounts still loads");
+    const std::pair<const char*, int> expected[] = {{"disruptor.probe_strength", 100}, {"disruptor.shadow_strength", 180},
+                                                    {"disruptor.shadow_fill", 50}, {"disruptor.shadow_underneath", 100},
+                                                    {"disruptor.shot_light_strength", 150}};
+    for (const auto& [key, amount] : expected) {
+        const Option& control = option(key);
+        require(!row_shown(key) && settings.shown(control) == amount && !settings.set(control, 0),
+                "a fixed amount has no row and resolves to the preset even for an old profile");
+    }
+    require(settings.shown(option("disruptor.probe_lighting")) && settings.shown(option("disruptor.dynamic_shadows")) &&
+                settings.shown(option("disruptor.shot_lights")) && read(file) == previous,
+            "the enabled effects stay available and inspecting the file does not rewrite it");
+    const std::pair<const char*, const char*> dependencies[] = {{"disruptor.shot_lights", "disruptor.probe_lighting"},
+                                                                {"disruptor.dynamic_shadows", "disruptor.sun_lighting"}};
+    for (const auto& [parent, child] : dependencies) {
+        require(settings.applies(option(child)) && settings.shown(option(child)) && !settings.set(option(child), 0),
+                "an enabled parent enables its hidden lighting effect despite an older value");
+        require(settings.set(option(parent), 0) && !settings.applies(option(child)) && !settings.shown(option(child)),
+                "switching the parent off disables the dependent effect");
+        require(settings.set(option(parent), 1) && settings.applies(option(child)) && settings.shown(option(child)),
+                "the dependent effect comes on with the parent");
+    }
+    fs::remove(file);
 }
 
 // The game reads its saves folder from game.toml when settings.toml names none.
@@ -838,20 +947,25 @@ void runtime_defaults() {
 } // namespace
 
 void controls_tabs() {
-    require(std::string_view(kControlsTabs[0]) == "Mouse" && std::string_view(kControlsTabs[1]) == "Gamepad" &&
-                std::string_view(kControlsTabs[2]) == "Weapons" && std::string_view(kControlsTabs[3]) == "Keybindings",
-            "the Controls tabs go Mouse, Gamepad, Weapons, Keybindings");
+    constexpr std::string_view tabs[] = {"Mouse", "Gamepad", "Keybindings"};
+    require(std::ranges::equal(kControlsTabs, tabs, {}, [](const char* label) { return std::string_view(label); }),
+            "the Controls tabs go Mouse, Gamepad, Keybindings");
     require(controls_tab_of("Mouse look") == ControlsTab::mouse && controls_tab_of("Gamepad") == ControlsTab::gamepad &&
-                controls_tab_of("Weapons and psionics") == ControlsTab::weapons && controls_tab_of("Scheme") == ControlsTab::keys,
-            "each group of the Controls page stands on its tab, the scheme on Keybindings");
+                controls_tab_of("Weapons and psionics") == ControlsTab::keys && controls_tab_of("Scheme") == ControlsTab::keys,
+            "the scheme and weapon and psionic controls share the Keybindings tab");
     std::set<ControlsTab> shown;
+    std::vector<std::string_view> bindings;
     ControlsTab tab = ControlsTab::keys;
     for (const auto& row : layout()) {
         if (row.page != Page::controls) continue;
         if (row.group) tab = controls_tab_of(row.group);
         shown.insert(tab);
+        if (tab == ControlsTab::keys) bindings.emplace_back(row.key);
     }
     require(shown.size() == std::size(kControlsTabs), "every tab of the Controls page holds rows");
+    require(bindings == std::vector<std::string_view>{"disruptor.modern_controls", "disruptor.number_keys",
+                                                      "disruptor.psionic_keys_use"},
+            "Keybindings groups direct selection keys after the scheme");
 }
 
 int main() {
@@ -868,6 +982,7 @@ int main() {
         controls_tabs();
         antialiasing_list();
         draw_distance_list();
+        field_of_view_in_degrees(folder);
         fog_shape_list();
         described();
         absent(folder);
@@ -889,6 +1004,7 @@ int main() {
         languages(folder);
         log(folder);
         defaults_filled(folder);
+        fixed_lighting_amounts(folder);
         runtime_defaults();
         std::cout << "Launcher settings, reset, language discs and log tail tests passed\n";
     } catch (const std::exception& error) {

@@ -59,7 +59,7 @@ int main() {
         require(!missing.parse_error && !missing.has_mouse_aim &&
                     !missing.has_selection_wheels && !missing.selection_wheels &&
                     !missing.has_vsync && !missing.has_master_volume &&
-                    !missing.has_audio_muted,
+                    !missing.has_audio_muted && !missing.has_movie_fill && missing.movie_fill,
                 "missing settings must fall through without overrides");
 
         UserSettings written;
@@ -120,6 +120,8 @@ int main() {
         written.frame_unlock = true;
         written.has_skip_intro = true;
         written.skip_intro = true;
+        written.has_movie_fill = true;
+        written.movie_fill = false;
         written.has_movie_filter = true;
         written.movie_filter = 0;
         written.has_mute_in_background = true;
@@ -208,6 +210,7 @@ int main() {
         written.sun_turn = 270;
         written.has_sun_raise = true;
         written.sun_raise = -20;
+        written.sky_light_offsets = {{2, {45, 7}}, {3, {108, -12}}, {5, {0, 0}}};
         written.has_air_light = true;
         written.air_light = false;
         written.has_air_open = true;
@@ -225,6 +228,8 @@ int main() {
         require(!has_temp_sibling(root), "successful save leaked a temp file");
 
         UserSettings loaded = PSXRecompV4::load_user_settings(path);
+        require(loaded.sky_light_offsets == written.sky_light_offsets,
+                "individual sky light offsets, including an explicit zero, survive reload");
         require(!loaded.parse_error, "saved settings failed to parse");
         require(loaded.has_fullscreen && loaded.fullscreen == 2,
                 "fullscreen mode did not round-trip");
@@ -265,6 +270,7 @@ int main() {
                     loaded.perspective_textures &&
                     loaded.has_frame_unlock && loaded.frame_unlock &&
                     loaded.has_skip_intro && loaded.skip_intro &&
+                    loaded.has_movie_fill && !loaded.movie_fill &&
                     loaded.has_movie_filter && loaded.movie_filter == 0 &&
                     loaded.has_mute_in_background && loaded.mute_in_background &&
                     loaded.has_fast_disc_reads && loaded.fast_disc_reads &&
@@ -393,6 +399,18 @@ int main() {
         const UserSettings alone_loaded = PSXRecompV4::load_user_settings(scale_path);
         require(alone_saved && alone_loaded.has_draw_distance && alone_loaded.draw_distance == 150,
                 "a draw distance saved alone did not round-trip");
+        const fs::path menu_path = root / "settings-menu.toml";
+        UserSettings layout;
+        layout.settings_menu_size = {1036, 845};
+        require(PSXRecompV4::save_user_settings(menu_path, layout), "save the settings window's size on its own");
+        require(PSXRecompV4::load_user_settings(menu_path).settings_menu_size == layout.settings_menu_size,
+                "restore both dimensions on the next load");
+        {
+            std::ofstream out(menu_path, std::ios::trunc);
+            out << "[disruptor]\nsettings_menu_size = [0, 845]\n";
+        }
+        require(PSXRecompV4::load_user_settings(menu_path).settings_menu_size == std::array<int, 2>{},
+                "invalid dimensions fall back to the default size");
         for (int dropped : {250, 300}) {
             {
                 std::ofstream out(scale_path, std::ios::trunc);

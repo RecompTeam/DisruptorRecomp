@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <string_view>
 #include <type_traits>
 
@@ -59,6 +60,19 @@ void set_antialiasing(Settings& settings, int index) {
     settings.sample_shading = index > sample_levels;
     settings.multisampling = PSXRecompV4::kDisruptorSampleCounts[settings.sample_shading ? index - sample_levels : index];
 }
+constexpr int fov_minimum_degrees = 81, fov_maximum_degrees = 103;
+constexpr double half_angle_radians_per_degree = std::numbers::pi / 360.0;
+
+int fov_degrees(const Settings& settings) { return field_of_view_degrees(settings.field_of_view); }
+
+void set_fov_degrees(Settings& settings, int degrees) {
+    const int angle = std::clamp(degrees, fov_minimum_degrees, fov_maximum_degrees);
+    const int percent = static_cast<int>(std::lround(
+        PSXRecompV4::kDisruptorFovOriginal * std::tan(angle * half_angle_radians_per_degree)));
+    settings.has_field_of_view = true;
+    settings.field_of_view = std::clamp(percent, PSXRecompV4::kDisruptorFovMinimum, PSXRecompV4::kDisruptorFovMaximum);
+}
+
 int draw_distance(const Settings& settings) {
     const auto found = std::ranges::find(PSXRecompV4::kDisruptorDrawDistances, settings.draw_distance);
     return found == std::end(PSXRecompV4::kDisruptorDrawDistances) ? -1
@@ -109,7 +123,7 @@ template <auto Has, auto Value> void set_thousandths(Settings& settings, int val
 constexpr const char* display_modes[] = {"Windowed", "Borderless fullscreen", "Exclusive fullscreen"};
 constexpr const char* aspects[] = {"4:3", "16:9", "21:9", "32:9", "Match window (up to 32:9)"};
 constexpr const char* scales[] = {"1x (native)", "2x", "3x", "4x", "5x", "6x", "7x", "8x"};
-constexpr const char* vsyncs[] = {"Adaptive", "Immediate", "Synchronised"};
+constexpr const char* vsyncs[] = {"Adaptive", "Immediate (Off)", "Synchronised (On)"};
 constexpr const char* schemes[] = {"Classic", "Modern"};
 constexpr const char* antialiasing_levels[] = {"Off", "2x MSAA", "4x MSAA", "8x MSAA", "2x SSAA", "4x SSAA", "8x SSAA"};
 constexpr const char* texture_filters[] = {"Nearest (original)", "Bilinear", "Trilinear", "Anisotropic 2x",
@@ -156,6 +170,7 @@ constexpr const char* crosshair_shapes[] = {"Dot", "Plus", "Ring"};
 constexpr const char* crosshair_colours[] = {"White", "Green", "Red", "Yellow", "Cyan"};
 constexpr const char* needs_separate[] = {separate_key};
 constexpr const char* needs_smooth_fade[] = {smooth_fade_key};
+constexpr const char* sway_modes[] = {"Normal", "Light", "Off"};
 constexpr const char* needs_number_keys[] = {number_keys_key};
 constexpr const char* popups_key = "disruptor.achievements_popups";
 constexpr const char* needs_popups[] = {popups_key};
@@ -165,6 +180,12 @@ constexpr const char* layout_key = "disruptor.stick_layout";
 constexpr const char* needs_layout[] = {layout_key};
 constexpr const char* needs_layout_and_vertical[] = {layout_key, vertical_key};
 constexpr int default_sensitivity = 80;
+
+// The saved values are ordered Off, Light, Normal.
+int sway_choice(const Settings& settings) { return PSXRecompV4::kDisruptorSwayNormal - settings.camera_sway; }
+void set_sway_choice(Settings& settings, int choice) {
+    write<&Settings::has_camera_sway, &Settings::camera_sway>(settings, PSXRecompV4::kDisruptorSwayNormal - choice);
+}
 
 // A file from before the switch keeps the vertical speed it set where that differs from the horizontal one.
 bool vertical_differs(const Settings& settings) {
@@ -217,14 +238,14 @@ constexpr Option option_list[] = {
            saved<&Settings::has_fullscreen>, read<&Settings::fullscreen>,
            write<&Settings::has_fullscreen, &Settings::fullscreen>),
     choice("video.aspect_ratio", "Aspect ratio", 0,
-           "4:3: the original picture\nWider ratios show more of the world at the sides\nMovies stay 4:3", aspects,
+           "4:3: the original picture\nWider ratios show more of the world at the sides", aspects,
            aspect_saved, aspect, set_aspect),
     choice("video.supersampling", "Internal resolution scale", 3,
            "Higher is sharper\nDoubling the scale makes four times the graphics card's work", scales,
            saved<&Settings::has_supersampling>, scale, set_scale),
     toggle<&Settings::has_dynamic_resolution, &Settings::dynamic_resolution>(
         "disruptor.dynamic_resolution", "Dynamic resolution", 0,
-        "Lowers the internal resolution while the graphics card cannot keep up\nRaises it back to the scale above when it can\n"
+        "Lowers the internal resolution while the graphics card cannot keep up\nReturns to the selected scale when it can\n"
         "Meant for weaker graphics cards, integrated ones above all"),
     choice("disruptor.resolution", "Resolution", 0,
            "An exclusive fullscreen's display mode, the nearest the display has\nAn ordinary window's size\nBorderless fullscreen keeps the desktop's",
@@ -261,6 +282,9 @@ constexpr Option option_list[] = {
         "Enemies, pickups and shots turn to face you instead of the screen\n"
         "Close by they turn less, at your feet not at all\n"
         "Toward the screen's sides they get wider, as walls do", needs_geometry),
+    choice("disruptor.camera_sway", "Camera sway", PSXRecompV4::kDisruptorSwayLight,
+           "How much the view moves while walking",
+           sway_modes, saved<&Settings::has_camera_sway>, sway_choice, set_sway_choice),
     toggle<&Settings::has_smooth_fade, &Settings::smooth_fade>(
         "disruptor.smooth_fade", "Smooth distance fade", 1,
         "Fades walls and floors evenly into the distance\n"
@@ -269,6 +293,9 @@ constexpr Option option_list[] = {
            "Smooth takes away the movies' square blocks and grain",
            movie_filters, saved<&Settings::has_movie_filter>, read<&Settings::movie_filter>,
            write<&Settings::has_movie_filter, &Settings::movie_filter>),
+    toggle<&Settings::has_movie_fill, &Settings::movie_fill>(
+        "disruptor.movie_fill", "Fill the screen", 1,
+        "Scale movies to fill the window while keeping their proportions\nEdges may be cropped"),
     toggle<&Settings::has_ambient_occlusion, &Settings::ambient_occlusion>(
         "disruptor.ambient_occlusion", "Ambient occlusion", 0,
         "Shades corners and the floor under things", needs_geometry),
@@ -353,7 +380,7 @@ constexpr Option option_list[] = {
     choice("disruptor.crosshair_shape", "Crosshair shape", 0, "", crosshair_shapes,
            saved<&Settings::has_crosshair_shape>, read<&Settings::crosshair_shape>,
            write<&Settings::has_crosshair_shape, &Settings::crosshair_shape>, needs_crosshair),
-    slider("disruptor.crosshair_size", "Crosshair size", 100, "", 50, 300, Unit::percent,
+    slider("disruptor.crosshair_size", "Crosshair size", PSXRecompV4::kDisruptorCrosshairSizeDefault, "", 50, 300, Unit::percent,
            saved<&Settings::has_crosshair_size>, read<&Settings::crosshair_size>,
            write<&Settings::has_crosshair_size, &Settings::crosshair_size>, needs_crosshair),
     choice("disruptor.crosshair_colour", "Crosshair colour", 0, "", crosshair_colours,
@@ -397,6 +424,14 @@ constexpr Option option_list[] = {
            "", 0, 100, Unit::percent,
            saved<&Settings::has_master_volume>, read<&Settings::master_volume>,
            write<&Settings::has_master_volume, &Settings::master_volume>),
+    slider("disruptor.music_volume", "Music volume", PSXRecompV4::kDisruptorVolumeDefault,
+           "", 0, PSXRecompV4::kDisruptorVolumeMaximum, Unit::none,
+           saved<&Settings::has_music_volume>, read<&Settings::music_volume>,
+           write<&Settings::has_music_volume, &Settings::music_volume>),
+    slider("disruptor.sound_volume", "Sound volume", PSXRecompV4::kDisruptorVolumeDefault,
+           "Weapons, impacts and other sound effects", 0, PSXRecompV4::kDisruptorVolumeMaximum, Unit::none,
+           saved<&Settings::has_sound_volume>, read<&Settings::sound_volume>,
+           write<&Settings::has_sound_volume, &Settings::sound_volume>),
     choice("disruptor.bass_cut", "Bass", 1,
            "How much deep bass the game's sound keeps, music and movies too\n"
            "Reduced: the deepest rumble is softer\n"
@@ -405,9 +440,9 @@ constexpr Option option_list[] = {
            write<&Settings::has_bass_cut, &Settings::bass_cut>),
     toggle<&Settings::has_mute_in_background, &Settings::mute_in_background>(
         "disruptor.mute_in_background", "Mute in the background", 0,
-        ""),
+        "Mutes the game while its window is out of focus"),
     toggle<&Settings::has_audio_muted, &Settings::audio_muted>("audio.muted", "Mute all audio", 0,
-        ""),
+        "Includes music, sound effects and movie audio"),
     toggle<&Settings::has_achievements, &Settings::achievements>(
         "disruptor.achievements", "Count achievements", 1,
         "Signs in with your RetroAchievements account and counts unlocks\nOff: the account stays signed in"),
@@ -442,37 +477,40 @@ constexpr Option option_list[] = {
 
     choice("disruptor.multisampling", "Anti-aliasing (MSAA / SSAA)", 0,
            "MSAA: smooths polygon edges and the HUD\n"
-           "SSAA: also smooths textures and cut-out outlines\n"
-           "Higher counts cost the graphics card more, SSAA the most",
+           "SSAA: also smooths textures and cut-out outlines",
            antialiasing_levels,
-           antialiasing_saved, antialiasing, set_antialiasing, needs_geometry),
+           antialiasing_saved, antialiasing, set_antialiasing, needs_geometry, 0,
+           "Higher counts cost the graphics card more, SSAA the most"),
     choice("disruptor.texture_filtering", "Texture filtering", 0,
-           "Nearest: the PlayStation's sharp texels\n"
-           "Bilinear: smooth up close\n"
-           "Trilinear: also calms distant floors\n"
-           "Anisotropic: sharper floors at a slant, costs more\n"
-           "xBR: smooth diagonals, crisp pixel art\n"
-           "The HUD and text stay sharp",
+           "Nearest: sharp, visible texture pixels\n"
+           "Bilinear: softens pixel edges\n"
+           "Trilinear: also reduces distant shimmer\n"
+           "Anisotropic: sharp pixels at a slant, costs more\n"
+           "xBR: smooths diagonals and pixel contours",
            texture_filters, saved<&Settings::has_texture_filtering>, read<&Settings::texture_filtering>,
            write<&Settings::has_texture_filtering, &Settings::texture_filtering>, needs_geometry),
     choice("disruptor.draw_distance", "Draw distance", 0,
            "How far walls, enemies and pickups are drawn",
            draw_distances, saved<&Settings::has_draw_distance>, draw_distance, set_draw_distance, {}, distances_offered),
+    slider("disruptor.field_of_view", "Field of view", 90,
+           "Horizontal angle at 4:3\n90\xc2\xb0 is the original view",
+           fov_minimum_degrees, fov_maximum_degrees, Unit::degrees,
+           saved<&Settings::has_field_of_view>, fov_degrees, set_fov_degrees, needs_geometry),
     toggle<&Settings::has_probe_lighting, &Settings::probe_lighting>(
-        "disruptor.probe_lighting", "Probe lighting", 0,
-        "Light from shots and blasts bounces off the walls round them\nNeeds Light from shots and blasts", needs_geometry_shots),
+        "disruptor.probe_lighting", "Bounced light", 0,
+        "Light from shots and blasts bounces off nearby surfaces", needs_geometry_shots),
     slider("disruptor.probe_strength", "Probe light strength", 100,
            "", 0, 200, Unit::percent,
            saved<&Settings::has_probe_strength>, read<&Settings::probe_strength>,
            write<&Settings::has_probe_strength, &Settings::probe_strength>, needs_probes),
     toggle<&Settings::has_dynamic_shadows, &Settings::dynamic_shadows>(
         "disruptor.dynamic_shadows", "Dynamic shadows", 0,
-        "Enemies, bodies and pickups cast shadows from the level's lights\nA soft shadow under each of them",
+        "Enemies, bodies and pickups cast shadows from the level's lights\nIncludes sunlight and moonlight where available",
         needs_geometry),
-    slider("disruptor.shadow_strength", "Shadow strength", 200, "How dark the shadows from the level's lights are", 0, 400,
+    slider("disruptor.shadow_strength", "Shadow strength", 180, "How dark the shadows from the level's lights are", 0, 400,
            Unit::percent, saved<&Settings::has_shadow_strength>, read<&Settings::shadow_strength>,
            write<&Settings::has_shadow_strength, &Settings::shadow_strength>, needs_shadows),
-    slider("disruptor.shadow_fill", "Light in shadows", 30,
+    slider("disruptor.shadow_fill", "Light in shadows", 50,
            "How much of the level's even light stays in a lamp's shadow\nLower makes the shadows darker", 0, 100,
            Unit::percent, saved<&Settings::has_shadow_fill>, read<&Settings::shadow_fill>,
            write<&Settings::has_shadow_fill, &Settings::shadow_fill>, needs_shadows),
@@ -480,24 +518,25 @@ constexpr Option option_list[] = {
            Unit::percent, saved<&Settings::has_shadow_underneath>, read<&Settings::shadow_underneath>,
            write<&Settings::has_shadow_underneath, &Settings::shadow_underneath>, needs_shadows),
     toggle<&Settings::has_shot_lights, &Settings::shot_lights>(
-        "disruptor.shot_lights", "Light from shots and blasts", 0, "Shots, impacts and blasts light the walls, the floor and enemies",
+        "disruptor.shot_lights", "Light from shots and blasts", 0,
+        "Shots, impacts and blasts light nearby surfaces and bounce light off them",
         needs_geometry),
     slider("disruptor.shot_light_strength", "Light strength", 150, "", 0, 400,
            Unit::percent, saved<&Settings::has_shot_light_strength>, read<&Settings::shot_light_strength>,
            write<&Settings::has_shot_light_strength, &Settings::shot_light_strength>, needs_shots),
     toggle<&Settings::has_sun_lighting, &Settings::sun_lighting>(
-        "disruptor.sun_lighting", "Sun on open levels", 0, "Enemies cast shadows from the sun on open levels\nThe sun is found from each level's own light\nNeeds Dynamic shadows",
+        "disruptor.sun_lighting", "Sky lighting", 0, "Directional sunlight or moonlight on open levels",
         needs_geometry_shadows),
-    slider("disruptor.sun_turn", "Turn the sun", 0, "Round from where the level's light puts it", 0, 360, Unit::degrees,
+    slider("disruptor.sun_turn", "Turn the light", 0, "Horizontal offset from the level's sky light", 0, 360, Unit::degrees,
            saved<&Settings::has_sun_turn>, read<&Settings::sun_turn>,
            write<&Settings::has_sun_turn, &Settings::sun_turn>, needs_sun),
-    slider("disruptor.sun_raise", "Raise the sun", 0, "Up or down from where the level's light puts it", -45, 45, Unit::degrees,
+    slider("disruptor.sun_raise", "Raise the light", 0, "Vertical offset from the level's sky light", -45, 45, Unit::degrees,
            saved<&Settings::has_sun_raise>, read<&Settings::sun_raise>,
            write<&Settings::has_sun_raise, &Settings::sun_raise>, needs_sun),
     toggle<&Settings::has_air_light, &Settings::air_light>(
         "disruptor.air_light", "Light in the air", 0,
         "Sunlight through openings shows in the level's haze\nLamps and shots glow in the air round them\n"
-        "Needs Dynamic shadows, Light from shots and blasts or Sun on open levels",
+        "Needs Dynamic shadows, Light from shots and blasts or Sky lighting",
         needs_geometry),
     toggle<&Settings::has_air_open, &Settings::air_open>(
         "disruptor.air_open", "Haze in the open", 0,
@@ -521,6 +560,13 @@ constexpr Option option_list[] = {
 };
 } // namespace
 
+int field_of_view_degrees(int percent) {
+    const int scale = std::clamp(percent, PSXRecompV4::kDisruptorFovMinimum, PSXRecompV4::kDisruptorFovMaximum);
+    constexpr int reference_focal = PSXRecompV4::kDisruptorReferenceFocalLength;
+    const int focal = PSXRecompV4::disruptor_fov_focal_length(reference_focal, scale);
+    return static_cast<int>(std::lround(std::atan(static_cast<double>(reference_focal) / focal) / half_angle_radians_per_degree));
+}
+
 std::span<const Option> options() { return option_list; }
 
 const Option* find_option(const char* key) {
@@ -537,8 +583,19 @@ bool applies(const Option& option, const std::function<bool(const Option&)>& on)
     });
 }
 
+bool fixed_lighting_amount(std::string_view key) {
+    return key == "disruptor.probe_strength" || key == "disruptor.shadow_strength" || key == "disruptor.shadow_fill" ||
+           key == "disruptor.shadow_underneath" || key == "disruptor.shot_light_strength";
+}
+
+bool always_enabled(std::string_view key) {
+    return key == "disruptor.render_thread" || key == "disruptor.geometry_correction" ||
+           key == "disruptor.perspective_textures" || key == "disruptor.gap_filling" ||
+           key == "disruptor.depth_sorted_world" || key == smooth_fade_key;
+}
+
 int stored(const Settings& settings, const Option& option) {
-    if (!option.saved(settings)) return option.initial;
+    if (fixed_lighting_amount(option.key) || !option.saved(settings)) return option.initial;
     const int value = option.get(settings);
     return (option.kind == Kind::choice || option.kind == Kind::toggle) && value > option.highest ? option.initial : value;
 }

@@ -92,7 +92,7 @@ void disruptor::sky_grower::look(const sky::Cells &cells, uint32_t clut_x, uint3
             if (revision != g_revision) {
                 g_revision = revision;
                 const disruptor::sky_look::Look look = disruptor::sky_look::look(picture.hash);
-                gpu_sky_look(look.size_per_mille, look.smooth ? 1 : 0);
+                gpu_sky_look(look.size_per_mille, static_cast<int>(look.sampling));
                 gpu_sky_extension(0, 0, 0, nullptr);
                 const int32_t rows = disruptor::sky_look::grown_rows(look, extension::kRows);
                 g_grower.ask({revision, std::move(picture), palette, rows});

@@ -1,0 +1,23 @@
+diff --git a/runtime/include/gpu_vk_renderer.h b/runtime/include/gpu_vk_renderer.h
+index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..ad798ee042f474eb144d1b7dfe625b403396c2ce 100644
+--- a/runtime/include/gpu_vk_renderer.h
++++ b/runtime/include/gpu_vk_renderer.h
+@@ -12,6 +12,9 @@
+  *
+  * The backend supplies its vtable through vk_backend_get() (NULL until a context
+  * is created and the pipeline is ready). */
++
++#include <stdint.h>
++#include "display_scanout.h"
+ 
+ struct SDL_Window;
+ 
+@@ -38,7 +41,7 @@
+ /* Present an ARGB8888 image as a letterboxed quad (24-bit FMV frames and the
+  * display-disabled clear). force_4_3 pillarboxes at native 4:3. */
+ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
+-                             int linear, int force_4_3);
++                             int linear, int force_4_3, const PsxMovieArea *movie_fill);
+ void vk_renderer_present_blank(void);
+ 
+ /* Sync the GPU VRAM image down into the CPU VRAM mirror (screenshots, debug

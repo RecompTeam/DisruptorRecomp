@@ -11,6 +11,17 @@ TEXT_OFFSET = 0x800
 # The shot draw: a sector's first shot into $s3, its kind, the kind's description, its stage picking the hit's frame,
 # the effect funnel's projection and its two packets, and the next shot into $s3 at the loop's end.
 RETAIL_INSTRUCTIONS = {
+    0x800297D4: 0xA242003C,  # The new animation frame reloads the timer before checking its shot.
+    0x800297DC: 0x8E820084,
+    0x800229A8: 0x2C42000C,  # Only player kinds can take the actor-impact path for this class.
+    0x800229AC: 0x144000D2,
+    0x800229B0: 0x34020001,
+    0x80023270: 0x34020006,  # A hit on the player returns 6.
+    0x8002E524: 0x2542000C,  # Player weapon kinds start at 12.
+    0x8002F068: 0x14C20006,
+    0x8002F074: 0xA222001D,  # Result 6 writes stage 1.
+    0x8002F084: 0x14C20006,
+    0x8002F090: 0xA222001D,  # Result 5 for player shots also writes stage 1.
     0x8003C03C: 0x8C337BF4,
     0x8003C04C: 0x9262001A,
     0x8003C060: 0x8C236DE8,
@@ -36,6 +47,7 @@ depth = read("src/game/render/sprite_depth.cpp")
 gpu = read("psxrecomp/runtime/src/gpu.c")
 ddgi = read("psxrecomp/runtime/src/gpu_ddgi.c.inc")
 scene = read("psxrecomp/runtime/src/gpu_ddgi_scene.c.inc")
+presenter = read("psxrecomp/runtime/src/gpu_gl_ddgi.c.inc")
 
 require(
     "    disruptor_unit_test(disruptor_shot_lights tests/unit/disruptor_shot_lights_test.cpp" in cmake
@@ -53,11 +65,21 @@ require(
     "the effect funnel's packet reads the shot's kind and description where the draw holds them",
 )
 require(
-    "if (t && t->stamp == (uint32_t)s_frame_count && gain > 0.0f) t->light = gain;" in gpu
-    and "    t->light = t->ground = t->reach = 0.0f;\n" in gpu
-    and "card->light = tag->light > 0.0f ? tag->light : 1.0f;" in ddgi
+    "if (t && t->stamp == (uint32_t)s_frame_count && gain >= 0.0f) t->light = gain;" in gpu
+    and "    t->light = 1.0f;\n" in gpu
+    and "card->light = tag->light;" in ddgi
+    and "if (card->light <= 0.0f || (card->flags & 12)" in scene
     and "* area * card->light;" in scene,
     "the gain goes with the sprite's tag to its card and into its lamp's power, which sets the reach too",
+)
+require(
+    "    ddgi_scene_dynamic_lamps(list, &camera, eye, scene);\n    ddgi_scene_muzzles(list, eye, scene);" in scene
+    and "    const int room = GPU_DDGI_DYNAMIC_LAMPS - scene->lamps;" in scene
+    and "    const int room = GPU_DDGI_LAMPS - scene->lamps;" in presenter
+    and "        ddgi_level_lamps(now);\n        for (int i = 0; s_ddgi_lamps && i < now->scene.muzzles" in presenter
+    and "now->scene.lamps < GPU_DDGI_RENDER_LAMPS; ++i)\n" in presenter
+    and "            now->scene.lamp[now->scene.lamps++] = now->scene.muzzle[i];" in presenter,
+    "enemy muzzle flashes respect the dynamic limit and have two upload slots after fitted lamps",
 )
 
 image_path = ROOT / "input" / "SLUS_002.24"

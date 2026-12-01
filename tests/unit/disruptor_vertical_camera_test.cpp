@@ -1,4 +1,7 @@
 #include "cpu_state.h"
+#include "game/input/menu_rows.h"
+#include "game/input/weapon_list.h"
+#include "game/session/streamed_reads.h"
 #include "mod_plugins.h"
 
 #include <algorithm>
@@ -19,9 +22,11 @@ std::uint32_t g_registered_address = 0;
 std::array<PSXModFunctionEntryCallback, 8> g_combat_callbacks{};
 bool g_game_started = false;
 bool g_netplay = false;
+bool g_front_end = false;
 int g_gte_writes = 0;
 int g_projection_writes = 0;
 double g_projection_center = 120.0;
+double g_projection_focal_scale = 1.0;
 std::vector<std::uint32_t> g_guest_writes;
 int g_failures = 0;
 
@@ -90,6 +95,8 @@ int psx_mod_game_started(void) {
     return g_game_started ? 1 : 0;
 }
 
+int disruptor_front_end_shown(void) { return g_front_end ? 1 : 0; }
+
 int psx_mod_register_instruction_plugin(const char *id, std::uint32_t address, std::uint32_t opcode,
                                         PSXModFunctionEntryCallback callback) {
     constexpr std::array<std::uint32_t, 8> sites{0x8003CE3Cu, 0x8002EB58u, 0x80022934u, 0x8002DFE0u,
@@ -147,6 +154,10 @@ void gpu_geometry_camera_projection_center_y_set(double center_y) {
 }
 
 double gpu_geometry_camera_projection_center_y_get(void) { return g_projection_center; }
+void gpu_geometry_camera_projection_focal_scale_set(double scale) { g_projection_focal_scale = scale; }
+void gpu_geometry_camera_projection_end(void) {}
+int gpu_geometry_correction_enabled(void) { return 1; }
+int gpu_sprite_placement_available(void) { return 1; }
 
 int g_late_tilts = 0;
 double g_late_pitch = 0.0;
@@ -172,6 +183,7 @@ constexpr std::uint32_t kMidMissionContinue = 0x800714E0u;
 void reset_state() {
     g_ram.fill(0);
     g_game_started = false;
+    g_front_end = false;
     g_netplay = false;
     g_ls_replay_active = 0;
     g_ls_mode = 0;
@@ -212,7 +224,7 @@ void test_registration_and_projection() {
     seed_live_game();
     CPUState cpu{};
     activate(&cpu, 10.0);
-    const int expected_center = center_for_pitch(10.0);
+    const int expected_center = center_row(center16_for_pitch(10.0));
     expect(disruptor_vertical_camera_active() == 1,
            "live non-zero pitch activates");
     expect(disruptor_vertical_camera_effective_center_y() == expected_center,
@@ -351,6 +363,33 @@ void test_gameplay_guards() {
     g_renderer_callback(&cpu, kRendererEntry);
     expect(!disruptor_vertical_camera_active(),
            "netplay never activates vertical camera");
+}
+
+void test_field_of_view_behind_mission_menus() {
+    reset_state();
+    seed_live_game();
+    disruptor_field_of_view_set(125);
+    CPUState cpu{};
+    cpu.gte_ctrl[kGteProjectionDistance] = 160u;
+
+    for (const uint8_t scene : {uint8_t{0}, disruptor::weapon_list::kWeaponList,
+                                disruptor::weapon_list::kPsionicList, disruptor::menu_rows::kPaused}) {
+        seed_byte(kSceneMode, scene);
+        g_renderer_callback(&cpu, kRendererEntry);
+        expect(cpu.gte_ctrl[kGteProjectionDistance] == 128u && g_projection_focal_scale == 0.8,
+               "the world uses the configured FoV during play and behind mission menus");
+
+        disruptor_vertical_camera_instruction_hook(
+            &cpu, kRendererRestore, kRendererRestoreOpcode, DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+        expect(cpu.gte_ctrl[kGteProjectionDistance] == 160u && g_projection_focal_scale == 0.8,
+               "returning from the world draw restores guest H and retains the presented world's projection");
+    }
+
+    seed_byte(kSceneMode, 1u);
+    g_renderer_callback(&cpu, kRendererEntry);
+    expect(cpu.gte_ctrl[kGteProjectionDistance] == 160u && g_projection_focal_scale == 1.0,
+           "special renderer mode keeps the retail FoV");
+    disruptor_field_of_view_set(PSXRecompV4::kDisruptorFovOriginal);
 }
 
 void test_cull_widening() {
@@ -496,11 +535,15 @@ void test_free_aim_takes_the_look() {
                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
     expect(projectile_y() == 90, "and so does any scene but play");
     seed_byte(kSceneMode, 0u);
-    seed_byte(kMenuState, kMainMenu);
+    g_front_end = true;
     disruptor_vertical_camera_instruction_hook(&cpu, kNormalProjectileSite, kNormalProjectileOpcode,
                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
     expect(projectile_y() == 90, "and the main menu, which runs in scene mode 0");
-    seed_byte(kMenuState, 0u);
+    g_front_end = false;
+    seed_byte(disruptor::streamed_reads::kPosition, 0x18u);
+    disruptor_vertical_camera_instruction_hook(&cpu, kNormalProjectileSite, kNormalProjectileOpcode,
+                                               DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(projectile_y() == 0, "disc position 18 leaves free aim active in a mission");
     g_netplay = true;
     seed_projectile(300, 400, 90);
     disruptor_vertical_camera_instruction_hook(&cpu, kNormalProjectileSite, kNormalProjectileOpcode,
@@ -787,6 +830,7 @@ int main() {
     test_registration_and_projection();
     test_restore_and_zero_identity();
     test_gameplay_guards();
+    test_field_of_view_behind_mission_menus();
     test_cull_widening();
     test_projectile_alignment();
     test_target_and_drain();

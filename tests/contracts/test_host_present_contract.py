@@ -35,7 +35,9 @@ require(
 )
 require(
     "    if (rth_record_mode()) {" in renderer[renderer.index("void gl_renderer_present_wide_or_vram(") :][:500]
-    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 15)) return;\n" in renderer
+    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 13)) {\n"
+    "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
+    in renderer
     and "        gl_renderer_present_vram(canonical_x, disp_y, w, h, linear, force_4_3);\n" in renderer,
     "gl_renderer_present_wide_or_vram records RTH_PRESENT_WIDE under the render thread, its canonical fallback at the "
     "displayed x, not the wide base",
@@ -90,6 +92,17 @@ def body(text: str, head: str) -> str:
     """A function's whole text, from its head to its closing brace."""
     found = text[text.index(head) :]
     return found[: found.index("\n}\n") + 3]
+
+
+demo = body(read("src/game/host.cpp"), "int psx_game_blank_display(")
+require(
+    "const bool game_blank = psx_game_blank_display() != 0;" in host
+    and "if (di.disabled || game_blank || di.width == 0 || di.height == 0)" in host
+    and "psx_mod_read_byte(game_mode) == 3u" in demo
+    and "psx_mod_read_byte(menu_screen) == 0x10u" in demo
+    and "psx_mod_read_byte(demo_cancel) != 0u" in demo,
+    "the present path clears the whole window from an accepted demo cancel until the game returns to its menu",
+)
 
 
 for function, handoff_return in (

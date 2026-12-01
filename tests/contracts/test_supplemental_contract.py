@@ -103,7 +103,9 @@ flush = between(renderer, "static void flush_tex_batch_now(void) {", "\n}\n")
 require(
     "    const int supp = mirror_depth() ? s_tb_supp : 0;\n" in flush
     and flush.index("        s_draw_supp = supp;\n")
-    < flush.index("        temporal_draw(s_tb, s_tb_identity, nverts, 1, GL_TRIANGLES, semi, s_tb_mask,")
+    < flush.index(
+        "        temporal_draw(s_tb, s_tb_identity, s_tb_fog_origins, nverts, 1, GL_TRIANGLES, semi, s_tb_mask,"
+    )
     < flush.index("        if (supp) supplemental_mark(nverts, semi, 1, supp);\n        s_supp_stencil = supp;\n")
     < flush.index("            if (mirror_depth() && s_crack_fill > 0.0f) tex_batch_outline(nverts, semi);")
     < flush.index("        s_supp_stencil = 0;\n        if (supp) supplemental_mark(nverts, semi, 0, supp);\n")
@@ -215,12 +217,16 @@ require(
     and "+runtime/include/gpu_coverage.h\n" in read("framework/FILES.txt")
     and "disruptor_unit_test(disruptor_gpu_coverage tests/unit/gpu_coverage_test.cpp RUNTIME_HEADERS)\n"
     in read("CMakeLists.txt")
-    and "    if (count > 1) gr_set_column_band(pieces[piece].low, pieces[piece].high, piece == 0);\n" in gpu
+    and "GR_COLUMN_BOTH : GR_COLUMN_MIRROR_ONLY) : GR_COLUMN_NEAR_ONLY;" in gpu
+    and "const int low = count ? pieces[piece].low : -PSX_SUPPLEMENTAL_FAR;" in gpu
+    and "const int high = count ? pieces[piece].high : PSX_SUPPLEMENTAL_FAR;" in gpu
     and gpu.count("        for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {\n") == 4
     and gpu.count("    for (int piece = 0; piece < (pieces > 1 ? pieces : 1); ++piece) {\n") == 6
-    and gpu.count("band_piece(band, pieces, piece);\n") == 6
+    and gpu.count("band_piece(band, pieces, piece, ") == 6
     and gpu.count("s_piece_outside = -1;\n") == 6
-    and "    const int banded = s_next_band, canonical = !banded || s_next_band_canonical;\n    s_next_band = 0;\n"
+    and "    const int banded = s_next_band, canonical = !banded || s_next_band_target == GR_COLUMN_BOTH;\n"
+    "    const int near_only = banded && s_next_band_target == GR_COLUMN_NEAR_ONLY;\n"
+    "    s_next_band = 0;\n"
     in renderer
     and "            vp[0] = (float)xs[canonical ? i : 0];  /* a later piece adds nothing to the game's picture */\n"
     in renderer

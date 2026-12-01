@@ -116,7 +116,7 @@ require(
     "a save state reads the renderer's video memory after the logo and the paint are given back, and a loaded one owes nothing",
 )
 require(
-    "    depth24_note_upload(vram_write_x, vram_write_w);\n"
+    "    depth24_note_upload(vram_write_x, vram_write_y, vram_write_w, vram_write_h);\n"
     "    if (psx_ws_menu_is_picture(vram_write_x, vram_write_y, vram_write_w, vram_write_h)) {\n"
     "        ws_menu_rows = 0; /* the renderer's rows are the game's again */\n"
     "        ws_menu_fresh = psx_ws_menu_has_logo(&vram[PSX_WS_MENU_X], 1024, ws_menu_palette());\n"

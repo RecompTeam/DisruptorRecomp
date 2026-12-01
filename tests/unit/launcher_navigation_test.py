@@ -115,12 +115,12 @@ def check(launcher: Path, folder: Path) -> None:
         "page 2" in walk[4].view and not walk[4].in_sidebar, "Space on a side bar entry opens its page and goes into it"
     )
 
-    # From Enhancements down the side bar: Controls, Audio, Experimental, Troubleshooting, Saves folder, Bring saves, Help.
+    # From Enhancements down the side bar: Controls, Movies, Audio, Experimental, Troubleshooting, Saves folder, Bring saves, Help.
     right = drive(
-        launcher, folder, "right", "Tab Escape Down Down Down Down Down Down Down Right Escape Down Right", page=1
+        launcher, folder, "right", "Tab Escape Down Down Down Down Down Down Down Down Right Escape Down Right", page=1
     )
-    require(right[9].view.startswith("help") and not right[9].in_sidebar, "Right on Help opens it and goes into it")
-    require(right[12].view.startswith("about") and not right[12].in_sidebar, "Right on About opens it and goes into it")
+    require(right[10].view.startswith("help") and not right[10].in_sidebar, "Right on Help opens it and goes into it")
+    require(right[13].view.startswith("about") and not right[13].in_sidebar, "Right on About opens it and goes into it")
 
     # The settings column stands in the middle of the page: the wheel over its margin scrolls the card as the card does.
     wheel = drive(launcher, folder, "wheel", "Wheel:255,400,-1 Wheel:700,400,-1", page=1)
@@ -129,32 +129,36 @@ def check(launcher: Path, folder: Path) -> None:
         "the wheel over the page's margin scrolls the card a step as long as the wheel over the card",
     )
 
-    keys = drive(launcher, folder, "keys", "Tab Tab Tab Tab Tab Tab Tab Space K Tab", page=2, tab=3)
-    require(" key up" in keys[7].view, "Space on the Move forward button waits for a key")
-    require(" key " not in keys[8].view, "the next key is taken by the button that waited")
+    keys = drive(launcher, folder, "keys", "Tab Tab Tab Tab Tab Tab Space K Tab", page=2, tab=2)
+    require(" key up" in keys[6].view, "Space on the Move forward button waits for a key")
+    require(" key " not in keys[7].view, "the next key is taken by the button that waited")
     require(
-        keys[9].shown and keys[9].in_rows and keys[9].place != keys[8].place and keys[9].place[1] == keys[8].place[1],
+        keys[8].shown and keys[8].in_rows and keys[8].place != keys[7].place and keys[8].place[1] == keys[7].place[1],
         "Tab after a key was taken moves to the next key of the row: the button kept its place in the order",
     )
     written = (folder / "data" / "keybinds.ini").read_text(encoding="utf-8")
     require(re.search(r"^up\s*=\s*K$", written, re.MULTILINE) is not None, "the key taken is written for Move forward")
 
-    # Audio's stops: the volume slider, Bass's three parts, two switches, then the Reset link.
-    reset = drive(launcher, folder, "reset", "Tab Tab Tab Tab Tab Tab Tab Space Escape", page=3)
-    require(reset[7].popup != "-", "Space on the page's Reset link opens its question")
-    require(reset[8].popup == "-" and not reset[8].in_sidebar, "Escape closes the question without an answer")
+    # Audio's stops: three volume sliders, Bass's three parts, two switches, then Reset.
+    reset_stop = 9
+    reset = drive(launcher, folder, "reset", "Tab " * reset_stop + "Space Escape", page=4)
+    require(reset[reset_stop].popup != "-", "Space on the page's Reset link opens its question")
+    require(
+        reset[reset_stop + 1].popup == "-" and not reset[reset_stop + 1].in_sidebar,
+        "Escape closes the question without an answer",
+    )
 
     # With settings.toml unreadable Troubleshooting keeps its report: Start over, the file's folder, then Report a problem.
     (folder / "broken").mkdir()
     (folder / "broken" / "settings.toml").write_text("[video\nsupersampling = = 8\n", encoding="utf-8")
-    broken = drive(launcher, folder, "broken", "Tab Tab Tab Space", page=5, data="broken")
+    broken = drive(launcher, folder, "broken", "Tab Tab Tab Space", page=6, data="broken")
     require(
         broken[3].view.endswith(" held report"),
         "Report a problem is reached and pressed while settings.toml cannot be read",
     )
 
     # Down on a tab of Controls goes into its card, also where no control stands right under the tab.
-    for tab in range(4):
+    for tab in range(3):
         down = drive(
             launcher, folder, f"down{tab}", " ".join(["Tab"] * (tab + 1)) + " Pad:Down", page=2, tab=tab, pad=True
         )
@@ -168,7 +172,7 @@ def check(launcher: Path, folder: Path) -> None:
     require(pad[0].in_rows, "the D-pad reaches the page's controls")
     require(pad[1].in_sidebar, "B takes the cursor back to the side bar")
     require("page 2" in pad[3].view and not pad[3].in_sidebar, "A on a side bar entry opens its page and goes into it")
-    require("page 3" in pad[4].view and pad[4].in_sidebar, "the right bumper steps to the next page")
+    require("page 3" in pad[4].view and pad[4].in_sidebar, "the right bumper steps from Controls to Movies")
 
     steps_to_fire = 13
     steps = " ".join(["Tab"] * steps_to_fire) + " Pad:A Pad:A Pad:A Pad:B Pad:A Pad:Down Pad:B Pad:Down"

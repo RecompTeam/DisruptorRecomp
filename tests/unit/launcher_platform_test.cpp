@@ -1,3 +1,4 @@
+#include "game/settings/game_mark.h"
 #include "launcher/launcher_settings.h"
 #include "launcher/platform.h"
 
@@ -275,6 +276,26 @@ void one_instance(const fs::path& folder) {
     require(third.first(), "once the first is gone the folder is free again");
 }
 
+void duplicate_launcher_messages(const fs::path& folder, const fs::path& launcher) {
+    const platform::Instance owner(folder);
+    require(owner.first(), "the test launcher owns the folder");
+    const auto check = [&](std::string_view message) {
+        platform::Launch launch;
+        launch.executable = launcher;
+        launch.arguments = {"--data-dir", utf8(folder), "--check"};
+        launch.folder = folder;
+        launch.environment = platform::environment();
+        launch.output = folder / "duplicate-launcher.log";
+        launch.ends_with_launcher = true;
+        platform::Process process(launch);
+        require(process.wait(10s) == 1 && read(launch.output).find(message) != std::string::npos,
+                "a duplicate launch names the active program");
+    };
+    check("The launcher of this copy is already open");
+    const disruptor::game_mark::Mark game(folder);
+    check("Disruptor is already running");
+}
+
 std::string contents(const fs::path& path) {
     std::ifstream file(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -296,7 +317,10 @@ void moving_new(const fs::path& folder) {
 
 int main(int count, char** values) {
     const std::vector<std::string> arguments = arguments_of(count, values);
-    if (arguments.size() > 1) return child(arguments);
+    fs::path launcher;
+    if (arguments.size() == 3 && arguments[1] == "--launcher")
+        launcher = from_utf8(arguments[2]);
+    else if (arguments.size() > 1) return child(arguments);
     const fs::path folder =
         fs::temp_directory_path() /
         ("disruptor-launcher-platform-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -307,6 +331,7 @@ int main(int count, char** values) {
         refused_starts(folder);
         stopping(folder);
         one_instance(folder);
+        if (!launcher.empty()) duplicate_launcher_messages(folder, launcher);
         moving_new(folder);
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

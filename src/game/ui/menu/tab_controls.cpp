@@ -42,16 +42,6 @@ void draw_controls_tab() {
     draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
 
     ImGui::Indent();
-    const bool turn_applies = applies("disruptor.high_precision_camera");
-    bool smooth = disruptor_high_precision_camera_enabled() != 0;
-    if (!turn_applies) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.high_precision_camera", &smooth)) {
-        apply_smooth_turn(smooth);
-        mark_smooth_turn(smooth);
-    }
-    if (!turn_applies) ImGui::EndDisabled();
-    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-
     const bool turned = applies("disruptor.invert_horizontal") && applies("disruptor.horizontal_sensitivity");
     if (!turned) ImGui::BeginDisabled();
     bool invert_x = disruptor_mouse_invert_horizontal() != 0;

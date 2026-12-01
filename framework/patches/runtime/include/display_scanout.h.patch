@@ -1,0 +1,83 @@
+diff --git a/runtime/include/display_scanout.h b/runtime/include/display_scanout.h
+index c02968f85e8f6d03c2a74176a0d72b8936dfe46c..e55ceeed062d0e5b953bee376d9b5a9392d9d17f 100644
+--- a/runtime/include/display_scanout.h
++++ b/runtime/include/display_scanout.h
+@@ -19,6 +19,78 @@
+     int range_set;
+     int valid;
+ } PsxDisplayVerticalLayout;
++
++typedef struct {
++    int x, y, width, height;
++} PsxMovieArea;
++
++typedef struct {
++    uint32_t hold, skip, movie_seen, upload_end;
++} PsxDepth24PresentState;
++
++/* Bits above the existing hold/skip flags preserve movie framing without growing the GPU snapshot. */
++static inline uint32_t psx_depth24_present_pack(PsxDepth24PresentState state)
++{
++    return (state.hold & 0xffu) | 0x200u | (state.skip ? 0x100u : 0u) |
++           (state.movie_seen ? 0x400u : 0u) | ((state.upload_end & 0x7ffu) << 11u);
++}
++
++static inline PsxDepth24PresentState psx_depth24_present_unpack(uint32_t flags)
++{
++    const uint32_t hold = flags & 0xffu;
++    const PsxDepth24PresentState state = {
++        hold,
++        (flags & 0x100u) != 0u || ((flags & 0x200u) == 0u && hold > 0u),
++        (flags & 0x400u) != 0u,
++        (flags >> 11u) & 0x7ffu
++    };
++    return state;
++}
++
++static inline int psx_movie_area_valid(PsxMovieArea area, int canvas_width, int canvas_height)
++{
++    return canvas_width > 0 && canvas_height > 0 && area.width > 0 && area.height > 0 &&
++           area.x >= 0 && area.y >= 0 &&
++           area.x <= canvas_width - area.width && area.y <= canvas_height - area.height;
++}
++
++/* The active 24-bit image comes from a 4:3 scanout canvas with its own pixel aspect. */
++static inline PsxMovieArea psx_movie_fill_crop(PsxMovieArea area, int canvas_width, int canvas_height,
++                                             int output_width, int output_height)
++{
++    const PsxMovieArea empty = {0, 0, 0, 0};
++    if (output_width <= 0 || output_height <= 0 || !psx_movie_area_valid(area, canvas_width, canvas_height))
++        return empty;
++    const double wanted_ratio = ((double)output_width / output_height) * (3.0 * canvas_width) / (4.0 * canvas_height);
++    if (area.height * wanted_ratio < area.width) {
++        int kept = (int)(area.height * wanted_ratio + 0.5);
++        if (kept < 1) kept = 1;
++        area.x += (area.width - kept) / 2;
++        area.width = kept;
++    } else {
++        int kept = (int)(area.width / wanted_ratio + 0.5);
++        if (kept < 1) kept = 1;
++        area.y += (area.height - kept) / 2;
++        area.height = kept;
++    }
++    return area;
++}
++
++static inline uint32_t psx_depth24_rgb_width(uint32_t upload_end, uint32_t display_x, uint32_t crtc_width)
++{
++    const uint32_t origin = display_x & 1023u;
++    if (upload_end <= origin) return 0u;
++    const uint32_t rgb = ((upload_end - origin) * 2u) / 3u;
++    return rgb < crtc_width ? rgb : crtc_width;
++}
++
++static inline uint32_t psx_depth24_picture_width(uint32_t width, uint32_t margin, uint32_t upload_limit, int fill)
++{
++    const int trim = width >= 8u && margin > 0u && margin < width;
++    if (!trim && !fill) return width;
++    const uint32_t trimmed = trim ? width - margin : width;
++    return upload_limit > 0u && upload_limit < trimmed ? upload_limit : trimmed;
++}
+ 
+ /* Depth24 staging expands the visible source into the full active-video
+  * canvas. Every presentation backend must therefore consume the canvas

@@ -15,6 +15,7 @@
 #include "game/session/diagnostics.h"
 
 #include "cpu_state.h"
+#include "gpu.h"
 #include "lockstep.h"
 #include "mod_plugins.h"
 #include "psx_netplay.h"
@@ -27,11 +28,13 @@ namespace {
 
 constexpr uint32_t kVSync = 0x8004B3D4u;
 constexpr uint32_t kFrameShown = 0x800485C4u;   /* after the VSync(0) between a frame's fetch and the key-on test */
+constexpr uint32_t kLogoFrameShown = 0x80020B6Cu;
 constexpr uint32_t kFrameNumber = 0x800715B8u;  /* the stream's number of the frame fetched, written at 0x80048B14 */
 constexpr uint32_t kMovie = 0x800716F4u;        /* the movie playing, written at 0x800147D8 */
 constexpr int kStarted = 21;                    /* $s5: the player sets 0 when a movie begins and 1 at the key-on */
 constexpr uint32_t kHeld = 2u;
 constexpr int kWait = 4;
+constexpr int kLogoIndex = 17;                 /* $s1: copyright, Universal, Insomniac */
 constexpr int kReturn = 31;
 constexpr uint32_t kVBlanks = 0x8005B920u;  /* libetc's VBlank count, what VSync(-1) returns */
 constexpr uint32_t kMostVBlanks = 30u;      /* a movie frame comes every 2 or 3: a hold this old means the player left */
@@ -150,7 +153,12 @@ void vsync_entry(CPUState *cpu, uint32_t) {
     if (!cpu) return;
     if (disruptor_diagnostics_detailed()) watch_movie();
     if (g_holding && psx_mod_read_word(kVBlanks) - g_held_at > kMostVBlanks) g_holding = false;
-    if (cpu->gpr[kReturn] != kFrameShown || cpu->gpr[kWait] != 0u) return;
+    if (cpu->gpr[kWait] != 0u) return;
+    const uint32_t return_address = cpu->gpr[kReturn];
+    if (return_address == kLogoFrameShown && (cpu->gpr[kLogoIndex] == 1u || cpu->gpr[kLogoIndex] == 2u))
+        gpu_depth24_note_movie_frame();
+    if (return_address != kFrameShown) return;
+    gpu_depth24_note_movie_frame();
     uint32_t &started = cpu->gpr[kStarted];
     if (!active()) {
         if (started == kHeld) started = 0u;

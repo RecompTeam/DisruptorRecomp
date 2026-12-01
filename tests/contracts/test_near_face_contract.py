@@ -123,12 +123,33 @@ require(
     "marks a level point the view alone gave and hands each triangle's corners to the renderer",
 )
 
+shaded_quad = gpu.split("static void gp0_exec_shaded_textured_quad(void) {", 1)[1].split("\n}\n", 1)[0]
+require(
+    "(rej_a || rej_b) && !semi_trans && gr_has_column_band() && geometry_diag_presentation_live()" in shaded_quad
+    and "if (rej_a && rej_b && !may_recover) return;" in shaded_quad
+    and "may_recover && precise_quad && s_near_face" in shaded_quad
+    and "if (rej_a && rej_b && !recovered) return;" in shaded_quad
+    and "if (!triangle_count && !s_near_face) return 0;" in gpu
+    and "band_piece(band, pieces, piece, !rej_a);" in shaded_quad
+    and "band_piece(band, pieces, piece, !rej_b);" in shaded_quad
+    and "GR_COLUMN_NEAR_ONLY;" in gpu
+    and "if (!canonical && (!g_wide_cur || cut_corners == 0 || (near_only && !near_face))) return;" in renderer
+    and "if (canonical) mark_prim_dirty(xs, ys, 3, 1 /* textured */);" in renderer
+    and "if (near_only) {\n            clear_visual_triangle();\n            sw_set_precise_triangle(0, 0, 0, 0, 0, 0, 0);"
+    in renderer,
+    "a size-rejected wall triangle can reach only the corrected view, with live near-plane projection and no VRAM writes",
+)
+
 require(
     "#define PSXGL_DEPTH_CLAMP           0x864F\n" in renderer
-    and "    s_near_set = exact && s_next_near_set && s_near_shader;\n    s_next_near_set = 0;\n" in renderer
+    and "    s_near_set = exact && s_next_near_set && s_near_shader;\n" in renderer
     and "    s_next_precise = enabled ? 1 : 0;\n    s_next_near_set = 0;" in renderer
     and "        s_near_shader = tex_fs != NULL;\n" in renderer
-    and "    const int near_face = s_near_set;\n    const int banded = s_next_band, canonical = !banded || s_next_band_canonical;\n    s_next_band = 0;\n    const int cut_corners = near_face ? -1 : turn_clip(px, py, visual_flags, banded, s_next_band_low, s_next_band_high, cut);\n"
+    and "    const int near_face = s_near_set;\n"
+    "    const int banded = s_next_band, canonical = !banded || s_next_band_target == GR_COLUMN_BOTH;\n"
+    "    const int near_only = banded && s_next_band_target == GR_COLUMN_NEAR_ONLY;\n"
+    "    s_next_band = 0;\n"
+    "    const int cut_corners = near_face ? -1 : turn_clip(px, py, visual_flags, banded, s_next_band_low, s_next_band_high, cut);\n"
     in renderer
     and "        const float near_w[3] = {s_near[0][2], s_near[1][2], s_near[2][2]};\n        int world = psx_world_depth_triangle_class(s_world_depth || s_zbuffer_oracle, visual_flags, near_face, near_w, turned_z, s_world_margin);\n"
     in renderer

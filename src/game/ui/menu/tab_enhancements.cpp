@@ -2,25 +2,6 @@
 
 namespace disruptor::menu {
 
-namespace {
-
-void apply_geometry_enabled(bool enabled) {
-    if (!enabled && gpu_texture_correction_enabled()) {
-        gpu_texture_correction_set(0);
-        mark_textures(false);
-    }
-#ifndef PSX_DISABLE_FRAME_INTERPOLATION
-    if (!enabled) {
-        (void)disruptor_present_rate_enable(0);
-        mark_present_enabled(false);
-    }
-#endif
-    gpu_geometry_correction_set(enabled ? 1 : 0);
-    mark_geometry(enabled);
-}
-
-}  // namespace
-
 void draw_enhancements_tab() {
     ImGui::SeparatorText("Frame rate");
     bool unlocked = disruptor_frame_rate_unlocked() != 0;
@@ -58,44 +39,17 @@ void draw_enhancements_tab() {
 #endif
 
     ImGui::SeparatorText("Picture");
-    bool geometry = gpu_geometry_correction_enabled() != 0;
-    if (option_toggle("disruptor.geometry_correction", &geometry))
-        apply_geometry_enabled(geometry);
-    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-
-    bool textures = gpu_texture_correction_enabled() != 0;
-    const bool textures_apply = applies("disruptor.perspective_textures");
-    if (!textures_apply) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.perspective_textures", &textures)) {
-        gpu_texture_correction_set(textures ? 1 : 0);
-        mark_textures(textures);
+    settings::Settings running;
+    running.camera_sway = retail_options::get(retail_options::Control::sway);
+    const Option& camera_sway = *find_option("disruptor.camera_sway");
+    int sway = camera_sway.get(running);
+    ImGui::SetNextItemWidth(260.0f);
+    if (option_list("disruptor.camera_sway", &sway)) {
+        camera_sway.set(running, sway);
+        retail_options::set(retail_options::Control::sway, running.camera_sway);
+        mark("disruptor.camera_sway", sway);
     }
-    if (!textures_apply) ImGui::EndDisabled();
-    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-    if (!textures_apply)
-        ImGui::TextDisabled("Enable exact geometry before perspective textures");
 
-    bool gaps = gl_renderer_gap_fill() != 0;
-    const bool gaps_apply = applies("disruptor.gap_filling");
-    if (!gaps_apply) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.gap_filling", &gaps)) {
-        gl_renderer_set_gap_fill(gaps ? 1 : 0);
-        mark_gap_filling(gaps);
-    }
-    if (!gaps_apply) ImGui::EndDisabled();
-    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-
-    bool smooth_fade = gl_renderer_smooth_fade() != 0;
-    const bool fade_applies = applies("disruptor.smooth_fade");
-    if (!fade_applies) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.smooth_fade", &smooth_fade)) {
-        gl_renderer_set_smooth_fade(smooth_fade ? 1 : 0);
-        mark_smooth_fade(smooth_fade);
-    }
-    if (!fade_applies) ImGui::EndDisabled();
-    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-
-    ImGui::Indent();
     int shape = disruptor_far_rendering_get_fog_exponent() - 1;
     const bool fog_applies = applies("disruptor.fog_shape");
     if (!fog_applies) ImGui::BeginDisabled();
@@ -106,7 +60,6 @@ void draw_enhancements_tab() {
     }
     if (!fog_applies) ImGui::EndDisabled();
     draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-    ImGui::Unindent();
 
     int distance = disruptor_far_rendering_get_preset();
     const bool netplay = disruptor_far_rendering_netplay_blocked() != 0;
@@ -119,18 +72,7 @@ void draw_enhancements_tab() {
     draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
     if (netplay) ImGui::TextDisabled("Netplay keeps the original draw distance");
 
-    bool by_depth = gl_renderer_world_depth() != 0;
-    const bool depth_applies = applies("disruptor.depth_sorted_world");
-    if (!depth_applies) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.depth_sorted_world", &by_depth)) {
-        gl_renderer_set_world_depth(by_depth ? 1 : 0);
-        mark_world_depth(by_depth);
-    }
-    if (!depth_applies) ImGui::EndDisabled();
-    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-
     const Option& antialiasing = *find_option("disruptor.multisampling");
-    settings::Settings running;
     running.multisampling = gl_renderer_multisampling();
     running.sample_shading = gl_renderer_sample_shading() != 0;
     int level = antialiasing.get(running);
@@ -202,6 +144,11 @@ void draw_enhancements_tab() {
     if (option_list("disruptor.movie_filter", &movie_filter)) {
         disruptor_smooth_movies_set_enabled(movie_filter);
         mark("disruptor.movie_filter", movie_filter);
+    }
+    bool movie_fill = disruptor_movie_fill_enabled() != 0;
+    if (option_toggle("disruptor.movie_fill", &movie_fill)) {
+        disruptor_movie_fill_set_enabled(movie_fill);
+        mark("disruptor.movie_fill", movie_fill);
     }
     draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
 

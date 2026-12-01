@@ -35,8 +35,10 @@ typedef struct {
     int nv, nt, nc, active, bad, clear_y, clear_h, width, height, scale;
     NightView night_view;
     int night_raw;
-    float night_focal;
+    float focal_x, focal_y, focal_scale, centre_y;
     int origin_y, texture_count, texture_quiet, matched, world, moving;
+    int32_t static_fog_origin[3];
+    int static_fog_origin_state;
     int backdrop;  /* it has placed backdrop tiles: the panorama's numbers below are theirs, see PsxWsPlacedTile */
     float backdrop_origin, backdrop_period, backdrop_scale, backdrop_column;
     float backdrop_back;  /* where the panorama stood a frame earlier, from where it stands */
@@ -75,7 +77,7 @@ static float *s_temp_under_vertices;
 static int s_temp_under_capacity, s_temp_under_cached;
 static int s_temp_width, s_temp_scale;
 typedef struct {
-    GLuint fbo, color, depth, depth_storage;
+    GLuint fbo, color, color_storage, depth, depth_storage;
     int height;
 } TemporalMultisample;
 static TemporalMultisample s_temp_ms;
@@ -92,7 +94,7 @@ static float s_temp_scratch[TEXBATCH_MAXV * TEXV], s_temp_under[TEXBATCH_MAXV * 
 typedef struct {
     GLint shift, xhalf, visual, options, twin, mask, filter, pass, semi, fade, fade_at, fade_power, fade_blocks, fade_block_count, dissolve, clear;
     GLint ground_samples, ground_share, ground_view, sample_at;
-    GLint sky, sky_frame, sky_cells, sky_shape, sky_irregular, sky_grown;
+    GLint sky, sky_frame, sky_cells, sky_shape, sky_irregular, sky_grown, sky_focal_scale;
     int sky_sent;  /* the panorama generation its cells were sent for */
 } TemporalUniforms;
 static TemporalUniforms s_temp_uniforms[2];
@@ -256,12 +258,16 @@ static void temporal_begin(GLuint fbo, int y, int h, uint16_t color, NightView s
     s->active = 0;
     if (!temporal_recording() || !temporal_allocate(s)) return;
     s->active = 1; s->bad = 0; s->nv = s->nt = s->nc = 0;
+    s->static_fog_origin_state = 0;
     s->backdrop = 0; s->backdrop_back = 0.0f; s->sky_known = 0; s->sky_frame[3] = 0.0f;
     s->near_count = 0;
     s->water_tick = -1;
     s->archive_terminal = 0;
     s->night_view = sky_view;
-    s->night_focal = s_yaw_focal_x;
+    s->focal_x = s_yaw_focal_x;
+    s->focal_y = s_yaw_focal_y;
+    s->focal_scale = presentation_focal_scale();
+    s->centre_y = s_yaw_center_y_relative;
     if (s->texture_count > TEMP_KEPT_TEXTURES) s->texture_quiet = 0;
     else if (s->texture_quiet < TEMP_QUIET_USES && ++s->texture_quiet == TEMP_QUIET_USES) {
         glDeleteTextures(TEMP_MAX_TEXTURES - TEMP_KEPT_TEXTURES, s->textures + TEMP_KEPT_TEXTURES);
@@ -325,19 +331,6 @@ static int temporal_texture(TemporalScene *s) {
     s->texture_generation[i] = s_temporal_raw.generation;
     return i;
 }
-/* A 32-bit word a step, a quarter of the steps of a byte at a time (every field hashed is whole words), then any tail byte by byte. */
-static uint64_t temporal_hash(uint64_t h, const void *data, size_t n) {
-    const unsigned char *p = (const unsigned char *)data;
-    size_t i = 0;
-    for (; i + 4 <= n; i += 4) {
-        uint32_t word;
-        memcpy(&word, p + i, sizeof(word));
-        h ^= word;
-        h *= UINT64_C(1099511628211);
-    }
-    for (; i < n; ++i) { h ^= p[i]; h *= UINT64_C(1099511628211); }
-    return h;
-}
 
 /* Bake the mirror's projection into local screen coordinates. Both the
  * canonical and precise slots get the baked value; texture perspective and
@@ -389,7 +382,7 @@ static void temporal_position(float *v, int textured, int gate, int direct) {
     }
     v[0] = v[pos_at] = x; v[1] = v[pos_at+1] = y;
 }
-static void temporal_draw(const float *vertices, const uint64_t *identities, int n,
+static void temporal_draw(const float *vertices, const uint64_t *identities, const TemporalFogOrigin *fog_origins, int n,
                           int textured, GLenum mode, int semi, int mask, int filter,
                           const int *twin, int gate, int direct) {
     if (!temporal_recording()) return;
@@ -442,11 +435,11 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, int
         temporal_position(v, textured, gate, direct);
     }
     uint64_t command_hash=UINT64_C(14695981039346656037);  /* the command's part of each triangle's material, the same for all */
-    command_hash=temporal_hash(command_hash,&textured,sizeof(textured));
-    command_hash=temporal_hash(command_hash,&c->semi,sizeof(c->semi));
-    command_hash=temporal_hash(command_hash,&c->mask,sizeof(c->mask));
-    command_hash=temporal_hash(command_hash,&c->filter,sizeof(c->filter));
-    command_hash=temporal_hash(command_hash,c->twin,sizeof(c->twin));
+    command_hash=gpu_temporal_material_hash(command_hash,&textured,sizeof(textured));
+    command_hash=gpu_temporal_material_hash(command_hash,&c->semi,sizeof(c->semi));
+    command_hash=gpu_temporal_material_hash(command_hash,&c->mask,sizeof(c->mask));
+    command_hash=gpu_temporal_material_hash(command_hash,&c->filter,sizeof(c->filter));
+    command_hash=gpu_temporal_material_hash(command_hash,c->twin,sizeof(c->twin));
     if (mode == GL_TRIANGLES) for (int i=0; i<n; i+=3) {
         const float *first = &s->vertices[(s->nv+i)*TEXV];
         if (textured && first[28] != 0.0f) {
@@ -475,7 +468,7 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, int
         t->sprite = posed ? (int)(uint32_t)identities[i] : sprite;
         if (posed) {
             const int actor = t->sprite & ~GPU_TEMPORAL_SPRITE_KEEP_ART;
-            hash = temporal_hash(hash, &actor, sizeof(actor));
+            hash = gpu_temporal_material_hash(hash, &actor, sizeof(actor));
         }
         t->modelled = !t->sprite && !partial && !cut && identities && identities[i] && identities[i+1] && identities[i+2] &&
             !((identities[i] | identities[i+1] | identities[i+2]) & PSX_NEAR_IDENTITY);
@@ -493,14 +486,22 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, int
             }
             t->depth[j]=v[textured ? 23 : 9]>0.0f ? v[textured ? 23 : 9] : 0.0f;  /* negative: the display mirror's own, see take_visual_triangle */
             if (v[textured ? 19 : 6] <= 0.5f && !t->sprite && !partial) t->world=0;
-            if (textured) {
-                hash=temporal_hash(hash,v+2,2*sizeof(float));
-                hash=temporal_hash(hash,v+8,11*sizeof(float));
-            } else hash=temporal_hash(hash,v+2,4*sizeof(float));
+            if (!textured) hash=gpu_temporal_material_hash(hash,v+2,4*sizeof(float));
         }
         /* A near face is paired corner by corner, see temporal_near_find: a weight under zero keeps it out of the matching by look. */
         if (textured && s->vertices[(s->nv+i)*TEXV+19]>3.5f && s->vertices[(s->nv+i)*TEXV+19]<4.5f) t->q[0]=t->q[1]=t->q[2]=-1.0f;
-        t->material=hash;
+        const TemporalFogOrigin *origin = fog_origins && t->world && t->modelled &&
+            gpu_temporal_static_fog((uint32_t)first[13]) ? &fog_origins[i / 3] : NULL;
+        t->material=textured ? gpu_temporal_textured_material(
+            hash,first,TEXV,origin && origin->valid ? &t->model_material : NULL) : hash;
+        if (t->model_material) {
+            if (!s->static_fog_origin_state) {
+                memcpy(s->static_fog_origin, origin->offset, sizeof s->static_fog_origin);
+                s->static_fog_origin_state = 1;
+            } else if (memcmp(s->static_fog_origin, origin->offset, sizeof s->static_fog_origin)) {
+                s->static_fog_origin_state = 2;
+            }
+        }
     }
     s->nv+=n;
 }
@@ -580,6 +581,8 @@ typedef struct {
     int sky_known;
     int64_t water_tick;
     NightView night_view;
+    int32_t static_fog_origin[3];
+    int static_fog_origin_valid;
 } TemporalAgainst;
 
 static int temporal_water_elapsed(int64_t before, int64_t after) {
@@ -618,13 +621,26 @@ static TemporalScene *temporal_prepare_scene(GLuint fbo, int y, int w, int h) {
 /* With the present mutex held, or on the game thread while no scene is in matching. */
 static void temporal_against(const TemporalScene *s, int w, int h, TemporalAgainst *a) {
     a->ok=s_temp_curr.active && s_temp_curr.width==w && s_temp_curr.height==h &&
-          s_temp_curr.scale==s_scale && s_temp_curr.tint==s->tint;
+          s_temp_curr.scale==s_scale && s_temp_curr.tint==s->tint &&
+          s_temp_curr.focal_x==s->focal_x && s_temp_curr.focal_y==s->focal_y;
     a->triangles=s_temp_curr.triangles; a->nt=s_temp_curr.nt;
     a->camera=s_temp_camera;
     a->backdrop=s_temp_curr.backdrop; a->backdrop_origin=s_temp_curr.backdrop_origin; a->sky_shift=s_temp_curr.sky_frame[3];
     a->sky_known=s_temp_curr.sky_known;
     a->water_tick=s_temp_curr.water_tick;
     a->night_view=s_temp_curr.night_view;
+    a->static_fog_origin_valid = s_temp_curr.static_fog_origin_state == 1;
+    memcpy(a->static_fog_origin, s_temp_curr.static_fog_origin, sizeof a->static_fog_origin);
+}
+
+static int temporal_static_fog_shift(const TemporalAgainst *previous, const TemporalScene *current, int shift[3]) {
+    if (!previous->static_fog_origin_valid || current->static_fog_origin_state != 1) return 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        const int64_t delta = (int64_t)current->static_fog_origin[axis] - previous->static_fog_origin[axis];
+        if (delta < -65535 || delta > 65535) return 0;
+        shift[axis] = (int)delta;
+    }
+    return 1;
 }
 
 /* 2 ms a frame at the original draw distance, 7 to 15 at 3x: unlocked, the presenter reads no array this writes. */
@@ -635,13 +651,15 @@ static void temporal_match_scene(TemporalScene *s, const TemporalAgainst *a) {
         for (int i=0; i<s->nt; ++i)
             if (s->matches[i]>=0) ++s->matched;
         s->camera=a->camera;
+        int fog_shift[3];
+        const int have_fog_shift = temporal_static_fog_shift(a, s, fog_shift);
         s->moving=gpu_temporal_mesh_prepare_scene(
             a->triangles,a->nt,s->triangles,s->nt,s->matches,s->from,
             &s->mesh_stats,s->start,s->gone_to,s->gone,
-            &s->camera,&s_temp_mesh_workspace);
+            &s->camera,&s_temp_mesh_workspace,have_fog_shift ? fog_shift : NULL);
         if (!s->moving && s->world && s->matched &&
             (temporal_water_elapsed(a->water_tick, s->water_tick) > 0 ||
-             night_smoke_moving(&a->night_view, &s->night_view, s->width, s->height, s->night_focal)))
+             night_smoke_moving(&a->night_view, &s->night_view, s->width, s->height, s->focal_x, s->focal_y)))
             s->moving = 1;
         s->onward_ok=s->camera.inliers>=GPU_TEMPORAL_CAMERA_MIN_INLIERS && gpu_temporal_camera_invert(&s->camera,&s->onward);
         if (s->backdrop && a->backdrop)
@@ -713,6 +731,7 @@ static void temporal_uniforms_init(GLuint p, TemporalUniforms *u) {
     TEMP_U(fade,"u_fade"); TEMP_U(fade_at,"u_fade_at"); TEMP_U(fade_power,"u_fade_power"); TEMP_U(fade_blocks,"u_fade_blocks"); TEMP_U(fade_block_count,"u_fade_block_count"); TEMP_U(dissolve,"u_dissolve"); TEMP_U(clear,"u_clear");
     TEMP_U(ground_samples,"u_ground_samples"); TEMP_U(ground_share,"u_ground_share"); TEMP_U(ground_view,"u_ground_view"); TEMP_U(sample_at,"u_sample_at");
     TEMP_U(sky,"u_sky"); TEMP_U(sky_frame,"u_sky_frame"); TEMP_U(sky_cells,"u_sky_cells"); TEMP_U(sky_shape,"u_sky_shape");
+    TEMP_U(sky_focal_scale,"u_sky_focal_scale");
     TEMP_U(sky_irregular,"u_sky_irregular"); TEMP_U(sky_grown,"u_sky_grown");
     u->sky_sent=-1;
 #undef TEMP_U
@@ -724,6 +743,7 @@ static void temporal_uniforms_init(GLuint p, TemporalUniforms *u) {
     p_glUniform1i(p_glGetUniformLocation(p,"u_vram"),0);
     p_glUniform1i(p_glGetUniformLocation(p,"u_sky_ext"),SKY_EXT_UNIT);
     p_glUniform1i(p_glGetUniformLocation(p,"u_archive_terminal"),ARCHIVE_TERMINAL_UNIT);
+    fortress_water_patch_uniforms(p);
 }
 /* The presenter's own copy of a vertex shader: one more attribute carries
  * the depth order. The canonical shaders stay exactly as they are. */
@@ -814,24 +834,18 @@ static int temporal_worker_init(void) {
 }
 static void temporal_multisample_release(TemporalMultisample *target) {
     if (target->fbo) p_glDeleteFramebuffers(1,&target->fbo);
-    if (target->color) p_glDeleteRenderbuffers(1,&target->color);
+    if (target->color) glDeleteTextures(1,&target->color);
+    if (target->color_storage) p_glDeleteRenderbuffers(1,&target->color_storage);
     if (target->depth) glDeleteTextures(1,&target->depth);
     if (target->depth_storage) p_glDeleteRenderbuffers(1,&target->depth_storage);
     memset(target,0,sizeof(*target));
 }
 static int temporal_multisample_target(int width,int height,int scale,int samples) {
     TemporalMultisample target={0};
-    p_glGenRenderbuffers(1,&target.color);
     p_glGenFramebuffers(1,&target.fbo);
-    if (!target.color || !target.fbo) {
-        temporal_multisample_release(&target);
-        return 0;
-    }
-    p_glBindRenderbuffer(PSXGL_RENDERBUFFER,target.color);
-    p_glRenderbufferStorageMultisample(PSXGL_RENDERBUFFER,samples,GL_RGBA8,width*scale,height*scale);
-    p_glBindRenderbuffer(PSXGL_RENDERBUFFER,0);
+    if (!target.fbo) return 0;
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER,target.fbo);
-    p_glFramebufferRenderbuffer(PSXGL_FRAMEBUFFER,PSXGL_COLOR_ATTACHMENT0,PSXGL_RENDERBUFFER,target.color);
+    ms_color_attach(&target.color,&target.color_storage,samples,width*scale,height*scale);
     ms_depth_attach(&target.depth,&target.depth_storage,samples,width*scale,height*scale);
     const int complete=(target.depth || target.depth_storage) &&
         p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER)==PSXGL_FRAMEBUFFER_COMPLETE;
@@ -906,7 +920,7 @@ static void temporal_hold_begin(const TemporalScene *s,const TemporalUniforms *u
     p_glActiveTexture(PSXGL_TEXTURE0);
     p_glUniform1i(u->ground_samples,ms ? s_temp_samples : 1);
     p_glUniform1f(u->ground_share,s_sprite_hold_share);
-    p_glUniform4f(u->ground_view,(float)s_off_y+s_yaw_center_y_relative,(float)s->scale,160.0f,0.0f);
+    p_glUniform4f(u->ground_view,s->centre_y+s_temp_sky_moved,(float)s->scale,s->focal_y,0.0f);
     if (ms) p_glUniform4fv(u->sample_at,4,positions);
     glDepthFunc(GL_ALWAYS); glDepthMask(GL_FALSE);
 }
@@ -961,8 +975,9 @@ static int temporal_bind_depth_program(const TemporalScene *s, const TemporalCom
     p_glUniform4i(u->twin,c->twin[0],c->twin[1],c->twin[2],c->twin[3]);
     p_glUniform1i(u->filter,c->filter); p_glUniform1i(u->semi,c->semi<0?0:c->semi);
     p_glUniform1i(u->pass,c->semi<0?3:4);
-    if (s->sky_known) sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,
-        &u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],s->sky_frame[3]+s_temp_sky_moved);
+    if (s->sky_known)
+        sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,u->sky_focal_scale,
+                     &u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],s->sky_frame[3]+s_temp_sky_moved,s->focal_scale);
     p_glUniform4f(u->options,0,0,s->tint,0);
     return 1;
 }
@@ -1002,8 +1017,9 @@ static void temporal_submit(const TemporalScene *s,const TemporalCommand *c,int 
     glBindTexture(GL_TEXTURE_2D,s->textures[c->texture]);
     p_glUniform4i(u->twin,c->twin[0],c->twin[1],c->twin[2],c->twin[3]);
     p_glUniform1i(u->mask,c->mask); p_glUniform1i(u->filter,c->filter);
-    if (s->sky_known) sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,&u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],
-                                 s->sky_frame[3]+s_temp_sky_moved);
+    if (s->sky_known)
+        sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,u->sky_focal_scale,
+                     &u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],s->sky_frame[3]+s_temp_sky_moved,s->focal_scale);
     p_glUniform1i(u->semi,0); p_glUniform1i(u->pass,0);
     glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_FALSE);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
@@ -1116,8 +1132,9 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         glBindTexture(GL_TEXTURE_2D,s->textures[c->texture]);
         p_glUniform4i(u->twin,c->twin[0],c->twin[1],c->twin[2],c->twin[3]);
         p_glUniform1i(u->mask,c->mask); p_glUniform1i(u->filter,c->filter);
-    if (s->sky_known) sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,&u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],
-                                 s->sky_frame[3]+s_temp_sky_moved);
+        if (s->sky_known)
+            sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,u->sky_focal_scale,
+                         &u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],s->sky_frame[3]+s_temp_sky_moved,s->focal_scale);
         p_glUniform1i(u->semi,c->semi<0?0:c->semi); p_glUniform1i(u->pass,c->semi<0?3:4);
         glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE); glDisable(GL_BLEND);
         glEnable(GL_STENCIL_TEST); glStencilMask(2);
@@ -1150,8 +1167,9 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
     glBindTexture(GL_TEXTURE_2D,s->textures[c->texture]);
     p_glUniform4i(u->twin,c->twin[0],c->twin[1],c->twin[2],c->twin[3]);
     p_glUniform1i(u->mask,c->mask); p_glUniform1i(u->filter,c->filter);
-    if (s->sky_known) sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,&u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],
-                                 s->sky_frame[3]+s_temp_sky_moved);
+    if (s->sky_known)
+        sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,u->sky_focal_scale,
+                     &u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],s->sky_frame[3]+s_temp_sky_moved,s->focal_scale);
     p_glUniform1i(u->semi,c->semi<0?0:c->semi);
     const int supp=s_temp_marked && c->mode==GL_TRIANGLES && (s_temp_scene_depth || s_temp_underlaying) ? c->supp : 0;
     const GLenum depth_after=s_temp_underlaying && !s_temp_scene_depth ? GL_LESS : GL_ALWAYS;
@@ -1479,7 +1497,8 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     glEnable(GL_SCISSOR_TEST);
     glScissor(0,0,s->width*s->scale,s->height*s->scale);
-    night_draw(&s_night_between, s->night_view, s_temp_prev.active ? s_temp_prev.night_view : s->night_view, alpha, s->width, 0, s->scale, s->night_focal, s->night_raw >= 0 ? s->textures[s->night_raw] : 0);
+    night_draw(&s_night_between, s->night_view, s_temp_prev.active ? s_temp_prev.night_view : s->night_view, alpha,
+               s->width, 0, s->scale, s->focal_x, s->focal_y, s->night_raw >= 0 ? s->textures[s->night_raw] : 0);
     glDisable(GL_SCISSOR_TEST);
     s_temp_supplemental_bounds = (TemporalSupplementalBounds){s->width,s->height,0,0,0};
     s_temp_under_cached=0;
@@ -1489,6 +1508,7 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     s_temp_shown_stats=s->mesh_stats; s_temp_shown_faces=s->nt;
     p_glActiveTexture(PSXGL_TEXTURE0);
     if (s->archive_terminal || s_temp_prev.archive_terminal) archive_terminal_bind();
+    fortress_water_patch_bind();
     const int elapsed = s_temp_prev.active ? temporal_water_elapsed(s_temp_prev.water_tick, s->water_tick) : -1;
     float water_tick = 0.0f;
     if (elapsed >= 0) {
@@ -1517,7 +1537,8 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
                 float *corner=v+k*TEXV;
                 if (corner[19]>-2.5f) { corner[0]=corner[20]=corner[0]+moved; continue; }
                 const int end=corner[19]<-3.5f;
-                const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],s->sky_frame[3]+s_temp_sky_moved,corner[27]);  /* as tile_corner */
+                const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],
+                                       s->sky_frame[3]+s_temp_sky_moved,corner[27],s->focal_scale);
                 const float room=any ? 1.0e6f : psx_ws_screen_tile_room(corner[2],s->backdrop_column,end);
                 float carried=0.0f;
                 if (end ? moved>0.0f : moved<0.0f) {
@@ -1622,10 +1643,12 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     glDisable(GL_STENCIL_TEST); glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
     ddgi_present_between(&s_temp_prev.ddgi,&s->ddgi,alpha);
     gz_begin_at(1,GZ_SHADE);
-    const int shaded=ssao_draw(&s_ssao_thread,s_interp_thread_vao,s_temp_fbo,s_temp_depth,s_temp_tex,s->width*s->scale,VRAM_H*s->scale,
+    const DdgiGlow glow=use_msaa ? ddgi_multisample_glow(s_temp_ms.color,s_temp_samples) : (DdgiGlow){0, DDGI_GLOW_PACKED};
+    const int shaded=ssao_draw(&s_ssao_thread,s_interp_thread_vao,s_temp_fbo,s_temp_depth,s_temp_tex,glow,s->width*s->scale,VRAM_H*s->scale,
                                0.5f/s->width,0.5f/VRAM_H,1-0.5f/s->width,(s->height-0.5f)/VRAM_H,
                                s->scale,s_interp_linear,lx,ly,lw,lh,
-                               s->sky_known ? s->sky_frame[3]+(1.0f-alpha)*s->sky_back : 0.0f);  /* the horizon on its way */
+                               s->centre_y - 120.0f + (1.0f-alpha)*s->sky_back,
+                               s->focal_x, s->focal_y);
     gz_end_at(1);
     if (shaded) {
         ++s_temp_replays;

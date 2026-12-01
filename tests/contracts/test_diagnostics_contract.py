@@ -28,7 +28,6 @@ fields = read("src/game/settings/game_user_settings.h")
 options = read("src/game/settings/options.cpp")
 saved = read("src/game/settings/saved.cpp")
 pages = read("src/launcher/launcher_settings.cpp")
-page_kinds = read("src/launcher/launcher_settings.h")
 window = "".join(
     read(f"src/launcher/{name}") for name in ("main.cpp", "session.h", "session.cpp", "view.cpp", "game_process.cpp")
 )
@@ -50,9 +49,7 @@ require(
     "the detailed log is a saved setting that starts off and needs nothing",
 )
 require(
-    "enum class Page { display, enhancements, controls, audio, experimental, troubleshooting, achievements };\n"
-    in page_kinds
-    and 'L"Experimental", L"Troubleshooting",\n' in pages
+    'L"Troubleshooting"' in pages
     and '    {"disruptor.detailed_logging", Page::troubleshooting, "Logging"},\n' in pages
     and pages.count("Page::troubleshooting") == 1
     and "    if (page == Page::troubleshooting) {\n        report_steps();\n" in window
@@ -66,7 +63,7 @@ require(
             "session_.make_problem_report();",
         )
     ),
-    "the launcher's sixth page is Troubleshooting: the switch, then the steps that say what to do with it and the button",
+    "Troubleshooting has the logging switch, the reporting steps and the report button",
 )
 require(
     "    bool detailed = disruptor_diagnostics_detailed() != 0;\n"
@@ -105,18 +102,18 @@ require(
 require(
     '    fprintf(stdout, "psxrecomp: OpenGL context created (%s, %s)\\n", ver ? ver : "?", card ? card : "?");\n    debug_install(0);\n'
     in renderer
-    and "        s_interp_ctx = SDL_GL_CreateContext(s_win);\n"
+    and "        s_interp_ctx = glcap_create_context(s_win);\n"
     "        if (!s_interp_ctx && s_debug_asked) {  /* as for the main context: a plain one, shared all the same */\n"
-    "            SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);\n            s_interp_ctx = SDL_GL_CreateContext(s_win);\n        }\n"
+    "            SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);\n            s_interp_ctx = glcap_create_context(s_win);\n        }\n"
     "        if (s_interp_ctx) debug_install(1);\n"
     in renderer
     and renderer.index("        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);\n")
     < renderer.index(
-        "        s_interp_ctx = SDL_GL_CreateContext(s_win);\n        if (!s_interp_ctx && s_debug_asked) {"
+        "        s_interp_ctx = glcap_create_context(s_win);\n        if (!s_interp_ctx && s_debug_asked) {"
     )
     < renderer.index("        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);\n")
-    and "    s_ctx = SDL_GL_CreateContext(win);\n    if (!s_ctx && s_debug_asked) {  /* a driver with no debug context still has a plain one */\n"
-    "        s_debug_asked = 0;\n        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);\n        s_ctx = SDL_GL_CreateContext(win);\n    }\n"
+    and "    s_ctx = glcap_create_context(win);\n    if (!s_ctx && s_debug_asked) {  /* a driver with no debug context still has a plain one */\n"
+    "        s_debug_asked = 0;\n        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);\n        s_ctx = glcap_create_context(win);\n    }\n"
     in renderer
     and "    if (!s_debug_asked) return;\n" in renderer
     and '    if (major * 10 + minor < 43 && !SDL_GL_ExtensionSupported("GL_KHR_debug")) return;\n' in renderer

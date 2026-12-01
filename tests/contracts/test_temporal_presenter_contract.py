@@ -45,6 +45,34 @@ renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
 gpu = read("psxrecomp/runtime/src/gpu.c")
 billboards = read("src/game/render/billboard_aspect.cpp")
 
+swap_mode = function_body(renderer, "static void set_context_swap_interval(")
+swap_request = function_body(renderer, "void gl_renderer_set_swap_interval(int interval) {")
+presenter_loop = function_body(renderer, "static int interp_thread_main(void *opaque) {")
+effective_interval = function_body(
+    read("psxrecomp/runtime/src/main.cpp"), "static int present_effective_swap_interval(void) {"
+)
+render_worker = function_body(read("psxrecomp/runtime/src/main.cpp"), "static void render_thread_vblank(void) {")
+require(
+    "SDL_GL_SetSwapInterval(requested)" in swap_mode
+    and "if (result != 0 && requested < 0) result = SDL_GL_SetSwapInterval(1);" in swap_mode
+    and "SDL_GL_GetSwapInterval(&actual)" in swap_mode
+    and 'set_context_swap_interval(s_swap_interval, "game")' in renderer
+    and swap_request.index("SDL_LockMutex(s_interp_mutex)")
+    < swap_request.index("s_swap_interval = interval")
+    < swap_request.index("SDL_UnlockMutex(s_interp_mutex)")
+    and "const int swap_request = s_swap_interval;" in presenter_loop
+    and 'set_context_swap_interval(swap_request, "presenter")' in presenter_loop
+    and "SDL_GL_SetSwapInterval(0)" not in renderer
+    and "g_frame_interpolation" not in effective_interval
+    and "host_driver_vsync_unreliable" not in effective_interval,
+    "both display contexts honor the selected VSync interval and only rejected adaptive VSync falls back to 1",
+)
+require(
+    "if (!g_render_thread) return;" not in render_worker
+    and "if (g_gl_active) gl_renderer_render_thread_frame_boundary();" in render_worker,
+    "the runtime services the game's render-thread request after loading an older profile",
+)
+
 require(
     "    disruptor_contract(temporal_presenter)\n" in cmake
     and (read("game.toml") + read("game-widescreen.toml")).count(
@@ -347,7 +375,7 @@ require(
     "the reported lock time must start where the lock is taken",
 )
 
-draw = function_body(temporal, "static void temporal_draw(const float *vertices, const uint64_t *identities, int n,")
+draw = function_body(temporal, "static void temporal_draw(")
 require(
     "const int sprite = identities && identities[i]==TEMPORAL_SPRITE_IDENTITY &&" in draw
     and "t->sprite = posed ? (int)(uint32_t)identities[i] : sprite;" in draw
@@ -395,12 +423,18 @@ require(
 )
 quad = function_body(gpu, "static void gp0_exec_textured_quad(void)")
 require(
-    quad.count("gr_set_temporal_sprite(sprite_depth, sides);") == 1
-    and quad.index("gr_set_temporal_sprite(sprite_depth, sides);") < quad.index("gr_draw_textured_rect(")
-    and "                x - draw_offset_x, y - draw_offset_y, w, h, raw_w, raw_h, squashed, sides);" in quad
+    quad.count("gr_set_temporal_sprite(draw_depth, sides);") == 1
+    and quad.index("gr_set_temporal_sprite(draw_depth, sides);") < quad.index("gr_draw_textured_rect(")
+    and "                tag, x - draw_offset_x, y - draw_offset_y, w, h, raw_w, raw_h, squashed, sides);" in quad
     and quad.index("const int raw_w = abs(vx[1] - vx[0]) + 1, raw_h = abs(vy[2] - vy[0]) + 1;")
     < quad.index("if (ws_tagged_anchor(&ws_ax)) {"),
     "the depth and the sides must be announced right before the rectangle they belong to, from the packet's size before the squash",
+)
+require(
+    quad.count("temporal_sprite_tag()") == 2
+    and "|| !(tag = temporal_sprite_tag()))" in quad
+    and "            if (!tag) tag = temporal_sprite_tag();\n" in quad,
+    "the rectangle reuses a tag already validated during clipping at a wider field of view",
 )
 require(
     "int gpu_shadow_shape(void) { return psx_ws_x_margin() > 0; }\n" in gpu
@@ -425,7 +459,7 @@ require(
 )
 sides = function_body(
     gpu,
-    "static float temporal_sprite_sides(int x, int y, int w, int h, int raw_w, int raw_h, int squashed, float sides[4])",
+    "static float temporal_sprite_sides(const WsTag *t,",
 )
 sizer = function_body(
     gpu, "void gpu_temporal_size_sprite(uint32_t primitive_addr, int32_t row16, int32_t width16, int32_t height16,"
@@ -456,7 +490,10 @@ audit = read("tools/audit_codegen.py")
 scratch_store = function_body(gte, 'extern "C" void gte_precision_scratch_store_pc_word(')
 band = function_body(gte, "static uint32_t precision_scratch_route_clamp(")
 require(
-    "if (!route->clamps || precision_scratch_route_clamp(*route, projection.packed) != packed) {" in scratch_store
+    "const uint32_t clipped = route->clamps ? precision_scratch_route_clamp(*route, projection.packed) : projection.packed;"
+    in scratch_store
+    and "if (clipped != packed) {\n            if (!precision_store_warped_projection(physical, projection, clipped, packed))"
+    in scratch_store
     and "pinned.packed = packed;\n        pinned.clamped = 1;\n        precision_store_projection(physical, pinned);"
     in scratch_store
     and "if (x < route.low_x) x = route.low_x;" in band
@@ -476,7 +513,7 @@ require(
         ]
         for loop in ast.walk(ast.parse(audit))
     ),
-    "a corner the game pins to its guard band must keep its projection only when the stored word is that projection pinned to the retail band",
+    "the renderer preserves the stock guard-band clamp before validating an explicitly registered screen warp",
 )
 require(
     "                pinned[i] = gte_precision_word_clamped(addr, word);\n"

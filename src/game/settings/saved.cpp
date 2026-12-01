@@ -1,4 +1,5 @@
 #include "config_loader.h"
+#include "game/session/mission_select.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,11 +18,22 @@
 #include "toml.hpp"
 
 namespace PSXRecompV4 {
+namespace {
+
+bool valid_sky_light_offset(SkyLightOffset offset) {
+    return offset.turn >= 0 && offset.turn <= 360 && offset.raise >= -45 && offset.raise <= 45;
+}
+
+} // namespace
 
 void read_game_user_settings(const toml::value& doc, UserSettings& s) {
     auto try_get = [](auto&& fn) { try { fn(); } catch (const std::exception&) {} };
     if (doc.contains("disruptor")) {
         const toml::value& d = toml::find(doc, "disruptor");
+        if (d.contains("settings_menu_size")) try_get([&]{
+            const auto size = toml::find<std::vector<int>>(d, "settings_menu_size");
+            if (size.size() == 2 && size[0] > 0 && size[1] > 0) s.settings_menu_size = {size[0], size[1]};
+        });
         if (d.contains("mouse_aim")) try_get([&]{
             s.mouse_aim = toml::find<bool>(d, "mouse_aim");
             s.has_mouse_aim = true;
@@ -173,6 +185,27 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
         if (d.contains("mute_in_background")) try_get([&]{
             s.mute_in_background = toml::find<bool>(d, "mute_in_background");
             s.has_mute_in_background = true;
+        });
+        if (d.contains("music_volume")) try_get([&]{
+            const int volume = toml::find<int>(d, "music_volume");
+            if (volume >= 0 && volume <= kDisruptorVolumeMaximum) {
+                s.music_volume = volume;
+                s.has_music_volume = true;
+            }
+        });
+        if (d.contains("sound_volume")) try_get([&]{
+            const int volume = toml::find<int>(d, "sound_volume");
+            if (volume >= 0 && volume <= kDisruptorVolumeMaximum) {
+                s.sound_volume = volume;
+                s.has_sound_volume = true;
+            }
+        });
+        if (d.contains("camera_sway")) try_get([&]{
+            const int sway = toml::find<int>(d, "camera_sway");
+            if (sway >= kDisruptorSwayOff && sway <= kDisruptorSwayNormal) {
+                s.camera_sway = sway;
+                s.has_camera_sway = true;
+            }
         });
         if (d.contains("achievements")) try_get([&]{
             s.achievements = toml::find<bool>(d, "achievements");
@@ -348,6 +381,13 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
                 s.has_probe_strength = true;
             }
         });
+        if (d.contains("field_of_view")) try_get([&]{
+            const int amount = toml::find<int>(d, "field_of_view");
+            if (amount >= PSXRecompV4::kDisruptorFovMinimum && amount <= PSXRecompV4::kDisruptorFovMaximum) {
+                s.field_of_view = amount;
+                s.has_field_of_view = true;
+            }
+        });
         if (d.contains("dynamic_shadows")) try_get([&]{
             s.dynamic_shadows = toml::find<bool>(d, "dynamic_shadows");
             s.has_dynamic_shadows = true;
@@ -402,6 +442,20 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
                 s.has_sun_raise = true;
             }
         });
+        if (d.contains("sky_light_offsets")) try_get([&]{
+            const auto& offsets = toml::find(d, "sky_light_offsets");
+            if (!offsets.is_table()) return;
+            for (int mission = DISRUPTOR_FIRST_MISSION; mission <= DISRUPTOR_LAST_MISSION; ++mission) {
+                const std::string key = std::to_string(mission);
+                if (!offsets.contains(key)) continue;
+                try_get([&]{
+                    const auto angles = toml::find<std::vector<int>>(offsets, key);
+                    if (angles.size() != 2) return;
+                    const SkyLightOffset offset{angles[0], angles[1]};
+                    if (valid_sky_light_offset(offset)) s.sky_light_offsets[mission] = offset;
+                });
+            }
+        });
         if (d.contains("air_light")) try_get([&]{
             s.air_light = toml::find<bool>(d, "air_light");
             s.has_air_light = true;
@@ -437,6 +491,10 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
                 s.air_shots = amount;
                 s.has_air_shots = true;
             }
+        });
+        if (d.contains("movie_fill")) try_get([&]{
+            s.movie_fill = toml::find<bool>(d, "movie_fill");
+            s.has_movie_fill = true;
         });
         /* The switch movie_filter replaced: off keeps the movies as they are, on takes the filter's default. */
         if (d.contains("smooth_movies") && !d.contains("movie_filter")) try_get([&]{
@@ -507,28 +565,34 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
         return out + "\"";
     };
 
+    const auto [menu_width, menu_height] = s.settings_menu_size;
+    const bool menu_size_saved = menu_width > 0 && menu_height > 0;
     if (s.has_mouse_aim || s.has_modern_controls || s.has_selection_wheels || s.has_number_keys || s.has_pick_keys ||
-        s.has_key_second || s.has_psionic_keys_use ||
+        s.has_key_second || s.has_psionic_keys_use || menu_size_saved ||
         s.has_horizontal_sensitivity || s.has_invert_horizontal ||
         s.has_vertical_look || s.has_vertical_sensitivity ||
         s.has_invert_vertical || s.has_auto_aim || s.has_crosshair || s.has_crosshair_shape || s.has_crosshair_size ||
         s.has_crosshair_colour || s.has_crosshair_opacity || s.has_separate_vertical_speed ||
         s.has_stick_layout || s.has_look_speed || s.has_look_deadzone || s.has_invert_look || s.has_analog_movement || s.has_vibration ||
-        s.has_probe_lighting || s.has_probe_strength ||
+        s.has_field_of_view || s.has_probe_lighting || s.has_probe_strength ||
         s.has_dynamic_shadows || s.has_shadow_strength || s.has_shadow_fill || s.has_shadow_underneath ||
         s.has_shot_lights || s.has_shot_light_strength || s.has_sun_lighting || s.has_sun_turn ||
-        s.has_sun_raise || s.has_air_light || s.has_air_open || s.has_air_haze || s.has_air_sun || s.has_air_lamps || s.has_air_shots ||
+        s.has_sun_raise || !s.sky_light_offsets.empty() ||
+        s.has_air_light || s.has_air_open || s.has_air_haze || s.has_air_sun || s.has_air_lamps || s.has_air_shots ||
         s.has_dynamic_resolution || s.has_resolution || s.has_render_thread ||
         s.has_high_precision_camera || s.has_geometry_correction ||
         s.has_perspective_textures || s.has_frame_unlock ||
         s.has_ambient_occlusion || s.has_occlusion_reach || s.has_occlusion_strength || s.has_smooth_fade ||
         s.has_multisampling || s.has_sample_shading || s.has_downscale_averaging || s.has_edge_smoothing ||
-        s.has_gap_filling || s.has_depth_sorted_world || s.has_facing_sprites || s.has_sprite_depth_read || s.has_movie_filter || s.has_draw_distance || s.has_fog_shape || s.has_texture_filtering || s.has_diagnostic_view || s.has_detailed_logging ||
+        s.has_gap_filling || s.has_depth_sorted_world || s.has_facing_sprites || s.has_sprite_depth_read || s.has_movie_filter || s.has_movie_fill || s.has_draw_distance || s.has_fog_shape || s.has_texture_filtering || s.has_diagnostic_view || s.has_detailed_logging ||
         s.has_language_discs || s.has_mute_in_background || s.has_achievements || s.has_bass_cut ||
+        s.has_music_volume || s.has_sound_volume || s.has_camera_sway ||
         s.has_achievements_encore || s.has_achievements_unofficial || s.has_achievements_popups || s.has_achievements_progress || s.has_achievements_sound || s.has_achievements_popup_time || s.has_achievements_corner ||
         s.has_language_disc || s.has_skip_intro || s.has_fast_disc_reads ||
         s.has_hud_scale) {
         f << "\n[disruptor]\n";
+        if (menu_size_saved)
+            f << "settings_menu_size = [" << menu_width << ", " << menu_height << "]\n";
         if (s.has_mouse_aim)
             f << "mouse_aim = " << (s.mouse_aim ? "true" : "false") << "\n";
         if (s.has_modern_controls)
@@ -618,6 +682,12 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
             f << "fast_disc_reads = " << (s.fast_disc_reads ? "true" : "false") << "\n";
         if (s.has_mute_in_background)
             f << "mute_in_background = " << (s.mute_in_background ? "true" : "false") << "\n";
+        if (s.has_music_volume && s.music_volume >= 0 && s.music_volume <= kDisruptorVolumeMaximum)
+            f << "music_volume = " << s.music_volume << "\n";
+        if (s.has_sound_volume && s.sound_volume >= 0 && s.sound_volume <= kDisruptorVolumeMaximum)
+            f << "sound_volume = " << s.sound_volume << "\n";
+        if (s.has_camera_sway && s.camera_sway >= kDisruptorSwayOff && s.camera_sway <= kDisruptorSwayNormal)
+            f << "camera_sway = " << s.camera_sway << "\n";
         if (s.has_achievements)
             f << "achievements = " << (s.achievements ? "true" : "false") << "\n";
         if (s.has_achievements_encore)
@@ -674,6 +744,9 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
             f << "facing_sprites = " << (s.facing_sprites ? "true" : "false") << "\n";
         if (s.has_sprite_depth_read)
             f << "sprite_depth_read = " << (s.sprite_depth_read ? "true" : "false") << "\n";
+        if (s.has_field_of_view && s.field_of_view >= PSXRecompV4::kDisruptorFovMinimum &&
+            s.field_of_view <= PSXRecompV4::kDisruptorFovMaximum)
+            f << "field_of_view = " << s.field_of_view << "\n";
         if (s.has_probe_lighting)
             f << "probe_lighting = " << (s.probe_lighting ? "true" : "false") << "\n";
         if (s.has_probe_strength && s.probe_strength >= 0 && s.probe_strength <= 200)
@@ -696,6 +769,16 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
             f << "sun_turn = " << s.sun_turn << "\n";
         if (s.has_sun_raise && s.sun_raise >= -45 && s.sun_raise <= 45)
             f << "sun_raise = " << s.sun_raise << "\n";
+        if (!s.sky_light_offsets.empty()) {
+            f << "sky_light_offsets = {";
+            const char* separator = "";
+            for (const auto& [mission, offset] : s.sky_light_offsets) {
+                if (mission < DISRUPTOR_FIRST_MISSION || mission > DISRUPTOR_LAST_MISSION || !valid_sky_light_offset(offset)) continue;
+                f << separator << '"' << mission << "\" = [" << offset.turn << ", " << offset.raise << ']';
+                separator = ", ";
+            }
+            f << "}\n";
+        }
         if (s.has_air_light)
             f << "air_light = " << (s.air_light ? "true" : "false") << "\n";
         if (s.has_air_open)
@@ -708,6 +791,8 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
             f << "air_lamps = " << s.air_lamps << "\n";
         if (s.has_air_shots && s.air_shots >= 0 && s.air_shots <= 400)
             f << "air_shots = " << s.air_shots << "\n";
+        if (s.has_movie_fill)
+            f << "movie_fill = " << (s.movie_fill ? "true" : "false") << "\n";
         if (s.has_movie_filter && s.movie_filter >= 0 && s.movie_filter < kDisruptorMovieFilterCount)
             f << "movie_filter = " << quoted(kDisruptorMovieFilters[s.movie_filter]) << "\n";
         if (s.has_draw_distance &&

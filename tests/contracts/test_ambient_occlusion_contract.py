@@ -52,7 +52,8 @@ require(
 
 require(
     '"  v_deep = abs(a_camz) > 16.0 ? 1.0 : -1000.0;\\n"' in renderer
-    and '"  if (v_bill > 0.5 && v_deep > -999.5 && v_deep < 0.999) frag.a = 0.25;' in renderer
+    and '"  if (v_bill > 0.5 && v_deep > -999.5 && v_deep < 0.999 && (v_bill < 0.9 || !emits)) frag.a = 0.25;'
+    in renderer
     and "static float         s_ssao_tilt = 0.35f;" in renderer
     and '"float flat_surf(vec2 uv){\\n"' in renderer
     and "return vec2(flat_surf(v_uv - step), flat_surf(v_uv + step));" in renderer
@@ -64,7 +65,7 @@ require(
 
 require(
     """static void ssao_mode(void) {
-    const int mode = s_uv_view ? 0 : s_ssao_view ? s_ssao_view + 1 : (s_ssao_on || s_ddgi_light || s_ddgi_shadows || s_ddgi_lamps || ddgi_sun_active());
+    const int mode = s_uv_view ? 0 : s_ssao_view ? s_ssao_view + 1 : (s_ssao_on || ddgi_wanted());
     if (mode && !s_ssao) memset(s_wide_depth_shown, 0xFF, sizeof s_wide_depth_shown);
     s_ssao = mode;
 }
@@ -128,10 +129,10 @@ require(
     in enhancements
     and menu.count('option_toggle("disruptor.ambient_occlusion"') == 1
     and "occlusion" not in experimental
-    and experimental == "void draw_experimental_tab() {\n    draw_lighting();\n"
+    and "    draw_lighting();\n" in experimental
     and '            if (ImGui::BeginTabItem("Enhancements")) {\n                draw_enhancements_tab();\n' in menu,
     "the Enhancements tab holds the occlusion: a switch greyed without geometry correction and two bounded sliders greyed without the switch, "
-    "and the Experimental tab draws only its lighting",
+    "and lighting stays in the Experimental tab",
 )
 
 require(
@@ -208,19 +209,18 @@ require(
     and '    {"disruptor.ambient_occlusion", Page::enhancements, "Shading"},\n'
     '    {"disruptor.occlusion_reach", Page::enhancements, nullptr, 1},\n'
     '    {"disruptor.occlusion_strength", Page::enhancements, nullptr, 1},\n'
-    in launcher
-    and launcher.count('", Page::experimental') == 17,
-    "the launcher's Enhancements page holds these three rows and its Experimental page the lighting's seventeen rows: the switch needs geometry correction, the sliders the switch, "
-    "with the menu's own bounds",
+    in launcher,
+    "Enhancements groups Ambient occlusion with its dependent sliders and their bounds",
 )
 
 temporal = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
 require(
     "(v0 + v1) * 0.5f * (float)h + horizon * (float)scale);" in renderer
-    and "lx, ly, lw, lh, s_yaw_center_y_relative - 120.0f);" in renderer
+    and "lx, ly, lw, lh, s_yaw_center_y_relative - 120.0f," in renderer
     and "picture->horizon = s_yaw_center_y_relative - 120.0f;" in renderer
-    and "picture->horizon);" in renderer
-    and "s->sky_known ? s->sky_frame[3]+(1.0f-alpha)*s->sky_back : 0.0f);" in temporal,
+    and "picture->horizon, picture->focal_x, picture->focal_y);" in renderer
+    and "s->centre_y - 120.0f + (1.0f-alpha)*s->sky_back," in temporal
+    and "s->focal_x, s->focal_y);" in temporal,
     "the occlusion takes positions back from the depth about the projection's own centre row: the frame's horizon, an "
     "in-between picture's on its way from the frame before",
 )

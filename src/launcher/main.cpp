@@ -2,6 +2,7 @@
 #include "build_version.h"
 #include "art.h"
 #include "disc_import.h"
+#include "game/settings/game_mark.h"
 #include "game/settings/user_folder.h"
 #include "game_process.h"
 #include "launcher_flow.h"
@@ -806,8 +807,10 @@ int main(int count, char** values) {
         // One launcher for a folder of the player's files: two would write them at once.
         const platform::Instance single(data);
         if (!single.first()) {
-            if (errors_to_console) write_error("The launcher of this copy is already open");
-            else fail_window("The launcher is already open");
+            const char* message = errors_to_console ? "The launcher of this copy is already open" : "The launcher is already open";
+            if (disruptor::game_mark::marked(data)) message = "Disruptor is already running";
+            if (errors_to_console) write_error(message);
+            else fail_window(message);
             return 1;
         }
         disruptor::user_folder::activate(program, data);
