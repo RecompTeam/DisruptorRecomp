@@ -1,5 +1,7 @@
 #include "psx_sdl.h"
 #include "../../psxrecomp/runtime/include/gpu.h"
+#include "game/input/menu_rows.h"
+#include "game/session/streamed_reads.h"
 
 #include <algorithm>
 #include <array>
@@ -217,7 +219,10 @@ std::array<SDL_Scancode, 24> g_binds{};
 std::uint16_t disruptor_menu_back(int allowed, int escape) {
     g_back_allowed = allowed;
     g_back_escape = escape;
-    return allowed && escape ? std::uint16_t{1u << 14} : std::uint16_t{0};
+    namespace rows = disruptor::menu_rows;
+    if (!allowed || !escape) return 0u;
+    if (psx_read_word(rows::kScreen) == rows::kCredits) return rows::kStart;
+    return g_front_end || g_menu_pointing ? rows::kCross : std::uint16_t{0};
 }
 int g_delete_backspace = -1;
 std::uint16_t disruptor_menu_delete(int backspace) {
@@ -357,6 +362,7 @@ void reset_state() {
     g_vertical_pitch_calls = 0;
     g_vertical_recenter_calls = 0;
     g_netplay_active = 0;
+    g_front_end = 0;
     g_vertical_input_allowed = 1;
     g_wheel_consuming = false;
     g_pad_open = false;
@@ -754,6 +760,17 @@ void test_menu_keys() {
     g_menu_pointing = 0;
     disruptor_second_keys_set(nullptr, nullptr, 0);
     g_binds.fill(SDL_SCANCODE_UNKNOWN);
+}
+
+void test_escape_on_credits() {
+    namespace rows = disruptor::menu_rows;
+    reset_state();
+    g_menu_pointing = 0;
+    g_mouse.enabled = false;
+    psx_write_byte(rows::kScreen, rows::kCredits);
+    g_keys[SDL_SCANCODE_ESCAPE] = 1;
+    mouse_aim_frame();
+    expect((g_pad_buttons & rows::kStart) == 0u, "Esc reaches the credits without recent menu rows");
 }
 
 void test_simultaneous_relative_axes_sample() {
@@ -2065,11 +2082,11 @@ void test_gamepad_sticks() {
     psx_write_byte(kSceneModeAddress, 0u);
 
     g_pad_buttons = 0xFFFFu;
-    psx_write_byte(kMenuStateAddress, kMainMenu);
+    g_front_end = 1;
     mouse_aim_frame();
     expect_pressed(kPadLeft, "the main menu runs in scene mode 0, and there the left stick is the D-pad too");
     expect(psx_read_byte(kTestYawAddress) == 98, "and nothing turns");
-    psx_write_byte(kMenuStateAddress, 1u);
+    g_front_end = 0;
 
     g_pad_buttons = 0xFFFFu;
     g_vertical_input_allowed = 0;
@@ -2097,11 +2114,13 @@ void test_gamepad_sticks() {
 
     g_pad_open = true;
     g_mouse.sticks.analog_movement = true;
-    g_sticks = {0, -22000, 0, 0};
+    psx_write_byte(disruptor::streamed_reads::kPosition, 0x18u);
+    g_sticks = {0, -22000, 32767, 0};
     mouse_aim_frame();
     const auto move = disruptor::sticks::movement();
     expect(g_pad_buttons == 0xFFFFu && move.forward > 0 && move.forward < 32767 && move.strafe == 0,
-           "live analog input passes the movement speed without pressing a digital direction");
+           "disc position 18 keeps analog movement in a live mission");
+    expect(psx_read_byte(kTestYawAddress) == 96, "disc position 18 keeps right-stick turning");
 }
 
 void test_mouse_and_stick_turn_together() {
@@ -2166,6 +2185,7 @@ int main(int argc, char **argv) {
         test_parsing();
         test_menu_pointer();
         test_menu_keys();
+        test_escape_on_credits();
         test_ini_configuration();
         test_direction_fraction_and_wrap();
         test_nearest_step_diffusion_and_conservation();

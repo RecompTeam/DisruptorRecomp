@@ -84,8 +84,6 @@ constexpr uint32_t kSceneModeAddress = 0x8007145Cu;
 constexpr uint8_t kMapScreen = 1u;
 constexpr uint32_t kGameModeAddress = 0x800716F0u;  // gp + 0x5A4: the menu's idle timer sets 3 for a demo (0x80020848)
 constexpr uint8_t kDemoMode = 3u;
-constexpr uint32_t kMenuStateAddress = 0x800715FCu;
-constexpr uint8_t kMainMenu = 0x18u;  // the main menu runs in scene mode 0 too
 /* Retail weapon IDs follow the HUD names: baton, 18mm Semi, 18mm Auto,
  * Phase Rifle, Phase Repeater, Lockon Cannon, AM Blaster, AM Cyclone,
  * Zodiac, Plasma Lance. The last slot is on 0, as in other PC shooters. */
@@ -777,7 +775,7 @@ bool strafe_down(const Uint8 *keys, int key_total, int field) {
 }
 
 /* A menu of the front end takes the pointer: the mouse is let go and shown, and a press over a row holds its buttons. */
-bool menu_pointer_frame(bool front_end) {
+bool menu_pointer_frame() {
     const bool game_input = sdl_window && !psx_host_ui_game_input_captured();
     const bool pointing = game_input && disruptor_menu_pointing() != 0;
     const uint32_t buttons = get_mouse_buttons();
@@ -789,9 +787,10 @@ bool menu_pointer_frame(bool front_end) {
     g_menu_pointer_shown.store(pointing, std::memory_order_relaxed);
     int key_total = 0;
     const Uint8 *keys = SDL_GetKeyboardState(&key_total);
+    /* Credits take Esc without menu rows for the pointer. */
     const uint16_t held = static_cast<uint16_t>(disruptor_menu_buttons(pointing && (buttons & SDL_BUTTON_LMASK) != 0,
                                                                        pointing && (buttons & SDL_BUTTON_RMASK) != 0) |
-                                                disruptor_menu_back(game_input && (front_end || pointing), key_down(keys, SDL_SCANCODE_ESCAPE)));
+                                                disruptor_menu_back(game_input, key_down(keys, SDL_SCANCODE_ESCAPE)));
     if (held != 0u) {
         /* A press chooses the row it was made on: a direction down with it would move the cursor first. */
         psx_game_pad_press(0, held);
@@ -844,10 +843,10 @@ void mouse_aim_frame() {
         return;
     }
     g_mouse.wheel_open = false;
-    const bool front_end = psx_read_byte(kMenuStateAddress) == kMainMenu;
-    const bool pointing = menu_pointer_frame(front_end);
+    const bool front_end = disruptor_front_end_shown() != 0;
+    const bool pointing = menu_pointer_frame();
     /* Between two screens of the menus none points for a few frames: the mouse stays free there, or the next screen's pointer would jump. */
-    const bool in_menus = pointing || disruptor_front_end_shown() != 0 || front_end;
+    const bool in_menus = pointing || front_end;
     // A network game's pads are the runtime's alone: there the map's stick sources press, as in Classic.
     const bool netplay = psx_netplay_active() != 0;
     int16_t axes[4] = {};
@@ -933,11 +932,11 @@ void mouse_aim_frame() {
 
     const bool demo = demo_playing();
     const uint8_t scene = psx_read_byte(kSceneModeAddress);
-    const bool playing = scene == 0u && !demo;
+    const bool playing = scene == 0u && !demo && !front_end;
     const bool map_turn = scene == kMapScreen && !demo && !front_end && !netplay && !g_mouse.replaying;
     const bool live = disruptor_vertical_camera_input_allowed() != 0;
     const bool tilting = vertical_active() && !vertical_netplay_blocked && live;
-    const bool steering = playing && live && psx_read_byte(kMenuStateAddress) != kMainMenu;
+    const bool steering = playing && live;
     const uint32_t live_frames = disruptor_vertical_camera_live_frames();
     g_mouse.frames_since_live = live_frames != g_mouse.last_live_frames ? 0 : std::min(g_mouse.frames_since_live + 1, 1 << 20);
     g_mouse.last_live_frames = live_frames;
@@ -1380,7 +1379,7 @@ extern "C" void disruptor_mouse_late_tilt(void) {
     }
     if (!g_mouse.enabled || !sdl_window || !g_mouse.captured || g_mouse.replaying || g_mouse.wheel_open ||
         psx_netplay_active() || psx_host_ui_game_input_captured() || demo_playing() ||
-        psx_read_byte(kSceneModeAddress) != 0u || psx_read_byte(kMenuStateAddress) == kMainMenu)
+        psx_read_byte(kSceneModeAddress) != 0u || disruptor_front_end_shown())
         return;
     const uint64_t pumped = SDL_GetPerformanceCounter();
     SDL_PumpEvents();

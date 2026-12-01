@@ -2,6 +2,7 @@
 
 #include "cpu_state.h"
 #include "game/input/sticks.h"
+#include "game/session/menu_mouse.h"
 #include "game/settings/game_user_settings.h"
 #include "host_ui.h"
 #include "lockstep.h"
@@ -23,7 +24,7 @@ constexpr uint32_t kPlayerYaw = 0x80077624u;
 constexpr uint32_t kYawSine = 0x80057798u, kYawCosine = 0x80057998u;
 constexpr uint32_t kWalkSpeed = 0x800715D4u;
 constexpr uint32_t kSliding = 0x80077610u;
-constexpr uint32_t kScene = 0x8007145Cu, kMode = 0x800716F0u, kMenu = 0x800715FCu;
+constexpr uint32_t kScene = 0x8007145Cu, kMode = 0x800716F0u;
 constexpr int kDigitalMove = 20, kSavedPositionX = 6, kSavedPositionZ = 5;
 constexpr int kVelocityX = 22, kVelocityZ = 23, kPositionX = 23, kPositionZ = 22;
 constexpr auto kNoPad = static_cast<SDL_JoystickID>(-1);
@@ -64,7 +65,7 @@ bool can_vibrate() {
     return sticks::tuning().vibration && !replay && !comparator_active() &&
            sdl_window && (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) &&
            !psx_host_ui_game_input_captured() && psx_mod_read_byte(kScene) == 0u &&
-           psx_mod_read_byte(kMode) != 3u && psx_mod_read_byte(kMenu) != 0x18u;
+           psx_mod_read_byte(kMode) != 3u && !disruptor_front_end_shown();
 }
 
 void add_vibration(int strength, int frames) {
