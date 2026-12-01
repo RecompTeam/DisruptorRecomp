@@ -273,10 +273,8 @@ only while the keys are a scheme's own: keys you set yourself stay.
 - **Mouse turning** is on at first. The mouse turns the view while the game's
   window has focus. Escape or a middle-click lets the mouse go, a click takes
   it back.
-- **Smooth turning** under it is on at first. It turns the picture between the
-  game's 256 heading steps and also needs Exact-provenance geometry, under
-  Enhancements. **Invert horizontal** and **Sensitivity** are under Mouse
-  turning too.
+  The view moves smoothly between the game's 256 heading steps.
+- **Invert horizontal** and **Sensitivity** are under Mouse turning.
 - **Vertical mouse look** needs Mouse turning and starts off. It tilts as fast
   as the view turns unless **Separate vertical speed** is on.
 - **Auto-aim** is under Vertical mouse look and starts off. Off, a shot goes
@@ -285,7 +283,7 @@ only while the keys are a scheme's own: keys you set yourself stay.
 - **Crosshair** is under Vertical mouse look and starts on. It puts a mark in
   the middle of the screen while you play. Its shape (a dot, a plus or a
   ring), size, colour and opacity are set under it, and the launcher shows
-  how it will look.
+  how it will look. **Crosshair size** starts at 70%.
 - Speeds are shown as a multiple of the default speed, 1.0x.
 
 ### Gamepad
@@ -327,7 +325,7 @@ shots and hits on a gamepad that supports vibration.
 
 - A light push of the turning stick turns slowly, for fine aim. A full push
   turns as fast as the D-pad at **Turning speed** 100%, which goes from 25% to
-  300%. **Smooth turning** smooths the stick's turn too.
+  300%. With **Mouse turning** on, the stick's turn is smooth too.
 - **Turning dead zone** sets how far the turning stick moves before it turns.
 - With **Vertical mouse look** on, the turning stick also looks up and down.
   Vertical mouse look needs Mouse turning.
@@ -344,13 +342,14 @@ shots and hits on a gamepad that supports vibration.
 
 ### Where to change them
 
-- In the launcher, under **Settings**: the pages **Display**,
-  **Enhancements**, **Controls**, **Audio**, **Experimental** and
-  **Troubleshooting**. **Experimental** holds new settings while they are tried, none in this version. **Achievements** has a page of its own under **Play**. **Controls** has four tabs: **Keys**, **Weapons**,
-  **Mouse** and **Gamepad**.
-- In the game, with Backquote: tabs of the same names. **Detailed logging**
-  is on **Debug**. Keys and gamepad buttons are changed in the launcher
-  only.
+- In the launcher, the sidebar has **Display**, **Enhancements**, **Controls**,
+  **Movies**, **Audio**, **Experimental** and **Troubleshooting**.
+  **Achievements** is below **Play**.
+- **Controls** has **Mouse**, **Gamepad** and **Keybindings**. **Keybindings**
+  includes action bindings and direct weapon and psionic keys.
+- In the game, press **Backquote** to open Settings. Movie options are under
+  **Enhancements** and **Detailed logging** is under **Debug**. Edit key and
+  gamepad bindings in the launcher.
 
 A change is saved to `settings.toml` in the folder of your files at once. A
 change in the launcher applies the next time the game starts. The launcher's
@@ -388,7 +387,7 @@ defaults**: the file is kept beside it as `settings.unreadable.toml`.
   The default is 4x at 4:3. Lower the scale if the game runs slowly.
 - **Aspect ratio**, 4:3 or wider. The main menu and its screens fill a wide
   screen: the backdrop is stretched, the logo and the text keep their shape.
-  Movies, the map and loading screens stay 4:3.
+  The map and loading screens stay 4:3.
 - **HUD size** for widescreen, from 50% to 100%. The weapon in hand keeps its
   size. Below 100% the game's text is drawn a little bolder and gets a dark
   edge, so a small line stays readable. At 100% it is drawn as the game draws it.
@@ -401,8 +400,7 @@ defaults**: the file is kept beside it as `settings.unreadable.toml`.
 - **Dynamic resolution** lowers the internal resolution while the graphics
   card cannot keep up and raises it back when it can. It is meant for weaker
   graphics cards, integrated ones above all. It starts off.
-- **Render thread** can make the game smoother on slower processors and
-  integrated graphics. It starts on.
+- Rendering uses a separate thread to help keep motion smooth.
 
 ### Enhancements
 
@@ -412,7 +410,6 @@ In the launcher, this page covers frame rate, picture, shading and startup.
 | --- | --- | --- |
 | Frame rate | **60 FPS gameplay** | On |
 | Frame rate | **In-between frames** and their rate | Off |
-| Picture | **Exact-provenance geometry**, **Perspective-correct world textures**, **Gap filling**, **Smooth distance fade**, **Depth-sorted world** | On |
 | Picture | **Fog shape** and **Draw distance** | Original |
 | Picture | **Camera sway** | Light |
 | Picture | **Anti-aliasing (MSAA / SSAA)** | Off |
@@ -421,16 +418,17 @@ In the launcher, this page covers frame rate, picture, shading and startup.
 | Shading | **Ambient occlusion**, its reach and strength | Off |
 | Startup | **Skip the logos and the title movie** | Off |
 
-- In-between frames, Ambient occlusion and the other Picture settings but
-  Draw distance need exact geometry. Fog shape needs Smooth distance fade too.
-- **Gap filling** closes small gaps between polygons.
-- **Smooth distance fade** fades walls and floors evenly into the distance,
+Geometry correction, perspective-correct textures, gap filling, depth sorting
+and smooth distance fade are built in.
+
+- Gap filling closes small gaps between polygons.
+- Smooth distance fade fades walls and floors evenly into the distance,
   where the game steps through twelve shades. Distant walls and floors fade in
   instead of appearing in blocks.
-- **Fog shape** under it offers only the game's own fog, Original, in this
+- **Fog shape** offers only the game's own fog, Original, in this
   release. The other shapes come in a later release. **Draw distance** offers
   Original and 1.25x, a quarter further.
-- **Depth-sorted world** draws world polygons by their depth where the game's
+- Depth sorting draws world polygons by their depth where the game's
   own order puts a far one over a near one.
 - **Sprites face the camera** stands enemies, pickups and shots in the world
   like cut-outs that face you. Without it they turn with the view when you
@@ -446,9 +444,9 @@ In the launcher, this page covers frame rate, picture, shading and startup.
   - A card with fewer samples uses its most.
   - Video memory grows with the count and the internal resolution.
 - **Ambient occlusion** shades corners and the floor under things.
-- **Skip the logos and the title movie** skips only the boot intro. The other
-  movies play. Escape skips the logo or movie on screen while the settings
-  menu is closed.
+- **Skip the logos and the title movie** skips the boot intro. It is also
+  available from the arrow beside **Play**. Escape skips the logo or movie
+  on screen while the settings menu is closed.
 
 ### Movies
 
@@ -475,7 +473,7 @@ Both lighting switches start off. You can try either one on its own.
 ### Texture filtering
 
 **Texture filtering** is under **Enhancements**, beside Anti-aliasing, in the
-launcher and the game's settings. It needs **Exact-provenance geometry**.
+launcher and the game's settings.
 
 | Filter | Effect |
 | --- | --- |
@@ -491,6 +489,8 @@ sharp. Filtering can make seams between some floor polygons more visible.
 ### Audio
 
 - **Master volume** sets the loudness of everything the game plays.
+- **Music volume** and **Sound volume** adjust music and sound effects
+  separately. Both start at 5 on a scale from 0 to 7.
 - **Bass** sets how much deep bass all of the game's sound keeps: effects,
   music, voices and movies. Original plays it as the game does. Reduced,
   the setting at first, softens the deepest rumble, under 80 Hz. TV speaker

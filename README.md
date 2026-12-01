@@ -33,48 +33,49 @@
 
 For Steam and other game managers, see [launch options and data folders](docs/PLAYING.md#launch-from-steam-or-another-game-manager).
 
-Bring your own game disc image. Add a French, German or Japanese disc under **Disc & language** to play in that language.
+Bring your own disc image, with French, German and Japanese discs supported under **Disc & language**
 
 ## Launcher
 
-- Open **Disc & language** to change the game disc or add a language. **Disc details** shows the installed copy.
-- Use the arrow beside **Play** to change the close-on-start option or open the activity log.
-- The Windows and AppImage launchers can install updates while keeping saves and settings.
+- Open **Disc & language** to change the game disc or add a language
+- **Disc details** shows the installed copy
+- Use the arrow beside **Play** to change the close-on-start option or open the activity log
+- The Windows and AppImage launchers can install updates while keeping saves and settings
 - Sign in to [RetroAchievements](docs/PLAYING.md#retroachievements) and the game counts its 52 achievements
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/display.png" alt="The Display page" width="100%"><br>
+      <a href="docs/images/display.png"><img src="docs/images/display.png" alt="The Display page" width="400"></a><br>
       <b>Display</b><br>
       How the game fills your screen
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/enhancements.png" alt="The Enhancements page" width="100%"><br>
+      <a href="docs/images/enhancements.png"><img src="docs/images/enhancements.png" alt="The Enhancements page" width="400"></a><br>
       <b>Enhancements</b><br>
       Smoother motion and a steadier picture
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <img src="docs/images/controls.png" alt="Mouse settings in the Controls page" width="100%"><br>
+      <a href="docs/images/controls.png"><img src="docs/images/controls.png" alt="Mouse settings in the Controls page" width="400"></a><br>
       <b>Mouse</b><br>
       Turning, vertical look and the crosshair
     </td>
     <td valign="top">
-      <img src="docs/images/keys.png" alt="The Keybindings tab" width="100%"><br>
+      <a href="docs/images/keys.png"><img src="docs/images/keys.png" alt="The Keybindings tab" width="400"></a><br>
       <b>Keybindings</b><br>
       Click an action, press the new key
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <img src="docs/images/achievements.png" alt="The Achievements page" width="100%"><br>
+      <a href="docs/images/achievements.png"><img src="docs/images/achievements.png" alt="The Achievements page" width="400"></a><br>
       <b>Achievements</b><br>
       Sign in to RetroAchievements, choose how unlocks show
     </td>
     <td valign="top">
-      <img src="docs/images/audio.png" alt="The Audio page" width="100%"><br>
+      <a href="docs/images/audio.png"><img src="docs/images/audio.png" alt="The Audio page" width="400"></a><br>
       <b>Audio</b><br>
       Music and sound volume, bass and muting
     </td>
@@ -83,37 +84,47 @@ Bring your own game disc image. Add a French, German or Japanese disc under **Di
 
 ## Settings
 
-| | Setting | Default | What it changes |
+| Launcher page | Setting | Default | What it changes |
 | --- | --- | --- | --- |
-| **Picture** | Internal resolution scale | 4x | Up to 8x the original resolution |
+| **Display** | VSync | Synchronised (On) | Controls when frames are sent to the display |
+| | Internal resolution scale | 4x | Renders at up to 8x the original resolution |
 | | Aspect ratio | 4:3 | 16:9, 21:9, 32:9 or the window's shape |
 | | Dynamic resolution | Off | Adjusts internal resolution to match the frame budget |
+| **Enhancements** | 60 FPS gameplay | On | Runs gameplay at up to 60 FPS |
+| | In-between frames | Off | Adds frames for smoother motion, up to 320 FPS |
+| | Draw distance | Original | 1.25x draws the world a quarter farther |
+| | Camera sway | Light | Choose Normal, Light or Off for movement while walking |
 | | Anti-aliasing (MSAA / SSAA) | Off | Smoother edges |
 | | Texture filtering | Nearest (original) | Bilinear, Trilinear, Anisotropic or xBR filtering for the world and sprites |
-| | Movie filter | Smooth | Movies drawn smoothly at your screen's size, without their square blocks |
-| **Motion** | 60 FPS gameplay | On | The game runs at up to 60 FPS instead of 30 |
-| | In-between frames | Off | Adds frames for smoother motion, up to 320 FPS |
-| | Render thread | On | Draws from a thread of its own, smoother on slower processors and graphics cards |
-| | Smooth turning | On | The view turns between the game's 256 heading steps |
-| **World** | Exact-provenance geometry | On | Steadies the polygon edges that wobble on the PlayStation |
-| | Perspective-correct world textures | On | Textures keep their shape near the viewer |
-| | Gap filling | On | Closes hairline gaps between polygons |
-| | Depth-sorted world | On | Draws a near polygon over a far one where the game's own order gets it wrong |
-| | Smooth distance fade | On | Walls fade evenly instead of in twelve steps, distant ones fade in instead of appearing in blocks |
-| | Draw distance | Original | 1.25x draws the world a quarter further |
-| | Ambient occlusion | Off | Shaded corners and floors under things |
 | | Sprites face the camera | Off | Enemies, pickups and shots stand in the world like cut-outs and face you |
+| | Ambient occlusion | Off | Shades corners and the floor beneath objects |
+| | Skip the logos and the title movie | Off | Skips the boot intro, also available from the arrow beside Play |
 | **Controls** | Control scheme | Modern | WASD and the mouse, or the original keys |
+| | Mouse turning | On | Turns the view smoothly with the mouse |
 | | Weapon and psionic keys | Off | Bind up to two keys per weapon or power |
-| | Psionic keys use the power | Off | A power's key uses the power too, once it is in hand, which comes twice as fast |
-| | Weapon and psionic wheels | Off | **EXPERIMENTAL** Choose a weapon or a psionic on a wheel instead of the game's list |
-| | Vertical mouse look | Off | Under Mouse turning. Looks up and down with the mouse |
-| | Auto-aim | Off | Under vertical look. Shots go where you look, or with this on to the game's target as in the original |
-| | Crosshair | On | Under vertical look. A dot, a plus or a ring in the middle of the screen |
+| | Psionic keys use the power | Off | Equips a power faster and uses it from the same key |
+| | Vertical mouse look | Off | Looks up and down with the mouse |
+| | Auto-aim | Off | Uses the game's original target selection with Vertical mouse look |
+| | Crosshair | On | Adds a dot, plus or ring with Vertical mouse look |
+| | Crosshair size | 70% | Changes the size of the aiming mark |
 | | Stick layout | Dual analog | On a gamepad the left stick moves and strafes, the right stick turns |
 | | Analog movement | On | A small tilt of the movement stick lets you walk slowly |
 | | Controller vibration | Off | Feel shots and hits on a controller that supports vibration |
-| **And more** | | | HUD size, VSync, mouse sensitivity, gamepad buttons, the bass of the sound, a skip of the intro and others, all in the [player's guide](docs/PLAYING.md#settings) |
+| **Movies** | Movie filter | Smooth | Reduces compression blocks and grain |
+| | Fill the screen | On | Fills the window, keeping movie proportions and cropping where needed |
+| **Audio** | Music volume and Sound volume | 5 each | Adjusts music and sound effects separately |
+| **Experimental** | Field of view | 90° | Horizontal angle from 81° to 103°, measured at 4:3 |
+| | Dynamic shadows | Off | Casts shadows from level lights, including sunlight and moonlight where available |
+| | Light from shots and blasts | Off | Lights nearby surfaces and enemies during combat |
+| | Weapon and psionic wheels | Off | Selects weapons and powers on wheels |
+
+<p align="center">
+  Geometry correction, perspective-correct textures, gap filling, depth sorting and smooth distance fade are built in
+</p>
+
+<p align="center">
+  See the <a href="docs/PLAYING.md#settings">player's guide</a> for more settings and where to find them in-game
+</p>
 
 ---
 
