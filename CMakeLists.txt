@@ -651,6 +651,10 @@ disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     disruptor_unit_test(disruptor_gpu_raw_changes tests/unit/gpu_raw_changes_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_coverage tests/unit/gpu_coverage_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_dma_step tests/unit/gpu_dma_step_test.cpp RUNTIME_HEADERS)
+
+    disruptor_unit_test(disruptor_gpu_dma_batch tests/unit/gpu_dma_batch_test.cpp RUNTIME_HEADERS
+        SOURCES "${PSXRECOMP_ROOT}/runtime/src/dma_gpu_ll.c" DEFINITIONS PSX_HAS_GAME_HOST=1)
+    set_tests_properties(disruptor_gpu_dma_batch PROPERTIES ENVIRONMENT "PSX_GPU_DMA_BATCH=1")
     disruptor_unit_test(disruptor_gpu_presentation tests/unit/gpu_presentation_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_ws_hud_widget tests/unit/gpu_ws_hud_widget_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_ws_tag_match tests/unit/gpu_ws_tag_match_test.cpp RUNTIME_HEADERS)

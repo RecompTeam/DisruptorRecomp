@@ -1,0 +1,211 @@
+diff --git a/runtime/src/dma_gpu_ll.c b/runtime/src/dma_gpu_ll.c
+index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c52ab87cb5 100644
+--- a/runtime/src/dma_gpu_ll.c
++++ b/runtime/src/dma_gpu_ll.c
+@@ -1,6 +1,19 @@
+ #include "dma_gpu_ll.h"
+ 
+ #include <string.h>
++
++#if defined(PSX_HAS_GAME_HOST) && !defined(PSX_COSIM)
++#define DMA_GPU_BATCH 1
++#include "dma.h"
++#include "gpu.h"
++#include "interrupts.h"
++#include "mod_memory.h"
++#include "psx_cycle_freeze.h"
++#include "psx_cycles.h"
++#include <stdlib.h>
++#else
++#define DMA_GPU_BATCH 0
++#endif
+ 
+ /* Charge one guest clock for each 32-bit word read: one header per node and
+  * one clock per payload word. There is no separate setup charge. Header and
+@@ -9,6 +22,105 @@
+ #define DMA_GPU_LL_HEADER_CYCLES 1u
+ #define DMA_GPU_LL_SETUP_CYCLES  0u
+ 
++#if DMA_GPU_BATCH
++extern int g_dma_exec_depth, g_dma_cur_ch, g_ls_mode, g_ls_replay_active, g_ram_read_watch_active;
++extern volatile int g_ds_recording;
++extern uint8_t *memory_get_ram_ptr(void);
++
++static const DMAGPULinkedList *s_held_list;
++static uint64_t s_held_boundary;
++static int s_batch_enabled = -1;
++
++static int batching_allowed(void) {
++    return !g_psx_guest_time_frozen && !g_event_step_conservative &&
++           !g_ls_mode && !g_ls_replay_active && !g_ram_read_watch_active && !g_ds_recording;
++}
++
++static void end_cpu_hold(const DMAGPULinkedList *state) {
++    if (s_held_list != state) return;
++    s_held_list = NULL;
++    s_held_boundary = 0;
++}
++
++static void begin_cpu_hold(const DMAGPULinkedList *state) {
++    end_cpu_hold(state);
++    if (s_batch_enabled < 0) {
++        const char *batch = getenv("PSX_GPU_DMA_BATCH");
++        s_batch_enabled = !batch || batch[0] != '0';
++    }
++    /* Only try_execute(2)'s outer guest store owns a synchronous CPU hold. */
++    if (!s_batch_enabled || g_dma_exec_depth != 1 || g_dma_cur_ch != 2 ||
++        psx_in_device_service || !batching_allowed()) return;
++    DMADebugState dma;
++    dma_debug_get_state(&dma);
++    if (dma.channels[0].active || dma.channels[1].active || dma.channels[3].active) return;
++    s_held_list = state;
++}
++
++static int owns_cpu_hold(const DMAGPULinkedList *state) {
++    if (s_held_list != state) return 0;
++    if (g_dma_exec_depth > 0 && (g_dma_cur_ch == 2 || g_dma_cur_ch == -1) && batching_allowed())
++        return 1;
++    end_cpu_hold(state);
++    return 0;
++}
++
++static const uint8_t *dma_words_view(uint32_t key, uint32_t count) {
++    const uint32_t bytes = count * 4u;
++    const uint32_t ram_bytes = g_psx_ram_mask + 1u;
++    if (key < ram_bytes && bytes <= ram_bytes - key) return memory_get_ram_ptr() + key;
++    uint32_t offset;
++    if (psx_mod_gpu_dma_aperture_offset_for(key, bytes, psx_mod_gpu_dma_memory_bytes(), &offset))
++        return psx_mod_gpu_dma_memory_data() + offset;
++    return NULL;
++}
++
++static uint32_t dma_read_le_word(const uint8_t *data) {
++    return data[0] | (uint32_t)data[1] << 8 | (uint32_t)data[2] << 16 | (uint32_t)data[3] << 24;
++}
++
++static uint32_t cpu_held_batch_words(const DMAGPULinkedList *state, uint32_t scale) {
++    if (state->cycles_remaining != 1u) return 1u;
++    if (state->phase == DMA_GPU_LL_PHASE_PAYLOAD && state->payload_index < state->word_count) {
++        const uint32_t pending = state->word_count - state->payload_index;
++        if (pending <= scale) return 1u;
++        const uint32_t address = state->current_addr + 4u + state->payload_index * 4u;
++        const uint8_t *data = dma_words_view(psx_mod_gpu_dma_resolve_address(address), 1u);
++        if (!data) return 1u;
++        const uint32_t boundary = gpu_gp0_words_to_boundary(data[3]);
++        return boundary < pending ? boundary : pending;
++    }
++    if (state->phase != DMA_GPU_LL_PHASE_HEADER || state->nodes_processed >= state->max_nodes)
++        return 1u;
++    uint32_t address = state->current_addr;
++    uint32_t limit = state->max_nodes - state->nodes_processed;
++    if (limit > 128u) limit = 128u;
++    if (limit <= scale) return 1u;
++    uint32_t words = 1u;
++    while (words < limit) {
++        const uint8_t *data = dma_words_view(psx_mod_gpu_dma_resolve_address(address), 1u);
++        if (!data) break;
++        const uint32_t header = dma_read_le_word(data), next = header & 0x00FFFFFFu;
++        if ((header >> 24) || next == 0x00FFFFFFu) break;
++        address = next;
++        ++words;
++    }
++    return words;
++}
++
++static uint32_t cpu_held_payload(const DMAGPULinkedList *state, uint32_t address, uint32_t cycles) {
++    if (!cycles || state->payload_index >= state->word_count ||
++        g_dma_exec_depth < 2 || !owns_cpu_hold(state)) return 0;
++    const uint32_t pending = state->word_count - state->payload_index - 1u;
++    const uint32_t following = cycles < pending ? cycles : pending;
++    if (!following || following >= 255u) return 0;
++    const uint32_t count = 1u + following;
++    const uint32_t key = psx_mod_gpu_dma_resolve_address(address);
++    const uint8_t *data = dma_words_view(key, count);
++    return data ? gpu_write_gp0_words(key, data, count) : 0u;
++}
++#endif
++
+ static uint32_t resolve_address(const DMAGPULinkedListOps *ops, void *opaque,
+                                 uint32_t address) {
+     return ops->resolve_address ? ops->resolve_address(opaque, address) : address;
+@@ -17,6 +129,9 @@
+ static void finish(DMAGPULinkedList *state,
+                    const DMAGPULinkedListOps *ops, void *opaque) {
+     int hit_limit = state->hit_limit != 0;
++#if DMA_GPU_BATCH
++    end_cpu_hold(state);
++#endif
+     state->active = 0;
+     state->phase = DMA_GPU_LL_PHASE_IDLE;
+     state->cycles_remaining = 0;
+@@ -33,14 +148,36 @@
+     state->cycles_remaining = DMA_GPU_LL_HEADER_CYCLES;
+     state->max_nodes = max_nodes;
+     state->empty_rank = UINT32_MAX;
++#if DMA_GPU_BATCH
++    begin_cpu_hold(state);
++#endif
+ }
+ 
+ void dma_gpu_ll_cancel(DMAGPULinkedList *state) {
++#if DMA_GPU_BATCH
++    end_cpu_hold(state);
++#endif
+     memset(state, 0, sizeof(*state));
+ }
+ 
+ uint32_t dma_gpu_ll_cycles_to_event(const DMAGPULinkedList *state) {
+     if (!state->active) return UINT32_MAX;
++#if DMA_GPU_BATCH
++    if (state->cycles_remaining == 1u && owns_cpu_hold(state)) {
++        if (s_held_boundary > psx_cycle_count) return (uint32_t)(s_held_boundary - psx_cycle_count);
++        /* The device scheduler keeps its other deadlines within this GP0 span. */
++        const uint32_t scale = psx_guest_cycle_scale();
++        const uint32_t words = cpu_held_batch_words(state, scale);
++        uint32_t step = scale > 1u ? 1u + (words - 1u) / scale : words;
++        if (step > 1u) {
++            // The RAM gate can change the DMA clock multiplier at VBlank.
++            const uint32_t vblank = interrupts_cycles_to_vblank();
++            if (vblank < step) step = vblank ? vblank : 1u;
++        }
++        s_held_boundary = psx_cycle_count + step;
++        return step;
++    }
++#endif
+     return state->cycles_remaining ? state->cycles_remaining : 1u;
+ }
+ 
+@@ -101,16 +238,24 @@
+             state->phase = DMA_GPU_LL_PHASE_PAYLOAD;
+             state->cycles_remaining = 1u;
+         } else if (state->phase == DMA_GPU_LL_PHASE_PAYLOAD) {
+-            uint32_t word_addr = resolve_address(
+-                ops, opaque, state->current_addr + 4u +
+-                             state->payload_index * 4u);
++            const uint32_t address = state->current_addr + 4u + state->payload_index * 4u;
++            uint32_t words = 1u;
+             if (state->emit_node) {
+-                uint32_t word = ops->read_word(opaque, word_addr);
+-                if (ops->emit_word)
+-                    ops->emit_word(opaque, word_addr, word);
+-            }
+-            state->payload_index++;
+-            state->total_words++;
++#if DMA_GPU_BATCH
++                const uint32_t batch = cpu_held_payload(state, address, cycles);
++                if (batch) {
++                    words = batch;
++                    cycles -= batch - 1u;
++                } else
++#endif
++                {
++                    const uint32_t word_addr = resolve_address(ops, opaque, address);
++                    const uint32_t word = ops->read_word(opaque, word_addr);
++                    if (ops->emit_word) ops->emit_word(opaque, word_addr, word);
++                }
++            }
++            state->payload_index += words;
++            state->total_words += words;
+ 
+             if (state->payload_index < state->word_count) {
+                 state->cycles_remaining = 1u;

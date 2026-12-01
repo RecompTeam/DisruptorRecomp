@@ -80,6 +80,7 @@ runtime/src/debug_server.c
 runtime/src/dirty_ram_interp.c
 +runtime/src/disruptor_renderer_compat.c
 runtime/src/dma.c
+runtime/src/dma_gpu_ll.c
 runtime/src/dynamic_resolution.c
 runtime/src/freeze_heartbeat.c
 runtime/src/gpu.c
