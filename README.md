@@ -62,8 +62,8 @@ Bring your own game disc image. Add a French, German or Japanese disc under **Di
       Turning, vertical look and the crosshair
     </td>
     <td valign="top">
-      <img src="docs/images/keys.png" alt="The key table" width="100%"><br>
-      <b>Keys and buttons</b><br>
+      <img src="docs/images/keys.png" alt="The Keybindings tab" width="100%"><br>
+      <b>Keybindings</b><br>
       Click an action, press the new key
     </td>
   </tr>
@@ -76,7 +76,7 @@ Bring your own game disc image. Add a French, German or Japanese disc under **Di
     <td valign="top">
       <img src="docs/images/audio.png" alt="The Audio page" width="100%"><br>
       <b>Audio</b><br>
-      Volume, the bass, muting in the background
+      Music and sound volume, bass and muting
     </td>
   </tr>
 </table>

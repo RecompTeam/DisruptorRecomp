@@ -2,6 +2,56 @@
 
 What changed in each release. The launcher shows the section of its own version on its home page.
 
+## v0.19.0
+
+### Experimental
+
+- Field of view from 81° to 103°, with the original 90° as the default
+- Dynamic shadows from level lights, including sun and moon shadows where available
+- Light from shots and blasts lights nearby surfaces and bounces off them
+- The two lighting options start off and can be enabled separately
+
+### Performance and display
+
+- Less CPU work during gameplay
+- Smoother Blast shockwaves, with fewer stalls and gaps in the picture
+- Fixed VSync with regular and in-between frames
+- Steadier world surfaces as they fade into distance fog during in-between frames
+
+### Movies and startup
+
+- Movies fill the window by default, keeping their proportions and cropping the edges where needed
+- The launcher has a Movies page with Movie filter and Fill the screen
+- Skip the logos and the title movie is also available from the Play menu
+- Startup skips the OpenBIOS animation
+
+### Settings and controls
+
+- Camera sway under Enhancements offers Normal, Light and Off, with Light as the default
+- Music volume and Sound volume move from General Options to Audio
+- Controls groups action bindings and direct weapon and psionic keys under Keybindings
+- Crosshair size starts at 70%
+- Weapon and psionic wheels is under Experimental in the launcher and Controls in the game
+- Fixed analog movement and right-stick turning dropping out in parts of a mission
+- Geometry correction, perspective-correct textures, gap filling, depth sorting and smooth distance fade are applied automatically
+- Smooth turning follows Mouse turning, and the render thread starts automatically
+- The in-game settings window remembers its size between starts
+- The launcher distinguishes an open launcher from a game already running
+- Escape exits Credits even when the mouse is inactive
+- Fixed the game view briefly showing through the main menu when you stop a demo
+
+### Level and picture fixes
+
+- Steadier death poses for the tall robots with In-between frames enabled
+- Closed gaps where ceilings, walls and floors meet in Training (Mission 1) and Fortress (Mission 13)
+- Repaired missing pillar surfaces and a bright sliver by a door in Fortress
+- Smoother ripples across the joins in the Fortress pools
+- Blended tile joins in mission 7's sky
+- Fixed surfaces disappearing at the edges of wide views when walking close to walls
+- The room on your side of a closed doorway stays visible when you stand beside it
+- Fixed geometry gaps during the teleport effect
+- Fixed thin gaps at the right edge of held weapon sprites in widescreen
+
 ## v0.18.0
 
 ### Performance and display

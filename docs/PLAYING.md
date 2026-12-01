@@ -162,8 +162,10 @@ Delete it once the repaired copy works.
 
 The table shows the Modern scheme, which a new installation has.
 
-**Weapon and psionic wheels** replace both selection lists. The setting is on
-the Controls page, experimental and off at first.
+**Weapon and psionic wheels** replace both selection lists and start off.
+Find the switch under **Controls** in the game or at the bottom of
+**Experimental** in the launcher. Both selection bindings are under
+**Controls → Keybindings** in the launcher.
 
 - Hold the key or gamepad button of Choose weapon or Choose psionic. In the
   Modern scheme these are **Q** and **R** until you move them.
@@ -175,9 +177,9 @@ the Controls page, experimental and off at first.
 - The psionic wheel opens once you have a psionic.
 - The game keeps running while a wheel is open.
 
-**Weapon and psionic keys** is on the Controls page too, off at first, in either
-scheme. Each weapon and each psionic power takes two keys. The
-weapons have these at first, the powers none:
+**Weapon and psionic keys** is under **Controls → Keybindings** in the
+launcher, off at first in either scheme. Each weapon and each psionic power
+takes two keys. The weapons have these at first, the powers none:
 
 | Key | Weapon |
 | --- | --- |
@@ -404,7 +406,7 @@ defaults**: the file is kept beside it as `settings.unreadable.toml`.
 
 ### Enhancements
 
-The page is in five groups, in the launcher and in the game alike.
+In the launcher, this page covers frame rate, picture, shading and startup.
 
 | Group | Settings | At first |
 | --- | --- | --- |
@@ -412,11 +414,11 @@ The page is in five groups, in the launcher and in the game alike.
 | Frame rate | **In-between frames** and their rate | Off |
 | Picture | **Exact-provenance geometry**, **Perspective-correct world textures**, **Gap filling**, **Smooth distance fade**, **Depth-sorted world** | On |
 | Picture | **Fog shape** and **Draw distance** | Original |
+| Picture | **Camera sway** | Light |
 | Picture | **Anti-aliasing (MSAA / SSAA)** | Off |
 | Picture | **Texture filtering** | Nearest (original) |
 | Picture | **Sprites face the camera** | Off |
 | Shading | **Ambient occlusion**, its reach and strength | Off |
-| Movies | **Movie filter** | Smooth |
 | Startup | **Skip the logos and the title movie** | Off |
 
 - In-between frames, Ambient occlusion and the other Picture settings but
@@ -444,13 +446,31 @@ The page is in five groups, in the launcher and in the game alike.
   - A card with fewer samples uses its most.
   - Video memory grows with the count and the internal resolution.
 - **Ambient occlusion** shades corners and the floor under things.
-- **Movie filter** sets how the game's movies are drawn at the size of your
-  screen. Smooth takes away the square blocks the PlayStation's video
-  compression leaves and the grain in flat areas. Original shows every pixel
-  as a square, as before.
 - **Skip the logos and the title movie** skips only the boot intro. The other
   movies play. Escape skips the logo or movie on screen while the settings
   menu is closed.
+
+### Movies
+
+Open **Movies** in the launcher or **Enhancements** in the game's settings.
+
+- **Movie filter** starts at Smooth, which reduces compression blocks and
+  grain. Original shows every source pixel as a square.
+- **Fill the screen** starts on. It fills the window while keeping the movie's
+  proportions and can crop the edges.
+
+### Experimental
+
+Open **Experimental** in the launcher or in the game's settings.
+
+- **Field of view** goes from 81° to 103°, measured at 4:3. It starts at the
+  original 90°. Raise it to see more at the sides.
+- **Dynamic shadows** adds shadows from level lights, including sunlight and
+  moonlight where available. Enemies, bodies and pickups cast shadows.
+- **Light from shots and blasts** lights nearby surfaces as shots fly, hit or
+  explode. Some of that light bounces onto nearby surfaces.
+
+Both lighting switches start off. You can try either one on its own.
 
 ### Texture filtering
 
