@@ -122,10 +122,6 @@ Bring your own disc image, with French, German and Japanese discs supported unde
   Geometry correction, perspective-correct textures, gap filling, depth sorting and smooth distance fade are built in
 </p>
 
-<p align="center">
-  See the <a href="docs/PLAYING.md#settings">player's guide</a> for more settings and where to find them in-game
-</p>
-
 ---
 
 <p align="center">
