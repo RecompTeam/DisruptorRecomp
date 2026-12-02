@@ -207,7 +207,7 @@ require(
     and "s->sky_known = 0; s->sky_frame[3] = 0.0f;\n" in presenter
     and "    s_temp_sky_moved=(1.0f-alpha)*s->sky_back;\n" in presenter
     and "        if (textured && (v[19] < -1.5f || !s->sky_known)) {" in presenter
-    and "                const float room=any ? 1.0e6f : psx_ws_screen_tile_room(corner[2],s->backdrop_column,end);\n"
+    and "            const float room=any ? 1.0e6f : psx_ws_screen_tile_room(corner[2],s->backdrop_column,end);\n"
     in presenter
     and "        *slide = psx_ws_screen_tile_slide(offset, s_tile.moved, s_tile.scale, end,\n"
     "                                          any ? 1.0e6f : psx_ws_screen_tile_room(u, s_tile.column, end),\n"

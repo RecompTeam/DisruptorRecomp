@@ -1,0 +1,50 @@
+diff --git a/runtime/include/gpu_vram_dirty.h b/runtime/include/gpu_vram_dirty.h
+index d34b15b5ff7561978d5d8f6dd0a480502e51db74..fbbe3646815e21cb822ef85cc5e66f0baede07a0 100644
+--- a/runtime/include/gpu_vram_dirty.h
++++ b/runtime/include/gpu_vram_dirty.h
+@@ -13,6 +13,7 @@
+  * shadow-verify via PSX_NET_VRAM_DIRTY_VERIFY=1.
+  */
+ 
++#include <stddef.h>
+ #include <stdint.h>
+ 
+ #ifdef __cplusplus
+@@ -50,8 +51,37 @@
+ #endif
+ 
+ /* Hot path: offline compiles to load + not-taken branch, no call. */
++#ifdef PSX_HAS_GAME_HOST
++typedef struct GpuVramMirrorWrites {
++    uint64_t pages[4];
++    uint32_t last_page, all;
++} GpuVramMirrorWrites;
++#ifdef _MSC_VER
++#define PSX_VRAM_LOCAL __declspec(thread)
++#else
++#define PSX_VRAM_LOCAL __thread
++#endif
++extern PSX_VRAM_LOCAL GpuVramMirrorWrites *g_vram_mirror_writes;
++void gpu_vram_mirror_mark_rows(uint32_t y, uint32_t height);
++/* Both writers are stopped at an ownership barrier. The authoritative side wins on every page either writer touched. */
++size_t gpu_vram_mirror_copy(uint16_t *destination, const uint16_t *source, GpuVramMirrorWrites *guest,
++                            GpuVramMirrorWrites *render, int untracked);
++void gl_renderer_vram_pointer_exposed(void);
++static inline void gpu_vram_mirror_mark_row(uint32_t y) {
++    GpuVramMirrorWrites *writes = g_vram_mirror_writes;
++    if (!writes) return;
++    const uint32_t page = (y & 511u) >> 1;
++    if (writes->last_page == page + 1u || writes->all) return;
++    writes->pages[page >> 6] |= UINT64_C(1) << (page & 63u);
++    writes->last_page = page + 1u;
++}
++#endif
++
+ static inline void gpu_vram_dirty_mark_row(uint32_t y)
+ {
++#ifdef PSX_HAS_GAME_HOST
++    gpu_vram_mirror_mark_row(y);
++#endif
+     if (!GPU_VRAM_DIRTY_TRACKING_ON())
+         return;
+     gpu_vram_dirty_mark_row_impl(y);

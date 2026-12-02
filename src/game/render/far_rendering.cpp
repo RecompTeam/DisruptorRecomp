@@ -81,6 +81,7 @@ constexpr uint32_t kFarDistance = 0x800715ECu;
 constexpr uint32_t kFadeStart = 0x800715E0u;
 constexpr uint32_t kPrimitivePointer = 0x800714DCu; /* $gp + 0x390, the next packet: the mesh renderer loads $t9 from it at 0x80046B50, stores it at 0x800470CC */
 constexpr uint32_t kRendererPrimitiveStartOffset = 0x70u;
+constexpr uint32_t kStockPacketArenaBytes = 0x11000u;
 
 constexpr uint32_t kTraversalDepthLoad = 0x8003A0F8u;
 constexpr uint32_t kTraversalDepthLoadOpcode = 0x93B300C0u;
@@ -1121,7 +1122,7 @@ void restore_entrance_far() {
 
 bool entrance_packet_range(uint32_t packet, uint32_t bytes) {
     const uint32_t root = g_frame.primitive_start;
-    const uint32_t capacity = valid_main_ram_pointer(root, 0u) ? 0x11000u : PSX_MOD_GPU_DMA_APERTURE_SIZE / 2u;
+    const uint32_t capacity = valid_main_ram_pointer(root, 0u) ? kStockPacketArenaBytes : PSX_MOD_GPU_DMA_APERTURE_SIZE / 2u;
     return packet >= root && (packet & 3u) == 0u && packet - root < capacity && bytes <= capacity - (packet - root) &&
            valid_primitive_pointer(packet, bytes);
 }
@@ -2242,13 +2243,73 @@ extern "C" void disruptor_far_rendering_renderer_entry(
     if (!comparator_active()) disruptor_render_arena_publish_fades();
 }
 
-static void draw_rooftops_house_sides(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
+static constexpr uint32_t kTrainingExitSector = 149u;
+
+static void draw_training_exit_trim(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
+    constexpr uint32_t jamb_material = 32u, ceiling_material = 9u;
+    // Leave room for a stock frame as well as the added faces.
+    constexpr uint32_t packet_reserve = kStockPacketArenaBytes + 0x1000u;
+    if (!disruptor_render_arena_relocated() || !entrance_packet_range(guest.word(kPrimitivePointer), packet_reserve)) return;
+    const uint32_t room = guest.word(disruptor::sector_reach::kSectors + 4u * kTrainingExitSector);
+    const uint32_t textures = guest.word(0x8007162Cu);
+    if ((room & 3u) || (mesh & 3u) || (textures & 3u) ||
+        !valid_main_ram_pointer(room, 35u) || guest.word(room + 16u) != mesh ||
+        guest.word(room + 24u) != 5132u || guest.word(room + 28u) != 864u || guest.word(room + 32u) != 446u ||
+        !valid_main_ram_pointer(mesh, 0x5C7u) || guest.word(mesh) != 0xB7CFFu || guest.word(mesh + 4u) != 0x188u ||
+        guest.word(mesh + 0x558u) != 0x03429080u || guest.word(mesh + 0x55Cu) != 0x0A00A000u ||
+        guest.word(mesh + 0x588u) != 0x07C35080u || guest.word(mesh + 0x58Cu) != 0x0D01C200u ||
+        guest.word(mesh + 0x5B0u) != 0x0443F024u || guest.word(mesh + 0x5B4u) != 0x1003B200u ||
+        guest.word(mesh + 0x5C0u) != 0x10843024u || guest.word(mesh + 0x5C4u) != 0x08C41100u ||
+        guest.word(0x800717B4u) <= jamb_material || !valid_main_ram_pointer(textures, 8u * jamb_material + 7u) ||
+        guest.word(textures + 8u * jamb_material) != 0x39140060u ||
+        guest.word(textures + 8u * jamb_material + 4u) != 0x009E007Fu ||
+        guest.word(textures + 8u * ceiling_material) != 0x39140040u ||
+        guest.word(textures + 8u * ceiling_material + 4u) != 0x009F005Fu) return;
+
+    constexpr auto vertex = [](uint32_t x, uint32_t z, uint32_t height) { return (x << 20) | (z << 10) | height; };
+    constexpr uint32_t two_lights = 1u << 30;
+    constexpr uint32_t winding = disruptor::quad_visibility::kReverseWinding;
+    // At each jamb the two shared corners carry separate lights for the wall and ceiling.
+    constexpr std::array<uint32_t, 56> trim{
+        0x44FFu, 12u, 0x81808180u, 0x2B2B8080u, 0x421F3DFFu,
+        two_lights | vertex(30u, 160u, 128u), two_lights | vertex(24u, 174u, 128u),
+        vertex(24u, 174u, 96u), vertex(30u, 160u, 96u), vertex(59u, 172u, 128u), vertex(53u, 187u, 128u),
+        0xFFFFFFFFu,
+        (2u << 12) | (jamb_material << 2), (4u << 22) | (5u << 12) | winding,
+        (6u << 22) | (7u << 12) | (ceiling_material << 2), (3u << 22) | (1u << 12) | winding,
+        0xFFFFFFFFu,
+        0x44FFu, 12u, 0x81808180u, 0x2B2B8080u, 0x421F3DFFu,
+        two_lights | vertex(118u, 196u, 128u), two_lights | vertex(112u, 211u, 128u),
+        vertex(112u, 211u, 96u), vertex(118u, 196u, 96u), vertex(83u, 199u, 128u), vertex(89u, 184u, 128u),
+        0xFFFFFFFFu,
+        (2u << 12) | (jamb_material << 2), (4u << 22) | (5u << 12),
+        (1u << 22) | (3u << 12) | (ceiling_material << 2), (6u << 22) | (7u << 12) | winding,
+        0xFFFFFFFFu,
+        // Continue the ceiling panels across the recess, using the lights along the ceiling and beam edges.
+        0x54FFu, 12u, 0x802B2B80u, 0x81818181u, 0x3DFF35BAu,
+        vertex(30u, 160u, 128u), vertex(59u, 172u, 128u), vertex(89u, 184u, 128u), vertex(118u, 196u, 128u),
+        vertex(30u, 160u, 96u), vertex(59u, 172u, 96u), vertex(89u, 184u, 96u), vertex(118u, 196u, 96u),
+        0xFFFFFFFFu,
+        (1u << 12) | (ceiling_material << 2), (5u << 22) | (4u << 12) | winding,
+        (1u << 22) | (2u << 12) | (ceiling_material << 2), (6u << 22) | (5u << 12) | winding,
+        (2u << 22) | (3u << 12) | (ceiling_material << 2), (7u << 22) | (6u << 12) | winding,
+        0xFFFFFFFFu, 0xFFFFFFFFu,
+    };
+    draw_mesh_addition(cpu, trim);
+}
+
+static void draw_room_additions(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
     namespace houses = disruptor::rooftops_houses;
-    if (cpu->gpr[31] != 0x800411A4u || !visible_entry(cpu->gpr[17]) ||
-        guest.byte(0x80071354u) != 3u || guest.byte(0x80071518u) != 3u ||
-        comparator_active() || psx_netplay_active() || !disruptor_render_arena_relocated()) return;
+    if (cpu->gpr[31] != 0x800411A4u || !visible_entry(cpu->gpr[17])) return;
+    const uint32_t mission = guest.byte(0x80071354u);
+    if ((mission != 1u && mission != 3u) || guest.byte(0x80071518u) != mission ||
+        comparator_active() || psx_netplay_active()) return;
     const uint32_t sector = guest.byte(cpu->gpr[17] + disruptor::portal_reach::kRoomByte);
-    if (sector < 214u || sector > 245u) return;
+    if (mission == 1u) {
+        if (sector == kTrainingExitSector) draw_training_exit_trim(cpu, mesh, guest);
+        return;
+    }
+    if (sector < 214u || sector > 245u || !disruptor_render_arena_relocated()) return;
     struct House {
         uint32_t sector, x, z, y, header, lights;
         decltype(houses::south) *walls;
@@ -2286,7 +2347,7 @@ extern "C" void disruptor_far_rendering_sector_entry(CPUState *cpu, uint32_t add
         if (disruptor::portal_reach::turn_guarded_right(right) != right)
             cpu->write_word(span + 16u, disruptor::portal_reach::turn_guarded_right(right));
     }
-    draw_rooftops_house_sides(cpu, cpu->gpr[4], guest);
+    draw_room_additions(cpu, cpu->gpr[4], guest);
     draw_upper_deck_floor(cpu, cpu->gpr[4]);
 }
 

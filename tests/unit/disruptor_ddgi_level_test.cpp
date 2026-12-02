@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <cstdint>
 #include <iostream>
 #include <vector>
@@ -32,6 +33,8 @@ void seed_word(std::uint32_t address, std::uint32_t value) {
 }  // namespace
 
 extern "C" {
+const uint8_t *psx_level_cache_ram(void) { return g_ram.data(); }
+
 
 std::uint8_t psx_mod_read_byte(std::uint32_t address) { return g_ram[physical(address)]; }
 
@@ -52,8 +55,20 @@ void disruptor_far_rendering_trim_triton_balcony(void) {
 
 int gpu_ddgi_set_level(const GpuDdgiTriangle *tris, int count) {
     ++g_calls;
+    if (!g_accept) return 0;
     g_level.assign(tris, tris + count);
-    return g_accept;
+    return 1;
+}
+
+int gpu_ddgi_set_level_materials(const GpuDdgiTriangle *tris, int count) {
+    if (count < 0 || static_cast<size_t>(count) != g_level.size()) {
+        expect(false, "a material update needs the accepted geometry");
+        return 0;
+    }
+    for (int i = 0; i < count; ++i)
+        expect(!std::memcmp(tris[i].world, g_level[i].world, sizeof tris[i].world),
+               "a material update retains every world corner in its original order");
+    return gpu_ddgi_set_level(tris, count);
 }
 
 }  // extern "C"

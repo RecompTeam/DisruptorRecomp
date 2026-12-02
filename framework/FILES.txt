@@ -40,6 +40,7 @@ runtime/include/gpu_vk_renderer.h
 +runtime/include/gpu_texture_row.h
 +runtime/include/gpu_turn_clip.h
 +runtime/include/gpu_turned_perspective.h
+runtime/include/gpu_vram_dirty.h
 +runtime/include/gpu_world_depth.h
 +runtime/include/gpu_world_texel.h
 +runtime/include/gpu_ws_frame_kind.h
@@ -51,6 +52,7 @@ runtime/include/gpu_vk_renderer.h
 +runtime/include/gte_pose.h
 +runtime/include/gte_precision.h
 +runtime/include/host_borderless.h
+runtime/include/iso_reader.h
 +runtime/include/pad_edits.h
 +runtime/include/host_pick_slot.h
 +runtime/include/host_ui.h
@@ -96,8 +98,10 @@ runtime/src/gpu_gl_renderer.c
 runtime/src/gpu_vk_renderer.c
 +runtime/src/gpu_gl_temporal.c.inc
 runtime/src/gpu_render.c
+runtime/src/gpu_vram_dirty.c
 runtime/src/gte.cpp
 runtime/src/interrupts.c
+runtime/src/iso_reader.cpp
 runtime/src/iso_reader_c.cpp
 runtime/src/main.cpp
 runtime/src/mdec.c
@@ -110,6 +114,7 @@ runtime/src/psx_sdl_audio.cpp
 runtime/src/recomp_audio_drc.h
 runtime/src/render_thread.c
 runtime/src/savestate.c
+runtime/src/spu.c
 runtime/src/text_xlate.cpp
 runtime/src/traps.c
 runtime/src/ws_aspect_cone_math.c

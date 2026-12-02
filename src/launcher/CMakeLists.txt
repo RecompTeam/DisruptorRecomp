@@ -346,7 +346,7 @@ if(BUILD_TESTING)
     # The synthetic discs include the layout code whole, so this test takes region_disc.cpp and not the library.
     add_executable(disruptor-region-disc-test
         "${PROJECT_SOURCE_DIR}/tests/unit/region_disc_test.cpp" region_disc.cpp)
-    target_include_directories(disruptor-region-disc-test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_include_directories(disruptor-region-disc-test PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PSXRECOMP_ROOT}/runtime/include")
     target_link_libraries(disruptor-region-disc-test PRIVATE disruptor-disc-import)
     add_test(NAME disruptor_region_disc COMMAND disruptor-region-disc-test)
 

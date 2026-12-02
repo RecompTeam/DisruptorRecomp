@@ -73,7 +73,7 @@ require(
     and "    p_glUniform4f(s_aa_uUvRect, 0.0f, 1.0f, 1.0f, 0.0f);" in renderer
     and "    p_glUniform4f(s_aa_uPx, 1.0f / (float)lw, 1.0f / (float)lh, s_aa_edges && edges ? 1.0f : 0.0f, 0.0f);\n"
     in renderer
-    and "        s_aa_prog = build_program(PRESENT_VS, AA_FS);\n" in renderer,
+    and "        s_aa_prog = link_fragment(present_vertex, AA_FS, 0);\n" in renderer,
     "the filter draws the target into the picture's place in the window, the right way up, a screen pixel a step, and smooths "
     "edges only where that filter is on and the picture carries the mirror's marks",
 )
@@ -128,15 +128,15 @@ require(
     and "                   u0, v0, u1, v1, lw, lh);\n    gz_end_at(thread);\n    gz_begin_at(thread, GZ_SHADE_MIX);\n"
     "    const int grown = aa_begin(thread, (int)((v1 - v0) * (float)h + 0.5f), 1, lx, ly, lw, lh);\n"
     in renderer
-    and "                        v1, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, (float)s_ssao, (float)grown)) {\n"
+    and "                        v1, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, mix_view, (float)grown)) {\n"
     in renderer
-    and "        p_glUniform4f(s_ssao_mix_uSpan, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, (float)s_ssao, (float)grown);\n"
+    and "        p_glUniform4f(s_ssao_mix_uSpan, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, mix_view, (float)grown);\n"
     "    }\n    glDrawArrays(GL_TRIANGLES, 0, 3);\n    p_glBindVertexArray(0);\n    p_glUseProgram(0);\n"
     "    aa_end(thread, vao, grown, 1, lx, ly, lw, lh);\n"
     in renderer
     and '    "  ivec2 at = ivec2((gl_FragCoord.xy - u_span.xy) / max(u_span.w, 1.0)), most = textureSize(u_shade, 0) - 1;\\n"\n'
     in renderer
-    and '    "  bool is_ui; vec4 seen = present_sample(u_tex, v_uv, is_ui);\\n"\n    "  vec3 c = seen.rgb;\\n"\n'
+    and '    "  bool is_ui; vec4 seen = present_sample(u_tex, v_uv, is_ui);\\n"\n    "  if (u_span.z < 0.5) { frag = seen; return; }\\n"\n'
     in renderer
     and '    "  if (u_span.z < 1.5 && is_ui) { frag = seen; return; }\\n"\n' in renderer
     and '    "  frag = vec4(u_span.z > 1.5 ? vec3(0.0, 0.0, 0.25) : c, seen.a);\\n"\n' in renderer

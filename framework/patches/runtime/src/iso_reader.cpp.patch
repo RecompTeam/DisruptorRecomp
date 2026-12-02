@@ -1,0 +1,29 @@
+diff --git a/runtime/src/iso_reader.cpp b/runtime/src/iso_reader.cpp
+index 5c6c5cfb9a80a943793ebe1b2cddd2c6a718da83..8c4dc2a7ac71e2e10fbe3de97ccb9f92dbaedfaf 100644
+--- a/runtime/src/iso_reader.cpp
++++ b/runtime/src/iso_reader.cpp
+@@ -661,6 +661,24 @@
+     }
+ }
+ 
++uint32_t ISOReader::ReadStoredRawRun(uint32_t lba, uint32_t count, uint8_t* output) {
++    if (!is_open_ || !output || !count || chd_) return 0;
++    const BinSpan* span = SpanForLBA(lba);
++    if (!span || span->segment < 0) return 0;
++    auto& segment = segments_[(size_t)span->segment];
++    if (!segment.raw) return 0;
++    const uint32_t within = lba - span->disc_start;
++    count = std::min(count, span->sector_count - within);
++    const auto offset = static_cast<std::streamoff>(span->file_sector + within) * RAW_SECTOR_SIZE;
++    const auto bytes = static_cast<std::streamsize>(count) * RAW_SECTOR_SIZE;
++    segment.file.clear();
++    segment.file.seekg(offset);
++    segment.file.read(reinterpret_cast<char*>(output), bytes);
++    const bool complete = segment.file.gcount() == bytes;
++    segment.file.clear();
++    return complete ? count : 0;
++}
++
+ bool ISOReader::ReadRawSector(uint32_t lba, uint8_t* buffer) {
+     if (!is_open_ || !buffer) {
+         return false;

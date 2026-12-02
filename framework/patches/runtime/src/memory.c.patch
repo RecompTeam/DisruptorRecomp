@@ -1,5 +1,5 @@
 diff --git a/runtime/src/memory.c b/runtime/src/memory.c
-index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d1955636e 100644
+index efe3881ea4460e9253d1de0407029a4d2804d591..276d393703f6461bf87ba09e52a07999a572f13f 100644
 --- a/runtime/src/memory.c
 +++ b/runtime/src/memory.c
 @@ -14,6 +14,7 @@
@@ -141,7 +141,23 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
      if (cf) { fprintf(cf, "%s\n", reason); fclose(cf); }
      psx_fatal_halt(reason);
  }
-@@ -1998,6 +2049,8 @@
+@@ -1676,6 +1727,15 @@
+  * capture window is armed. Same exclusions as the lockstep hooks: never in
+  * exception context (ISR work replays live), never under DMA (DMA writes
+  * poison the window via ds_note_dma_write instead). */
++#ifdef PSX_HAS_GAME_HOST
++extern int psx_mod_host_output_scope(void);
++const uint8_t *psx_level_cache_ram(void) {
++    if (g_ls_mode || g_ls_replay_active || g_ds_recording || g_ram_read_watch_active || g_dma_exec_depth ||
++        psx_mod_host_output_scope()) return NULL;
++    return ram;
++}
++#endif
++
+ uint32_t psx_read_word(uint32_t addr) {
+     if (g_ls_mode == 2) return ls_read_hook(addr, 4, 0u);
+     if (g_ds_recording && g_dma_exec_depth == 0 && !psx_get_in_exception())
+@@ -1998,6 +2058,8 @@
      extern void (*g_overlay_flush_pending_cycles)(void);
      if (g_overlay_flush_pending_cycles) g_overlay_flush_pending_cycles();
      if (g_psx_render_pass_active) { render_pass_store(addr, val, 4); return; }
@@ -150,7 +166,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
      if (g_ls_mode == 2) { ls_write_hook(addr, 4, val); return; }
      if (g_ds_recording) {
          if (g_dma_exec_depth > 0) ds_note_dma_write();
-@@ -2041,7 +2094,7 @@
+@@ -2041,7 +2103,7 @@
       * device-register polls. Treat these two dummy stores as non-visible; real
       * hardware / Beetle preserve Tomba 2's sector-63 card-management payload
       * when it passes buffer=0 to _card_write. */
@@ -159,7 +175,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
          switch (g_debug_last_store_pc) {
          case 0xBFC04E90u:   /* ROM, runs in place */
          case 0xBFC04EF0u:
-@@ -2097,6 +2150,8 @@
+@@ -2097,6 +2159,8 @@
                  }
              }
          }
@@ -168,7 +184,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
          if (phys == D44_PHYS) d44_note(phys, read_ram_word(phys), val);
  #ifndef PSX_NO_DEBUG_TOOLS
          debug_server_trace_write_check(phys, read_ram_word(phys), val, 4);
-@@ -2114,12 +2169,16 @@
+@@ -2114,12 +2178,16 @@
          ram[phys + 1] = (uint8_t)(val >> 8);
          ram[phys + 2] = (uint8_t)(val >> 16);
          ram[phys + 3] = (uint8_t)(val >> 24);
@@ -185,7 +201,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
              return;
          }
      }
-@@ -2134,6 +2193,8 @@
+@@ -2134,6 +2202,8 @@
      if (phys >= 0x1F000000u && phys <= 0x1F7FFFFFu) return;
      if (phys >= 0x1F800000u && phys <= 0x1F8003FFu) {
          uint32_t off = phys - 0x1F800000u;
@@ -194,7 +210,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
  #ifndef PSX_NO_DEBUG_TOOLS
          debug_server_trace_write_check(phys,
              (uint32_t)scratchpad[off]
-@@ -2147,6 +2208,7 @@
+@@ -2147,6 +2217,7 @@
          scratchpad[off + 1] = (uint8_t)(val >> 8);
          scratchpad[off + 2] = (uint8_t)(val >> 16);
          scratchpad[off + 3] = (uint8_t)(val >> 24);
@@ -202,7 +218,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
          return;
      }
      if (phys >= 0x1F801000u && phys <= 0x1F803FFFu) {
-@@ -2234,6 +2296,7 @@
+@@ -2234,6 +2305,7 @@
      uint32_t phys = psx_phys_addr_store(addr);
  
      if (phys < RAM_SIZE) {
@@ -210,7 +226,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
  #ifndef PSX_NO_DEBUG_TOOLS
          debug_server_trace_write_check(phys, (uint32_t)read_ram_half(phys), (uint32_t)val, 2);
  #endif
-@@ -2253,6 +2316,7 @@
+@@ -2253,6 +2325,7 @@
      {
          uint32_t off;
          if (mod_gpu_dma_memory_offset(phys, 2u, &off)) {
@@ -218,7 +234,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
              mod_gpu_dma_memory[off] = (uint8_t)val;
              mod_gpu_dma_memory[off + 1u] = (uint8_t)(val >> 8);
              return;
-@@ -2269,6 +2333,7 @@
+@@ -2269,6 +2342,7 @@
      if (phys >= 0x1F000000u && phys <= 0x1F7FFFFFu) return;
      if (phys >= 0x1F800000u && phys <= 0x1F8003FFu) {
          uint32_t off = phys - 0x1F800000u;
@@ -226,7 +242,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
  #ifndef PSX_NO_DEBUG_TOOLS
          debug_server_trace_write_check(phys,
              (uint32_t)scratchpad[off] | ((uint32_t)scratchpad[off + 1] << 8),
-@@ -2604,6 +2669,7 @@
+@@ -2604,6 +2678,7 @@
      uint32_t phys = psx_phys_addr_store(addr);
  
      if (phys < RAM_SIZE) {
@@ -234,7 +250,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
  #ifndef PSX_NO_DEBUG_TOOLS
          debug_server_trace_write_check(phys, (uint32_t)ram[phys], (uint32_t)val, 1);
  #endif
-@@ -2622,6 +2688,7 @@
+@@ -2622,6 +2697,7 @@
      {
          uint32_t off;
          if (mod_gpu_dma_memory_offset(phys, 1u, &off)) {
@@ -242,7 +258,7 @@ index efe3881ea4460e9253d1de0407029a4d2804d591..43ee602bc39c95d3e19d67b52580ae2d
              mod_gpu_dma_memory[off] = val;
              return;
          }
-@@ -2635,6 +2702,7 @@
+@@ -2635,6 +2711,7 @@
      }
      if (phys >= 0x1F000000u && phys <= 0x1F7FFFFFu) return;
      if (phys >= 0x1F800000u && phys <= 0x1F8003FFu) {

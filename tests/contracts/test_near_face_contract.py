@@ -98,7 +98,9 @@ require(
     and "    if (tag.generation != s_precision_generation || tag.addr != physical || !projection.valid || projection.packed != packed ||\n"
     "        !projection.viewed)\n"
     "        return 0;\n"
-    "    view->hx = (double)projection.view_x * projection.focal * (double)projection.squash_num / (double)projection.squash_den;\n"
+    "    precision_view(projection, view);\n"
+    in gte
+    and "    view->hx = (double)projection.view_x * projection.focal * (double)projection.squash_num / (double)projection.squash_den;\n"
     in gte
     and "    view->w = projection.view_z;\n" in gte
     and "    p.viewed = 0;\n" in gte
@@ -108,7 +110,7 @@ require(
 
 require(
     "    s_near_face = 0;\n" in gpu
-    and "            if (grown || !gte_precision_load_view_word(addr, word, &view[i])) viewed = 0;\n" in gpu
+    and "            if (!s_packet_corners[i].viewed) viewed = 0;\n" in gpu
     and "    if (viewed && psx_near_polygon(view, pinned, count)) {\n" in gpu
     and "            psx_near_place(&view[i], (double)(vx[i] - raw_x[i]), (double)(vy[i] - raw_y[i]), s_near_place[i]);\n"
     "            if (got[i] && !pinned[i] && !psx_near_depth(view[i].w, view[i].focal)) {"
@@ -216,16 +218,16 @@ require(
 )
 
 require(
-    "                int carried=s->camera.inliers>=GPU_TEMPORAL_CAMERA_MIN_INLIERS;\n"
-    "                for (int k=0;k<3 && carried;++k) {\n"
-    "                    const float *v=&s_temp_scratch[(j+k)*TEXV];\n"
-    "                    carried=gpu_temporal_camera_project_h(&s->camera,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]);\n"
-    "                }\n"
-    "                for (int k=0;k<3 && carried;++k) {\n"
-    "                    float *v=&s_temp_scratch[(j+k)*TEXV], before[3];\n"
-    "                    if (temporal_near_find(s,c->first+j+k,&s_temp_prev,s->camera.shift,1,nx[k],ny[k],weight[k],v[22],before))\n"
-    "                        psx_near_towards(before,alpha,&v[20]);\n"
-    "                    else psx_near_between(nx[k],ny[k],weight[k],alpha,&v[20]);\n"
+    "            int carried=s->camera.inliers>=GPU_TEMPORAL_CAMERA_MIN_INLIERS;\n"
+    "            for (int k=0;k<3 && carried;++k) {\n"
+    "                const float *v=&scratch[(j+k)*TEXV];\n"
+    "                carried=gpu_temporal_camera_project_h(&s->camera,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]);\n"
+    "            }\n"
+    "            for (int k=0;k<3 && carried;++k) {\n"
+    "                float *v=&scratch[(j+k)*TEXV], before[3];\n"
+    "                if (temporal_near_find(s,c->first+j+k,&s_temp_prev,s->camera.shift,1,nx[k],ny[k],weight[k],v[22],before))\n"
+    "                    psx_near_towards(before,alpha,&v[20]);\n"
+    "                else psx_near_between(nx[k],ny[k],weight[k],alpha,&v[20]);\n"
     in presenter
     and "            if (!show) continue;\n            if (t && source[19]>3.5f && source[19]<4.5f) {\n" in presenter
     and "                show=opaque && s->onward_ok;\n"

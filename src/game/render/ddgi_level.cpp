@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <list>
 #include <memory>
@@ -72,6 +73,31 @@ uint32_t balcony_door_leaf(uint8_t sector, uint32_t mesh, const int32_t origin[3
 
 class LevelReader {
 public:
+    void invalidate() { ranges_.clear(); }
+    uint64_t geometry_revision() const { return geometry_revision_; }
+
+    bool read_level(std::vector<GpuDdgiTriangle> &out, uint64_t &digest) {
+        const uint8_t *ram = psx_level_cache_ram();
+        if (ram && !ranges_.empty() && psx_mod_read_word(kRoomCount) == cached_rooms_ &&
+            psx_mod_read_word(kTextures) == cached_textures_ && source_matches(ram)) {
+            digest = cached_digest_;
+            refresh_materials(out);
+            return true;
+        }
+        ranges_.clear();
+        bytes_.clear();
+        face_tiles_.clear();
+        used_tiles_.reset();
+        ++geometry_revision_;
+        cache_ram_ = ram;
+        caching_ = ram != nullptr;
+        bool ok = read(out, digest);
+        if (!ok || !caching_) ranges_.clear();
+        else cached_digest_ = digest;
+        caching_ = false;
+        return ok;
+    }
+
     /* The faces of every room, or false when a structure does not read as the mesh renderer's. */
     bool read(std::vector<GpuDdgiTriangle> &out, uint64_t &digest, std::bitset<256> *remaining = nullptr,
               std::array<float, kMostRooms> *ceilings = nullptr) {
@@ -80,6 +106,11 @@ public:
         stand_ins_ = 0;
         const uint32_t rooms = psx_mod_read_word(kRoomCount), textures = psx_mod_read_word(kTextures);
         if (rooms == 0 || rooms > kMostRooms || !in_ram(textures, 8)) return false;
+        if (caching_) {
+            cached_rooms_ = rooms;
+            cached_textures_ = textures;
+            retain(kRoomOrder, rooms);
+        }
         mix(digest, rooms);
         for (uint32_t i = 0; i < rooms; ++i) {
             const auto sector = psx_mod_read_byte(kRoomOrder + i);
@@ -87,6 +118,8 @@ public:
             if (remaining) remaining->reset(sector);
             const uint32_t room = psx_mod_read_word(kRooms + 4u * sector);
             if (!in_ram(room, 0x24)) return false;
+            retain(kRooms + 4u * sector, 4);
+            retain(room + 0x10, 0x14);
             const uint32_t mesh = psx_mod_read_word(room + 0x10);
             const int32_t origin[3] = {signed_word(room + 0x18), signed_word(room + 0x1C), signed_word(room + 0x20)};
             for (const int32_t value : origin)
@@ -119,9 +152,10 @@ private:
         for (int chunk = 0; chunk < kMostChunks; ++chunk) {
             if (!in_ram(at, 8)) return false;
             const uint32_t header = psx_mod_read_word(at), size = header >> 8, lights = psx_mod_read_word(at + 4);
-            if (header & 0x80000000u) return true;
+            if (header & 0x80000000u) { retain(at, 4); return true; }
             if (size < 16 || lights >= size || !in_ram(at, size)) return false;
             const uint32_t end = at + size;
+            retain(at, size);
             mix(digest, header);
             mix(digest, lights);
             /* 0x800461AC: a block whose low byte names a room draws only while that room is unseen, a stand-in for it. */
@@ -174,25 +208,21 @@ private:
                 const uint32_t clut_uv = psx_mod_read_word(texture), page_uv = psx_mod_read_word(texture + 4);
                 mix(materials_, clut_uv);
                 mix(materials_, page_uv);
-                const uint8_t u0 = clut_uv & 255u, v0 = (clut_uv >> 8) & 255u;
-                /* The renderer's quad is A B D C with uv0, the table's uv1, uv0 + (0, 31) and uv0 + (31, 31). */
+                if (caching_) {
+                    used_tiles_.set(tile);
+                    tile_words_[tile] = {clut_uv, page_uv};
+                    face_tiles_.push_back(static_cast<uint16_t>(tile));
+                }
                 const uint32_t corner[4] = {refs[0], refs[1], refs[3], refs[2]};
-                const uint8_t uv[4][2] = {{u0, v0},
-                                          {static_cast<uint8_t>(page_uv & 255u), static_cast<uint8_t>((page_uv >> 8) & 255u)},
-                                          {u0, static_cast<uint8_t>(v0 + 31)},
-                                          {static_cast<uint8_t>(u0 + 31), static_cast<uint8_t>(v0 + 31)}};
                 for (const auto &three : kHalves) {
                     if (out.size() >= kMostTriangles) return false;
                     GpuDdgiTriangle triangle{};
                     for (int k = 0; k < 3; ++k) {
                         for (int axis = 0; axis < 3; ++axis) triangle.world[k][axis] = entries_[corner[three[k]]].world[axis];
-                        triangle.uv[k][0] = uv[three[k]][0];
-                        triangle.uv[k][1] = uv[three[k]][1];
                         for (int channel = 0; channel < 3; ++channel)
                             triangle.colour[k][channel] = entries_[corner[three[k]]].light[channel];
                     }
-                    triangle.clut = static_cast<uint16_t>(clut_uv >> 16);
-                    triangle.texpage = static_cast<uint16_t>(page_uv >> 16);
+                    set_material(triangle, three, {clut_uv, page_uv});
                     triangle.flags = 1;
                     out.push_back(triangle);
                 }
@@ -203,6 +233,61 @@ private:
         return false;
     }
 
+    using Tile = std::array<uint32_t, 2>;
+    struct Range { uint32_t address, size; size_t offset; };
+
+    void retain(uint32_t address, uint32_t size) {
+        if (!caching_) return;
+        if (size > 0x200000u - bytes_.size()) { caching_ = false; return; }
+        const uint8_t *first = cache_ram_ + (address - 0x80000000u);
+        ranges_.push_back({address, size, bytes_.size()});
+        bytes_.insert(bytes_.end(), first, first + size);
+    }
+
+    bool source_matches(const uint8_t *ram) const {
+        for (const auto &range : ranges_)
+            if (std::memcmp(ram + (range.address - 0x80000000u), bytes_.data() + range.offset, range.size)) return false;
+        return true;
+    }
+
+    static void set_material(GpuDdgiTriangle &triangle, const int (&half)[3], Tile words) {
+        const uint8_t u = static_cast<uint8_t>(words[0]), v = static_cast<uint8_t>(words[0] >> 8);
+        const uint8_t uv[4][2] = {{u, v}, {static_cast<uint8_t>(words[1]), static_cast<uint8_t>(words[1] >> 8)},
+                                  {u, static_cast<uint8_t>(v + 31)}, {static_cast<uint8_t>(u + 31), static_cast<uint8_t>(v + 31)}};
+        for (int i = 0; i < 3; ++i) std::memcpy(triangle.uv[i], uv[half[i]], 2);
+        triangle.clut = static_cast<uint16_t>(words[0] >> 16);
+        triangle.texpage = static_cast<uint16_t>(words[1] >> 16);
+    }
+
+    void refresh_materials(std::vector<GpuDdgiTriangle> &out) {
+        std::bitset<1024> changed;
+        for (size_t tile = 0; tile < tile_words_.size(); ++tile) {
+            if (!used_tiles_[tile]) continue;
+            const uint32_t at = cached_textures_ + static_cast<uint32_t>(tile) * 8;
+            Tile words{psx_mod_read_word(at), psx_mod_read_word(at + 4)};
+            if (words != tile_words_[tile]) { tile_words_[tile] = words; changed.set(tile); }
+        }
+        if (changed.none()) return;
+        materials_ = 1469598103934665603ull;
+        for (size_t face = 0; face < face_tiles_.size(); ++face) {
+            const auto tile = face_tiles_[face];
+            const Tile words = tile_words_[tile];
+            mix(materials_, words[0]);
+            mix(materials_, words[1]);
+            if (changed[tile])
+                for (int half = 0; half < 2; ++half) set_material(out[2 * face + half], kHalves[half], words);
+        }
+    }
+
+    const uint8_t *cache_ram_ = nullptr;
+    bool caching_ = false;
+    uint32_t cached_rooms_ = 0, cached_textures_ = 0;
+    uint64_t cached_digest_ = 0, geometry_revision_ = 0;
+    std::vector<Range> ranges_;
+    std::vector<uint8_t> bytes_;
+    std::vector<uint16_t> face_tiles_;
+    std::bitset<1024> used_tiles_;
+    std::array<Tile, 1024> tile_words_{};
     static constexpr int kHalves[2][3] = {{0, 1, 2}, {2, 1, 3}};  /* wound alike, as the frame recorder's */
     std::vector<Corner> entries_;
     uint64_t faces_ = 0, materials_ = 0;
@@ -211,6 +296,7 @@ private:
 
 LevelReader g_reader;
 std::vector<GpuDdgiTriangle> g_faces;
+uint64_t g_published_geometry = 0;
 uint64_t g_published = 0, g_shape = 0, g_face_words = 0, g_materials = 0;
 int g_draws = kEveryDraws; /* the first draw with lighting on reads at once */
 bool g_told = false;
@@ -331,7 +417,7 @@ const PsxNightVertex *night_geometry(int area, int *vertices) {
     return reading ? reading->vertices.data() : nullptr;
 }
 
-void invalidate_night_area() { ++night_generation; }
+void invalidate_night_area() { ++night_generation; g_reader.invalidate(); }
 
 void publish_if_changed() {
     if (!gl_renderer_ddgi() && !gl_renderer_ddgi_shadows() && !gl_renderer_ddgi_lamps()) {
@@ -343,7 +429,7 @@ void publish_if_changed() {
     g_draws = 0;
     uint64_t digest = 0;
     const auto began = std::chrono::steady_clock::now();
-    const bool read = g_reader.read(g_faces, digest);
+    const bool read = g_reader.read_level(g_faces, digest);
     if (std::getenv("PSX_DDGI"))
         std::fprintf(stderr, "disruptor: level read in %.2f ms, %zu faces, %d stand-in blocks left out\n",
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(), g_faces.size(),
@@ -360,7 +446,10 @@ void publish_if_changed() {
     if (std::getenv("PSX_DDGI"))
         std::fprintf(stderr, "disruptor: level read changed: shape %d faces %d materials %d\n", digest != g_shape,
                      g_reader.faces() != g_face_words, g_reader.materials() != g_materials);
-    if (!gpu_ddgi_set_level(g_faces.data(), static_cast<int>(g_faces.size()))) return;
+    const auto publish = g_published && g_published_geometry == g_reader.geometry_revision()
+                           ? gpu_ddgi_set_level_materials : gpu_ddgi_set_level;
+    if (!publish(g_faces.data(), static_cast<int>(g_faces.size()))) return;
+    g_published_geometry = g_reader.geometry_revision();
     g_shape = digest, g_face_words = g_reader.faces(), g_materials = g_reader.materials();
     g_published = whole;
 }

@@ -268,15 +268,16 @@ def main() -> int:
     tex_fs = source_span(gl, "static const char *TEX_FS", "static const char *BLIT_VS")
     require("layout(location=11) in float a_q" in tex_vs, "TEX_VS must consume q at attribute location 11")
     bind_tex = function_body(gl, "bind_tex_vertices")
-    sizes = [int(size) for size in re.findall(r"\d+", bind_tex.partition("sizes[] = {")[2].partition("}")[0])]
+    sizes = [int(size) for size in re.findall(r"\d+", gl.partition("tex_attribute_sizes[] = {")[2].partition("}")[0])]
     require(
         len(sizes) > 11
         and sum(sizes[:11]) == 22
         and sizes[11] == 1
         and sum(sizes) == 30
-        and "p_glVertexAttribPointer(attribute, sizes[attribute], GL_FLOAT, GL_FALSE, TEXV * sizeof(float)," in bind_tex
+        and "p_glVertexAttribPointer(attribute, tex_attribute_sizes[attribute], GL_FLOAT, GL_FALSE, TEXV * sizeof(float),"
+        in bind_tex
         and "(void *)(offset * sizeof(float)));" in bind_tex
-        and "offset += sizes[attribute];" in bind_tex,
+        and "offset += tex_attribute_sizes[attribute];" in bind_tex,
         "VAO location 11 must read q from TEXV offset 22",
     )
     require("p_glEnableVertexAttribArray(attribute)" in bind_tex, "the q vertex attribute must be enabled")
@@ -368,7 +369,7 @@ def main() -> int:
         "an immediate canonical batch selects affine coordinates before drawing ahead of the visual pass",
     )
     require(
-        "if (queued) deferred_vram_enqueue(page, nverts, semi);" in flush
+        "if (queued) {\n        deferred_vram_enqueue(page, nverts, semi);" in flush
         and "geometry_visual_uniforms(s_tex_uVisual,s_tex_uCamera,s_tex_uVisualOptions,0)"
         in function_body(gl, "deferred_draw_page"),
         "a deferred canonical batch also selects affine coordinates before drawing",

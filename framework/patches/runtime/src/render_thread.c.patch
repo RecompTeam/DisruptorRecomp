@@ -1,5 +1,5 @@
 diff --git a/runtime/src/render_thread.c b/runtime/src/render_thread.c
-index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a6969406e6c6eee 100644
+index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9e6e885e7 100644
 --- a/runtime/src/render_thread.c
 +++ b/runtime/src/render_thread.c
 @@ -6,8 +6,9 @@
@@ -14,7 +14,22 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
  
  #include "render_thread.h"
  
-@@ -86,6 +87,9 @@
+@@ -25,6 +26,14 @@
+ static void mtx_unlock(rt_mutex *m) { ReleaseSRWLockExclusive(m); }
+ static void cnd_init(rt_cond *c) { InitializeConditionVariable(c); }
+ static void cnd_wait(rt_cond *c, rt_mutex *m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
++static void cnd_wait_at_frame_end(rt_cond *c, rt_mutex *m) {
++    if (SleepConditionVariableSRW(c, m, 100, 0) || GetLastError() != ERROR_TIMEOUT) return;
++    /* A swap can wait for a synchronous message to the window owner. */
++    MSG message;
++    mtx_unlock(m);
++    PeekMessageW(&message, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
++    mtx_lock(m);
++}
+ static void cnd_wait_ns(rt_cond *c, rt_mutex *m, uint64_t ns) {
+     DWORD ms = (DWORD)((ns + 999999u) / 1000000u);
+     SleepConditionVariableSRW(c, m, ms ? ms : 1, 0);
+@@ -86,6 +95,9 @@
   * much unread work is queued (frame ends, drains and acquires always wake). */
  #define WAKE_BYTES   (128u * 1024u)
  #define WAKE_RECORDS 256u
@@ -24,7 +39,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
  #define SPIN_LOOPS   4096   /* consumer polls this long before sleeping */
  
  #define ACQ_RING 64
-@@ -101,10 +105,13 @@
+@@ -101,10 +113,13 @@
      RtTickFn tick;
      uint64_t tick_at;          /* consumer: next tick deadline (0 = none) */
  
@@ -42,7 +57,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
      _Atomic int      running;
  
      /* hand-off + lifecycle, guarded by mtx */
-@@ -114,6 +121,9 @@
+@@ -114,6 +129,9 @@
      _Atomic int released;      /* read unlocked by emu_wait's first check */
  
      /* producer-only */
@@ -52,7 +67,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
      uint64_t pend_start, pend_size, pend_payload_off;
      uint16_t pend_op, pend_flags;
      uint32_t pend_payload;
-@@ -125,7 +135,6 @@
+@@ -125,7 +143,6 @@
      /* stats (producer unless noted) */
      uint64_t records, bytes, acquires, releases, oversize;
      uint64_t bp_waits, full_waits, bp_ns, full_ns, acq_ns, high_water;
@@ -60,7 +75,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
      _Atomic uint64_t bp_events;          /* producer writes, any thread reads */
      RtAcquireEvent acq_ring[ACQ_RING];
      uint64_t acq_n;
-@@ -265,10 +274,18 @@
+@@ -265,10 +282,18 @@
  
  /* ---- producer ------------------------------------------------------------ */
  
@@ -80,28 +95,45 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
      if (atomic_load(&R.render_sleeping)) {
          mtx_lock(&R.mtx);
          cnd_bcast(&R.cv_work);
-@@ -280,7 +297,7 @@
+@@ -278,18 +303,34 @@
+ 
+ /* Block until pred() holds; the render thread wakes us after every record. */
  typedef int (*Pred)(uint64_t arg);
- static void emu_wait(Pred pred, uint64_t arg) {
+-static void emu_wait(Pred pred, uint64_t arg) {
++static void emu_wait(Pred pred, uint64_t arg, int frame_boundary) {
++#ifndef _WIN32
++    (void)frame_boundary;
++#endif
      if (pred(arg)) return;
 -    wake_render(1);
 +    publish(1);
      mtx_lock(&R.mtx);
      atomic_store(&R.emu_sleeping, 1);
-     while (!pred(arg)) cnd_wait(&R.cv_emu, &R.mtx);
-@@ -291,6 +308,11 @@
+-    while (!pred(arg)) cnd_wait(&R.cv_emu, &R.mtx);
++    while (!pred(arg)) {
++#ifdef _WIN32
++        if (frame_boundary) {
++            cnd_wait_at_frame_end(&R.cv_emu, &R.mtx);
++            continue;
++        }
++#endif
++        cnd_wait(&R.cv_emu, &R.mtx);
++    }
+     atomic_store(&R.emu_sleeping, 0);
+     mtx_unlock(&R.mtx);
+ }
+ 
  static int pred_space(uint64_t need_end) {   /* need_end: wpos after the write */
      return need_end - atomic_load(&R.rpos) <= R.cap;
- }
++}
 +static int room_for(uint64_t need_end) {     /* the cached position first: it only falls short */
 +    if (need_end - R.rpos_seen <= R.cap) return 1;
 +    R.rpos_seen = atomic_load(&R.rpos);
 +    return need_end - R.rpos_seen <= R.cap;
-+}
+ }
  static int pred_drained(uint64_t w) { return atomic_load(&R.rpos) == w; }
  static int pred_frames(uint64_t limit) {
-     return atomic_load(&R.frames_produced) - atomic_load(&R.frames_consumed) <= limit;
-@@ -301,10 +323,10 @@
+@@ -301,13 +342,13 @@
      if (!rt_running() || R.pending || op == OP_PAD) return NULL;
      uint64_t size = align_up(sizeof(RtCmd) + (uint64_t)payload_bytes);
      if (size > R.cap / 2) { R.oversize++; return NULL; }
@@ -113,8 +145,12 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
 +    if (!room_for(w + pad + size)) {
          uint64_t t0 = now_ns();
          R.full_waits++;
-         emu_wait(pred_space, w + pad + size);
-@@ -332,25 +354,39 @@
+-        emu_wait(pred_space, w + pad + size);
++        emu_wait(pred_space, w + pad + size, 0);
+         R.full_ns += now_ns() - t0;
+         atomic_fetch_add(&R.bp_events, 1);
+     }
+@@ -332,25 +373,39 @@
  void rt_cmd_commit(void) {
      if (!R.pending) return;
      R.pending = 0;
@@ -153,7 +189,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
      uint64_t off = w & R.mask;
      uint64_t size = sizeof(RtCmd);
 -    if (!pred_space(w + size)) emu_wait(pred_space, w + size);
-+    if (!room_for(w + size)) emu_wait(pred_space, w + size);
++    if (!room_for(w + size)) emu_wait(pred_space, w + size, 0);
      RtCmd *c = (RtCmd *)(R.ring + off);   /* 16 bytes always fit before the end */
      c->size = (uint32_t)size; c->op = OP_PAD; c->flags = flags; c->payload = 0; c->seq = R.seq++;
 -    atomic_store(&R.wpos, w + size);
@@ -162,7 +198,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
  }
  
  void rt_frame_end(void) {
-@@ -364,7 +400,7 @@
+@@ -364,11 +419,11 @@
      }
      atomic_fetch_add(&R.frames_produced, 1);
      commit_marker(F_FRAME);
@@ -171,14 +207,28 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..1414270eaa9e923dd13749176a696940
      if (!pred_frames((uint64_t)R.max_frames)) {
          uint64_t t0 = now_ns();
          R.bp_waits++;
-@@ -382,8 +418,8 @@
+-        emu_wait(pred_frames, (uint64_t)R.max_frames);
++        emu_wait(pred_frames, (uint64_t)R.max_frames, 1);
+         R.bp_ns += now_ns() - t0;
+         atomic_fetch_add(&R.bp_events, 1);
+     }
+@@ -382,8 +437,8 @@
  
  void rt_drain(void) {
      if (!rt_running() || R.held) return;
 -    uint64_t w = atomic_load(&R.wpos);
 -    emu_wait(pred_drained, w);
 +    publish(1);
-+    emu_wait(pred_drained, R.wend);
++    emu_wait(pred_drained, R.wend, 0);
  }
  
  void rt_acquire(const char *reason) {
+@@ -394,7 +449,7 @@
+     R.release_req = 1;
+     cnd_bcast(&R.cv_work);
+     mtx_unlock(&R.mtx);
+-    emu_wait(pred_released, 0);
++    emu_wait(pred_released, 0, 0);
+     R.ctx(R.user, 1);
+     R.held = 1;
+     uint64_t dt = now_ns() - t0;

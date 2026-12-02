@@ -142,8 +142,8 @@ require(
     "        p_glUniform1f(s_temp_uPull,c->supp?0.0f:s_world_margin);\n" in presenter
     and "        p_glUniform1f(s_temp_uPull,0.0f); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);\n" in presenter
     and "    for (last_world=s->nt-1;last_world>=0 && !s->triangles[last_world].world;--last_world) {}\n" in presenter
-    and "            if (s_world_depth && (now->world || ti<last_world))\n" in presenter
-    and "                    if (!(now->world && now->depth[k]>0.0f)) s_temp_scratch[(j+k)*TEXV+(t?23:9)]=TEMP_ORDER_FAR;\n"
+    and "        if (s_world_depth && (now->world || ti<last_world))\n" in presenter
+    and "                if (!(now->world && now->depth[k]>0.0f)) scratch[(j+k)*TEXV+(t?23:9)]=TEMP_ORDER_FAR;\n"
     in presenter,
     "an in-between frame draws the world by the same margin, and a corner without a depth is far while world faces follow it",
 )
@@ -310,8 +310,8 @@ require(
     and "            vp[24] = sprite ? s_sprite_ground[0] : 0.0f;\n            vp[25] = sprite ? s_sprite_ground[1] : 0.0f;\n"
     "            vp[26] = sprite ? s_sprite_depth : 0.0f;\n"
     in renderer
-    and "static const GLint sizes[] = {2, 2, 4, 2, 2, 1, 1, 4, 1, 1, 2, 1, 1, 3, 1, 2};" in renderer
-    and "        offset += sizes[attribute];\n" in renderer
+    and "static const GLint tex_attribute_sizes[] = {2, 2, 4, 2, 2, 1, 1, 4, 1, 1, 2, 1, 1, 3, 1, 2};" in renderer
+    and "        offset += tex_attribute_sizes[attribute];\n" in renderer
     and "    bind_tex_vertices(s_tex_vao, s_tex_vbo);\n" in renderer
     and "    const int sizes[15]={2,2,4,2,2,1,1,4,1,1,2,1,1,3,1};\n" in presenter
     and "    case RTH_SPRITE_GROUND: glb_set_temporal_sprite_ground(fv[0], fv[1]); break;\n" in thread

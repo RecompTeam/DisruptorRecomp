@@ -1,5 +1,5 @@
 diff --git a/runtime/src/boot_state.c b/runtime/src/boot_state.c
-index 8c7a7f45e370d27c2dd140dacd5d2e16375de66b..432b5f82805ed467aa7aa75dea3ea3be6f13e99b 100644
+index 8c7a7f45e370d27c2dd140dacd5d2e16375de66b..1f299cfcdd9895ff34b63e1daea829fdfaf2be99 100644
 --- a/runtime/src/boot_state.c
 +++ b/runtime/src/boot_state.c
 @@ -16,6 +16,7 @@
@@ -10,29 +10,58 @@ index 8c7a7f45e370d27c2dd140dacd5d2e16375de66b..432b5f82805ed467aa7aa75dea3ea3be
  #include "interrupts.h"
  #include "psx_cycles.h"
  #include "psx_icache.h"    /* g_psx_icache_tv — fetch-cost tags in BS_SEC_ICACHE */
-@@ -111,6 +112,21 @@
-            psx_mod_snapshot_layout_cookie();
- }
- 
+@@ -79,6 +80,10 @@
+ extern void     spu_snapshot_write(uint8_t* p);
+ extern int      spu_snapshot_read(const uint8_t* p, uint32_t len);
+ extern int      spu_snapshot_len_ok(uint32_t len);
 +#ifdef PSX_HAS_GAME_HOST
-+extern uint32_t psx_game_snapshot_compatible_execution_cookie(const char *execution_id);
++extern int      spu_snapshot_validate(const uint8_t* p, uint32_t len);
++extern void     spu_snapshot_finish_restore(void);
 +#endif
+ extern uint8_t* spu_get_ram_ptr(void);
+ extern uint32_t spu_get_ram_bytes(void);
+ extern uint32_t cdrom_snapshot_bytes(void);
+@@ -106,9 +111,29 @@
+ static uint32_t boot_state_ram_cookie(void) {
+     return psx_ram_8mb_active() ? BOOT_STATE_RAM_8MB_COOKIE : 0u;
+ }
++#ifdef PSX_HAS_GAME_HOST
++#include "game_host.h"
++#define STATE_CODEGEN_HASH psx_game_state_codegen_hash(PSX_OVERLAY_CODEGEN_HASH)
++#define STATE_EXECUTION_COOKIE psx_game_state_execution_cookie(PSX_EXECUTION_ID, PSX_EXECUTION_COOKIE)
++#else
++#define STATE_CODEGEN_HASH PSX_OVERLAY_CODEGEN_HASH
++#define STATE_EXECUTION_COOKIE PSX_EXECUTION_COOKIE
++#endif
++
+ static uint32_t boot_state_layout_cookie(void) {
+-    return psx_mod_memory_layout_cookie() ^ boot_state_ram_cookie() ^ PSX_EXECUTION_COOKIE ^
++    return psx_mod_memory_layout_cookie() ^ boot_state_ram_cookie() ^ STATE_EXECUTION_COOKIE ^
+            psx_mod_snapshot_layout_cookie();
++}
 +
 +static int boot_state_matches_provider_layout(uint32_t cookie) {
 +    if (psx_mod_snapshot_layout_cookie_matches(cookie)) return 1;
 +#ifdef PSX_HAS_GAME_HOST
 +    const uint32_t previous = psx_game_snapshot_compatible_execution_cookie(PSX_EXECUTION_ID);
 +    /* The execution alias uses the current provider layout. The load validates each section before applying it. */
-+    return previous != 0u && (cookie ^ PSX_EXECUTION_COOKIE ^ previous) == psx_mod_snapshot_layout_cookie();
++    return previous != 0u && (cookie ^ STATE_EXECUTION_COOKIE ^ previous) == psx_mod_snapshot_layout_cookie();
 +#else
 +    return 0;
 +#endif
-+}
-+
+ }
+ 
  /* CPU regs wire: 32+3+32+32+32 LE u32 = 131 * 4 = 524 bytes (no padding). */
- #define CPU_REGS_WIRE_BYTES (524u)
- /* Timer wire: 3*u16 + 3*u32 + 3*u16 + 3*i32 + 3*u32 = 48 bytes (no pad holes). */
-@@ -888,15 +904,20 @@
+@@ -535,7 +560,7 @@
+     h.reserved      = boot_state_layout_cookie();
+     h.bios_checksum = bios_checksum;
+     h.entry_pc      = entry_pc;
+-    h.codegen_hash  = (uint32_t)PSX_OVERLAY_CODEGEN_HASH;
++    h.codegen_hash  = (uint32_t)STATE_CODEGEN_HASH;
+     h.abi_tag       = (int32_t)PSX_OVERLAY_ABI_TAG;
+     h.codegen_ver   = BOOT_STATE_IMPLEMENTATION_KEY;
+     h.section_count = 18 + (cpu ? 1u : 0u) + (psx_mod_memory_snapshot_bytes() ? 1u : 0u) +
+@@ -888,15 +913,20 @@
      case BS_SEC_VRAM: {
          if (len != VRAM_SIZE) return 0;
  #if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
@@ -56,7 +85,7 @@ index 8c7a7f45e370d27c2dd140dacd5d2e16375de66b..432b5f82805ed467aa7aa75dea3ea3be
          return 1;
  #else
          {
-@@ -909,6 +930,7 @@
+@@ -909,6 +939,7 @@
                  free(vbuf);
                  return 0;
              }
@@ -64,7 +93,21 @@ index 8c7a7f45e370d27c2dd140dacd5d2e16375de66b..432b5f82805ed467aa7aa75dea3ea3be
              gr_vram_transfer_in(0, 0, VRAM_W, VRAM_H, vbuf);
              if (gpu_vram_dirty_tracking()) {
                  memcpy(s_vram_mirror, vbuf, VRAM_SIZE);
-@@ -1123,7 +1145,7 @@
+@@ -1035,7 +1066,12 @@
+     case BS_SEC_CLOCK:  return len == 8u;
+     case BS_SEC_GPU:    return len == gpu_snapshot_bytes();
+     case BS_SEC_VRAM:   return len == VRAM_SIZE;
+-    case BS_SEC_SPU:    return spu_snapshot_len_ok(len);
++    case BS_SEC_SPU:
++#ifdef PSX_HAS_GAME_HOST
++        return spu_snapshot_validate(p, len);
++#else
++        return spu_snapshot_len_ok(len);
++#endif
+     case BS_SEC_SPURAM: return len == spu_get_ram_bytes();
+     case BS_SEC_CDROM:  return cdrom_snapshot_validate(p, len);
+     case BS_SEC_DMA:    return len == dma_snapshot_bytes();
+@@ -1123,7 +1159,7 @@
      }
      const uint32_t non_provider_cookie = boot_state_layout_cookie() ^
                                          psx_mod_snapshot_layout_cookie();
@@ -73,3 +116,26 @@ index 8c7a7f45e370d27c2dd140dacd5d2e16375de66b..432b5f82805ed467aa7aa75dea3ea3be
          if ((h.reserved ^ BOOT_STATE_RAM_8MB_COOKIE) == boot_state_layout_cookie()) {
              snprintf(part, sizeof(part), "main_ram=%uMiB(want %uMiB)",
                       psx_ram_8mb_active() ? 2u : 8u,
+@@ -1151,10 +1187,10 @@
+                  (unsigned)h.entry_pc, (unsigned)entry_pc);
+         boot_state_append_reason(reason, reason_cap, part);
+     }
+-    if (h.codegen_hash != (uint32_t)PSX_OVERLAY_CODEGEN_HASH) {
++    if (h.codegen_hash != (uint32_t)STATE_CODEGEN_HASH) {
+         snprintf(part, sizeof(part), "codegen_hash=%08X(want %08X)",
+                  (unsigned)h.codegen_hash,
+-                 (unsigned)PSX_OVERLAY_CODEGEN_HASH);
++                 (unsigned)STATE_CODEGEN_HASH);
+         boot_state_append_reason(reason, reason_cap, part);
+     }
+     if (h.abi_tag != (int32_t)PSX_OVERLAY_ABI_TAG) {
+@@ -1323,6 +1359,9 @@
+     if (!ok)
+         return 0;
+ 
++#ifdef PSX_HAS_GAME_HOST
++    spu_snapshot_finish_restore();
++#endif
+     /* RAM was memcpy'd; force overlay revalidation before resume. */
+     overlay_watch_invalidate_after_ram_restore();
+     /* Dispatchability can depend on the restored RAM. Transactional callers

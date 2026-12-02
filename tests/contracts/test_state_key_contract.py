@@ -12,8 +12,8 @@ import sys
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
-KEY_OF_BYTES = "6a62ad53"
-KEY_OF_TEXT = "798a66be"
+KEY_OF_BYTES = "05213eb8"
+KEY_OF_TEXT = "fdf5a298"
 
 specification = importlib.util.spec_from_file_location("framework_tool", ROOT / "tools" / "framework.py")
 if specification is None or specification.loader is None:
@@ -57,9 +57,7 @@ for source in sources:
     working += (ROOT / "psxrecomp" / source).read_bytes()
 require(
     key(stored) == KEY_OF_BYTES and key(as_text(stored)) == KEY_OF_TEXT,
-    f"the generator's sources give the keys {key(stored)} and {key(as_text(stored))}, not {KEY_OF_BYTES} and "
-    f"{KEY_OF_TEXT}: every save state and capsule made so far would be refused. Change them only with the pin, "
-    "and restate the keys here",
+    f"source hashes are {key(stored)} and {key(as_text(stored))}, expected {KEY_OF_BYTES} and {KEY_OF_TEXT}",
 )
 require(
     as_text(working) == as_text(stored),
@@ -68,10 +66,12 @@ require(
 hashing = read("psxrecomp/runtime/hash_codegen.cmake")
 require(
     'string(SHA256 _h "${_cat}")\nstring(SUBSTRING "${_h}" 0 8 _h8)\n' in hashing
-    and "    if (h.codegen_hash != (uint32_t)PSX_OVERLAY_CODEGEN_HASH) {\n"
-    in read("psxrecomp/runtime/src/boot_state.c")
+    and "    if (h.codegen_hash != (uint32_t)STATE_CODEGEN_HASH) {\n" in read("psxrecomp/runtime/src/boot_state.c")
+    and f"if (hash == 0x{KEY_OF_TEXT}u) return 0x798a66beu;" in read("src/game/settings/snapshot_compat.h")
+    and f"if (hash == 0x{KEY_OF_BYTES}u) return 0x6a62ad53u;" in read("src/game/settings/snapshot_compat.h")
+    and "return hash;" in read("src/game/settings/snapshot_compat.h")
     and "getenv" not in read("psxrecomp/runtime/src/boot_state.c"),
-    "the key is the first eight digits of the sources' hash, and a state of another key is refused, whatever the environment",
+    "only the verified fingerprints share predecessor state keys, independently of the environment",
 )
 require("    disruptor_contract(state_key)\n" in read("CMakeLists.txt"), "this contract must remain registered")
 

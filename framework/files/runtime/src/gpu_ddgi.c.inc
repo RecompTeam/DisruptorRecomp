@@ -117,11 +117,9 @@ static void ddgi_note_polygon(const int *indices, int count) {
     int16_t input[4][3];
     uint32_t pose = 0;
     for (int i = 0; i < count; ++i) {
-        uint32_t addr, sequence = 0;
-        uint64_t identity = 0;
-        if (!gp0_source_word_address(indices[i], &addr) ||
-            gte_precision_load_pose(addr, gp0_cmd_buf[indices[i]], &sequence, &identity) != GTE_PRECISION_LOOKUP_ACCEPTED ||
-            !sequence || !(identity >> 63) || (pose && sequence != pose))
+        const uint32_t sequence = s_packet_corners[i].pose;
+        const uint64_t identity = s_packet_corners[i].identity;
+        if (!sequence || !(identity >> 63) || (pose && sequence != pose))
             return;
         pose = sequence;
         input[i][0] = (int16_t)(identity & 0xFFFFu);

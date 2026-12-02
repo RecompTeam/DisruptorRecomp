@@ -40,7 +40,7 @@ require(
     ),
     "a check takes the mark before anything else, so a check that leaves early or by a long jump cannot pass it on",
 )
-at = between(interrupts, "void psx_check_interrupts_at(CPUState* cpu, uint32_t resume_pc) {", "\n}\n")
+at = between(interrupts, "static void check_interrupts_at_slow(CPUState* cpu, uint32_t resume_pc) {", "\n}\n")
 require(
     "    s_compiled_interrupt_resume_pc = resume_pc;\n    s_resume_pc_given = 1;\n    psx_check_interrupts(cpu);" in at
     and len(re.findall(r"\bs_resume_pc_given\b", interrupts)) == 4,

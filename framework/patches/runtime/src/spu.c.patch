@@ -1,0 +1,369 @@
+diff --git a/runtime/src/spu.c b/runtime/src/spu.c
+index 90c53597490cf1f1af51e13dff15f31c758b01ce..22b7674f0506073762ad1d06c1ad3326ccfbf2a1 100644
+--- a/runtime/src/spu.c
++++ b/runtime/src/spu.c
+@@ -22,6 +22,9 @@
+ #include "audio_trace.h"
+ #include "crc32.h"
+ #include "psx_cycles.h"
++#ifdef PSX_HAS_GAME_HOST
++#include "game_host.h"
++#endif
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -349,6 +352,45 @@
+     return voice<SPU_VOICE_COUNT?spu_regs[(uint32_t)voice*8u+(uint32_t)reg]:
+         private_regs[voice-SPU_VOICE_COUNT][reg];
+ }
++
++#ifdef PSX_HAS_GAME_HOST
++enum { SPU_GROUP_UNITY = 32768 };
++static uint32_t s_group_voices;
++static int s_group_gain = SPU_GROUP_UNITY;
++static int s_group_rebuild;
++
++static int spu_group_target(uint32_t mask) {
++    unsigned count = 0;
++    for (; mask; mask &= mask - 1u) ++count;
++    /* Steady-state combined gain stays below two voices, with unity for a single cue. */
++    return count > 1u ? 2 * SPU_GROUP_UNITY / (int)(count + 1u) : SPU_GROUP_UNITY;
++}
++
++static void spu_group_refresh(void) {
++    if (!s_group_voices && !s_group_rebuild) return;
++    if (s_group_rebuild) {
++        s_group_voices = 0;
++        for (unsigned voice = 0; voice < SPU_VOICE_COUNT; ++voice) {
++            if (!voices[voice].active || voices[voice].sample_bank) continue;
++            const uint32_t address = (uint32_t)(voice_reg((int)voice, 3) & ~1u) << 3;
++            if (psx_game_audio_group_voice(voice, address)) s_group_voices |= 1u << voice;
++        }
++        s_group_gain = spu_group_target(s_group_voices);
++        s_group_rebuild = 0;
++    } else if (s_group_voices) {
++        for (unsigned voice = 0; voice < SPU_VOICE_COUNT; ++voice)
++            if (!voices[voice].active || voices[voice].sample_bank) s_group_voices &= ~(1u << voice);
++    }
++    if (!s_group_voices) s_group_gain = SPU_GROUP_UNITY;
++}
++
++/* At 44.1 kHz the gain approaches its target in about 1.5 ms down and 23 ms up. */
++static inline int spu_group_gain_step(int target) {
++    if (s_group_gain > target) s_group_gain -= (s_group_gain - target + 63) / 64;
++    else if (s_group_gain < target) s_group_gain += (target - s_group_gain + 1023) / 1024;
++    return s_group_gain;
++}
++#endif
+ 
+ /* Register shorthand: current live value of a named SPU register. */
+ #define RREG(a) (spu_regs[reg_index(a)])
+@@ -1014,6 +1056,19 @@
+ }
+ 
+ static void key_on(uint32_t mask) {
++#ifdef PSX_HAS_GAME_HOST
++    spu_group_refresh();
++    const uint32_t continuing_group = s_group_voices & ~mask;
++    int continuing_audible = 0;
++    if (continuing_group) {
++        for (unsigned voice = 0; voice < SPU_VOICE_COUNT; ++voice) {
++            if ((continuing_group & (1u << voice)) && voices[voice].env_level) {
++                continuing_audible = 1;
++                break;
++            }
++        }
++    }
++#endif
+     for (int i = 0; i < SPU_VOICE_COUNT; i++) {
+         if (!(mask & (1u << i))) continue;
+         SpuVoice *v = &voices[i];
+@@ -1034,8 +1089,16 @@
+         v->adsr_phase = ADSR_ATTACK;
+         key_on_count++;
+         endx_latch &= ~(1u << i);  /* KEYON clears ENDX bit on real hw */
++#ifdef PSX_HAS_GAME_HOST
++        s_group_voices &= ~(1u << i);
++        if (!bank && psx_game_audio_group_voice((unsigned)i, v->cur_addr)) s_group_voices |= 1u << i;
++#endif
+         spu_event_record(SPU_EV_KEYON, i, v->cur_addr);
+     }
++#ifdef PSX_HAS_GAME_HOST
++    /* Several KEYON writes can precede the first sample of the group. */
++    if (!continuing_audible) s_group_gain = spu_group_target(s_group_voices);
++#endif
+ }
+ 
+ /* KEYOFF triggers Release phase, NOT immediate silence. The voice
+@@ -1134,11 +1197,60 @@
+     s_clock_valid = 0;
+     s_clock_carry = 0;
+     spu_output_flush();
++#ifdef PSX_HAS_GAME_HOST
++    s_group_voices = 0;
++    s_group_gain = SPU_GROUP_UNITY;
++    s_group_rebuild = 0;
++#endif
+ }
+ 
+ static void (*pcm_overlay)(int16_t*, uint32_t);
+ void spu_set_pcm_overlay(void (*callback)(int16_t*, uint32_t)) {
+     pcm_overlay = callback;
++}
++
++typedef struct {
++    int32_t left, right, reverb_left, reverb_right;
++    int16_t capture_one, capture_three;
++    uint32_t ended_group;
++} SpuVoiceMix;
++
++/* The ungrouped call site specializes the voice walk with no gain arithmetic. */
++#if defined(_MSC_VER)
++static __forceinline
++#else
++static inline __attribute__((always_inline))
++#endif
++SpuVoiceMix mix_voice_frame(int f, int mix_voices, uint32_t eon, uint32_t group_mask, int group_gain) {
++    SpuVoiceMix mix = {0};
++    for (int v = 0; v < mix_voices; v++) {
++        int16_t s = voice_next_sample(v);
++        if (v == 1) mix.capture_one = s;
++        if (v == 3) mix.capture_three = s;
++        int16_t vl = chan_volume(voice_reg(v, 0), &sweep_voice_env[v][0]);
++        int16_t vr = chan_volume(voice_reg(v, 1), &sweep_voice_env[v][1]);
++        if (group_mask && v < SPU_VOICE_COUNT && (group_mask & (1u << v))) {
++            if (!voices[v].active) mix.ended_group |= 1u << v;
++            vl = (int16_t)(((int32_t)vl * group_gain) >> 15);
++            vr = (int16_t)(((int32_t)vr * group_gain) >> 15);
++        }
++        if (s_shadow_tap_on && f < SPU_SHADOW_TAP_FRAMES) {
++            SpuShadowVoiceTap *t = &s_shadow_tap[f].voice[v];
++            /* Tap keeps its historical 1.14 volume scale. */
++            t->vol_l = (int16_t)(vl >> 1);
++            t->vol_r = (int16_t)(vr >> 1);
++        }
++        if (!s) continue;
++        int32_t cl = ((int32_t)s * vl) >> 15;
++        int32_t cr = ((int32_t)s * vr) >> 15;
++        mix.left += cl;
++        mix.right += cr;
++        if (v < SPU_VOICE_COUNT ? (eon & (1u << v)) : (private_modes[v-SPU_VOICE_COUNT] & 2u)) {
++            mix.reverb_left += cl;
++            mix.reverb_right += cr;
++        }
++    }
++    return mix;
+ }
+ 
+ static void spu_render_block(int16_t* out_stereo, int frames) {
+@@ -1283,6 +1395,11 @@
+     static int16_t s_voice_sum[2048 * 2];
+     int voice_sum_cap = frames < 2048 ? frames : 2048;
+     int voice_sum_pos = 0;
++#ifdef PSX_HAS_GAME_HOST
++    spu_group_refresh();
++    uint32_t group_mask = s_group_voices;
++    int group_target = spu_group_target(group_mask);
++#endif
+ 
+     for (int f = 0; f < frames; f++) {
+         int32_t mix_l = 0;
+@@ -1294,12 +1411,7 @@
+         int16_t main_r = chan_volume(spu_regs[reg_index(0x1F801D82u)], &sweep_main_env[1]);
+ 
+         if (enabled) {
+-            int32_t voice_l = 0;
+-            int32_t voice_r = 0;
+-            int32_t rev_send_l = 0;
+-            int32_t rev_send_r = 0;
+-            int16_t v1_out = 0;   /* voice 1 post-envelope output (capture) */
+-            int16_t v3_out = 0;   /* voice 3 post-envelope output (capture) */
++            SpuVoiceMix voice_mix = {0};
+ 
+             /* Volume sweeps step once per 44100 Hz sample on the same rate
+              * machinery as ADSR; no-ops for direct-mode registers. Voice
+@@ -1314,32 +1426,25 @@
+             }
+ 
+             if (any_voice) {
+-                for (int v = 0; v < mix_voices; v++) {
+-                    int16_t s = voice_next_sample(v);
+-                    if (v == 1) v1_out = s;
+-                    if (v == 3) v3_out = s;
+-                    int16_t vl = chan_volume(voice_reg(v, 0), &sweep_voice_env[v][0]);
+-                    int16_t vr = chan_volume(voice_reg(v, 1), &sweep_voice_env[v][1]);
+-                    if (s_shadow_tap_on && f < SPU_SHADOW_TAP_FRAMES) {
+-                        SpuShadowVoiceTap *t = &s_shadow_tap[f].voice[v];
+-                        /* Tap keeps its historical 1.14 volume scale. */
+-                        t->vol_l = (int16_t)(vl >> 1);
+-                        t->vol_r = (int16_t)(vr >> 1);
++#ifdef PSX_HAS_GAME_HOST
++                if (group_mask) {
++                    /* Retain about 47% of the normalized pickup level, whose dominant tone is 44 Hz. */
++                    const int gain = spu_group_gain_step(group_target) * 15 / 32;
++                    voice_mix = mix_voice_frame(f, mix_voices, eon, group_mask, gain);
++                    if (voice_mix.ended_group) {
++                        s_group_voices &= ~voice_mix.ended_group;
++                        group_mask = s_group_voices;
++                        group_target = spu_group_target(group_mask);
++                        if (!group_mask) s_group_gain = SPU_GROUP_UNITY;
+                     }
+-                    if (!s) continue;
+-                    int32_t cl = ((int32_t)s * vl) >> 15;
+-                    int32_t cr = ((int32_t)s * vr) >> 15;
+-                    voice_l += cl;
+-                    voice_r += cr;
+-                    /* Per-voice reverb send: EON voices feed the reverb input
+-                     * bus with their post-envelope, post-voice-volume output. */
+-                    if (v<SPU_VOICE_COUNT?(eon & (1u << v)):
+-                            (private_modes[v-SPU_VOICE_COUNT]&2u)) {
+-                        rev_send_l += cl;
+-                        rev_send_r += cr;
+-                    }
+-                }
+-            }
++                } else
++#endif
++                    voice_mix = mix_voice_frame(f, mix_voices, eon, 0, 0);
++            }
++            const int32_t voice_l = voice_mix.left;
++            const int32_t voice_r = voice_mix.right;
++            int32_t rev_send_l = voice_mix.reverb_left;
++            int32_t rev_send_r = voice_mix.reverb_right;
+             mix_l = voice_l;
+             mix_r = voice_r;
+             if (voice_sum_pos < voice_sum_cap) {
+@@ -1380,8 +1485,8 @@
+              * input-bus reading was chosen. Candidate for oracle check. */
+             capture_write(0x0000u, cd_l);
+             capture_write(0x0400u, cd_r);
+-            capture_write(0x0800u, v1_out);
+-            capture_write(0x0C00u, v3_out);
++            capture_write(0x0800u, voice_mix.capture_one);
++            capture_write(0x0C00u, voice_mix.capture_three);
+             capture_pos = (capture_pos + 2u) & 0x3FFu;
+ 
+             /* Noise LFSR clock: free-running at the SPUCNT bits 8-13 rate,
+@@ -1970,21 +2075,62 @@
+     (20u + 1u + 2u + 4u + 4u + 1u + 4u + 4u + 4u + 4u + 4u + 2u * (2u + 4u))
+ #define SPU_SNAPSHOT_BASE_BYTES ((SPU_REG_COUNT*2u)+(SPU_VOICE_COUNT*SPU_VOICE_WIRE_BYTES)+SPU_SNAPSHOT_TAIL_BYTES)
+ #define SPU_PRIVATE_WIRE_BYTES (SPU_PRIVATE_VOICES*(16u+1u+SPU_VOICE_WIRE_BYTES))
++#ifdef PSX_HAS_GAME_HOST
++#define SPU_GROUP_WIRE_VERSION 1u
++#define SPU_GROUP_WIRE_BYTES 12u
++
++static int spu_snapshot_has_group(uint32_t len) {
++    return len == SPU_SNAPSHOT_BASE_BYTES + 4u + SPU_GROUP_WIRE_BYTES ||
++           len == SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES + 4u + SPU_GROUP_WIRE_BYTES;
++}
++
++static int spu_snapshot_group_fields(const uint8_t *p, uint32_t len, uint32_t *mask, uint32_t *gain) {
++    PstR trailer;
++    uint32_t version;
++    pst_r_init(&trailer, p + len - SPU_GROUP_WIRE_BYTES, SPU_GROUP_WIRE_BYTES);
++    return pst_r_u32(&trailer, &version) && version == SPU_GROUP_WIRE_VERSION &&
++           pst_r_u32(&trailer, mask) && (*mask & ~((1u << SPU_VOICE_COUNT) - 1u)) == 0 &&
++           pst_r_u32(&trailer, gain) && *gain > 0 && *gain <= SPU_GROUP_UNITY &&
++           (*mask || *gain == SPU_GROUP_UNITY);
++}
++#endif
+ 
+ /* + 4: guest-clock phase (cycles since the SPU's last whole sample). States
+  * written before the guest-clocked SPU lack it and still load (phase 0). */
+ static uint32_t spu_snapshot_bytes_v1(void) {
+     return SPU_SNAPSHOT_BASE_BYTES + (private_enabled ? SPU_PRIVATE_WIRE_BYTES : 0u);
+ }
+-uint32_t spu_snapshot_bytes(void) { return spu_snapshot_bytes_v1() + 4u; }
++uint32_t spu_snapshot_bytes(void) {
++    uint32_t bytes = spu_snapshot_bytes_v1() + 4u;
++#ifdef PSX_HAS_GAME_HOST
++    bytes += SPU_GROUP_WIRE_BYTES;
++#endif
++    return bytes;
++}
+ int spu_snapshot_len_ok(uint32_t len) {
+-    return len == SPU_SNAPSHOT_BASE_BYTES || len == SPU_SNAPSHOT_BASE_BYTES + 4u ||
+-           len == SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES ||
+-           len == SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES + 4u;
+-}
++    if (len == SPU_SNAPSHOT_BASE_BYTES || len == SPU_SNAPSHOT_BASE_BYTES + 4u ||
++        len == SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES ||
++        len == SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES + 4u) return 1;
++#ifdef PSX_HAS_GAME_HOST
++    return spu_snapshot_has_group(len);
++#else
++    return 0;
++#endif
++}
++
++#ifdef PSX_HAS_GAME_HOST
++int spu_snapshot_validate(const uint8_t *p, uint32_t len) {
++    if (!p || !spu_snapshot_len_ok(len)) return 0;
++    uint32_t mask, gain;
++    return !spu_snapshot_has_group(len) || spu_snapshot_group_fields(p, len, &mask, &gain);
++}
++#endif
+ 
+ void spu_snapshot_write(uint8_t *p) {
+     spu_catch_up();
++#ifdef PSX_HAS_GAME_HOST
++    spu_group_refresh();
++#endif
+     PstW w;
+     uint32_t n = spu_snapshot_bytes();
+     pst_w_init(&w, p, n);
+@@ -2016,11 +2162,24 @@
+         pst_w_u8(&w,private_modes[slot]);spu_w_voice(&w,SPU_VOICE_COUNT+(int)slot);
+     }
+     pst_w_u32(&w, (uint32_t)(psx_get_cycle_count() - s_clock));
++#ifdef PSX_HAS_GAME_HOST
++    pst_w_u32(&w, SPU_GROUP_WIRE_VERSION);
++    pst_w_u32(&w, s_group_voices);
++    pst_w_u32(&w, (uint32_t)s_group_gain);
++#endif
+ }
+ 
+ int spu_snapshot_read(const uint8_t *p, uint32_t len) {
+     PstR r;
+-    if (!spu_snapshot_len_ok(len)) return 0;
++    if (!p || !spu_snapshot_len_ok(len)) return 0;
++#ifdef PSX_HAS_GAME_HOST
++    const int has_group = spu_snapshot_has_group(len);
++    uint32_t group_mask = 0, group_gain = SPU_GROUP_UNITY;
++    if (has_group) {
++        if (!spu_snapshot_group_fields(p, len, &group_mask, &group_gain)) return 0;
++        len -= SPU_GROUP_WIRE_BYTES;
++    }
++#endif
+     private_enabled = len >= SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES;
+     if(!private_enabled) {
+         memset(voices+SPU_VOICE_COUNT,0,sizeof(SpuVoice)*SPU_PRIVATE_VOICES);
+@@ -2054,7 +2213,7 @@
+            !spu_r_voice(&r,SPU_VOICE_COUNT+(int)slot))return 0;
+     }
+     uint32_t phase = 0;
+-    if (len == spu_snapshot_bytes() && !pst_r_u32(&r, &phase)) return 0;
++    if (len == spu_snapshot_bytes_v1() + 4u && !pst_r_u32(&r, &phase)) return 0;
+     /* Anchor the SPU's sample phase to the restored clock NOW. boot_state
+      * writes CLOCK before SPU, so the clock is already restored here. It used
+      * to be applied lazily at the next catch-up -- after the guest had run on,
+@@ -2070,8 +2229,19 @@
+         s_clock_valid = 1;
+     }
+     spu_output_flush();
++#ifdef PSX_HAS_GAME_HOST
++    /* Legacy snapshots lack KEYON membership, so only their saved slot/register metadata is available. */
++    s_group_voices = group_mask;
++    s_group_gain = (int)group_gain;
++    s_group_rebuild = !has_group;
++#endif
+     return 1;
+ }
++#ifdef PSX_HAS_GAME_HOST
++void spu_snapshot_finish_restore(void) {
++    if (s_group_rebuild) spu_group_refresh();
++}
++#endif
+ uint8_t*  spu_get_ram_ptr(void){ return spu_ram; }
+ uint32_t  spu_get_ram_bytes(void){ return (uint32_t)sizeof(spu_ram); }
+ 

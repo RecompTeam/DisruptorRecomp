@@ -1,7 +1,9 @@
 #include "../support/disruptor_language_discs.h"
 
 #include "region_disc.h"
+#include "iso_reader.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -68,7 +70,22 @@ void refused(const fs::path& folder) {
 
     const fs::path cut = folder / "cut.bin";
     fs::copy_file(other, cut);
-    fs::resize_file(cut, fs::file_size(cut) - 1000);
+    {
+        PS1::ISOReader reader;
+        const auto cue = folder / "cut.cue";
+        std::ofstream(cue, std::ios::binary) << "FILE \"cut.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n";
+        const auto name = cue.u8string();
+        require(reader.Open(std::string(name.begin(), name.end())), "open the raw BIN before truncation");
+        const uint32_t last = reader.GetSectorCount() - 1;
+        std::vector<uint8_t> batch(2 * kRawSector), single(kRawSector);
+        require(reader.ReadStoredRawRun(16, 2, batch.data()) == 2 &&
+                reader.ReadRawSector(17, single.data()) &&
+                std::equal(single.begin(), single.end(), batch.begin() + kRawSector), "batch preserves bytes from a second sector");
+        fs::resize_file(cut, fs::file_size(cut) - 1000);
+        require(reader.ReadStoredRawRun(last - 1, 2, batch.data()) == 0 &&
+                reader.ReadRawSector(last - 1, single.data()) && !reader.ReadRawSector(last, single.data()),
+                "a short read declines the entire batch and leaves the single-sector fallback usable");
+    }
     require(!region_disc(cut) && refusal(home, cut).find("2352") != std::string::npos, "a cut image is not a raw one");
     require(!region_disc(folder / "none.bin") && !refusal(home, folder / "none.bin").empty() &&
             !region_disc(folder / "notes.txt") && !refusal(home, folder / "notes.txt").empty(),

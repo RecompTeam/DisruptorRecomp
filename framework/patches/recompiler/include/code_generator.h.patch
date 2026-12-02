@@ -1,8 +1,16 @@
 diff --git a/recompiler/include/code_generator.h b/recompiler/include/code_generator.h
-index 36fa8642f8535757772fbff036a6abcb20b246ad..f85c315909bf1b70e222896916db59eb749141c1 100644
+index 36fa8642f8535757772fbff036a6abcb20b246ad..d0d4b14695a6b4e6ad8416066b67fff626e306b1 100644
 --- a/recompiler/include/code_generator.h
 +++ b/recompiler/include/code_generator.h
-@@ -121,6 +121,11 @@
+@@ -2,6 +2,7 @@
+ 
+ #include <cstdint>
+ #include <string>
++#include <utility>
+ #include <vector>
+ #include <sstream>
+ #include <ostream>
+@@ -121,6 +122,11 @@
      // Signed lower-bound counterpart: `slti rt,sx,-W` compares against
      // `-W-x_margin`, preserving the original result at 4:3.
      std::set<uint32_t> ws_cull_slti_lower_sites;
@@ -14,7 +22,7 @@ index 36fa8642f8535757772fbff036a6abcb20b246ad..f85c315909bf1b70e222896916db59eb
  
      // `bltz rs, reject` emitted through psx_ws_cull_bltz — the explicit
      // LEFT-edge counterpart to ws_cull_slti_sites ([widescreen.cull]
-@@ -186,6 +191,13 @@
+@@ -186,6 +192,13 @@
      // Exact `addi[u] rt,zero,imm` 12-bit angular half-extents. The runtime
      // scales tan(angle) by the current horizontal reveal factor.
      std::vector<PSXRecompV4::WidescreenAngleSite> ws_cull_angle_sites;
@@ -28,3 +36,28 @@ index 36fa8642f8535757772fbff036a6abcb20b246ad..f85c315909bf1b70e222896916db59eb
  
      // [[draw_distance.clamp]]: main-EXE ordering-table range guards. While
      // g_psx_draw_distance_clamp is set the site's register is clamped to its
+@@ -260,6 +273,13 @@
+ };
+ 
+ // Result of code generation for a function
++inline constexpr char game_edge_preamble[] =
++    "#include \"psx_native_span.h\"\n"
++    "#ifndef PSX_GAME_IRQ_EDGE\n"
++    "#define PSX_GAME_EDGE_FLUSH psx_cyc_bb_defer_flush\n"
++    "#define PSX_GAME_IRQ_EDGE psx_check_interrupts_at\n"
++    "#endif\n\n";
++
+ struct GeneratedFunction {
+     std::string function_name;    // e.g., "func_80016940"
+     std::string signature;        // e.g., "void func_80016940(CPUState* cpu)"
+@@ -312,6 +332,10 @@
+     std::string generate_file(
+         const std::vector<Function>& functions,
+         const std::map<uint32_t, ControlFlowGraph>& cfgs);
++
++    void generate_bodies(const std::vector<Function>& functions,
++                         const std::map<uint32_t, ControlFlowGraph>& cfgs);
++    std::vector<GeneratedFunction> take_generated_bodies() { return std::move(last_gen_funcs_); }
+ 
+     // The generated functions from the most recent generate_file() call
+     // (post mid-function-split pass). Consumed by main_psx to write the

@@ -60,6 +60,7 @@ set(DISRUPTOR_EXTRA_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/frame/stock_frames.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/host.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/audio/bass_cut.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/game/audio/drain_pickup.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/saved.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/retail_options.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/user_folder.cpp"
@@ -321,6 +322,7 @@ if(BUILD_TESTING)
     set_tests_properties(psx_mod_plugin_audit_psx-runtime PROPERTIES LABELS retail)
 endif()
 target_compile_definitions(psx-runtime PRIVATE
+    PSX_COMBINED_GAME_EDGES=1
     PSX_HAS_GAME_HOST=1)
 disruptor_achievements_library(disruptor-achievements)
 target_link_libraries(psx-runtime PRIVATE disruptor-achievements)
@@ -611,6 +613,9 @@ disruptor_unit_test(disruptor_baton_choice tests/unit/disruptor_baton_choice_tes
     disruptor_unit_test(disruptor_frame_rate tests/unit/disruptor_frame_rate_test.cpp RUNTIME_HEADERS)
 disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/game/audio/bass_cut.cpp")
+    disruptor_unit_test(disruptor_drain_pickup tests/unit/disruptor_drain_pickup_test.c RUNTIME_HEADERS
+        INCLUDES "${PSXRECOMP_ROOT}/runtime/src" "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/game/audio/drain_pickup.cpp" DEFINITIONS PSX_HAS_GAME_HOST=1)
     disruptor_unit_test(psx_cyc_overclock tests/unit/psx_cyc_overclock_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(psx_cyc_run tests/unit/psx_cyc_run_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_language tests/unit/disruptor_language_test.cpp RUNTIME_HEADERS)
@@ -680,6 +685,8 @@ disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     disruptor_unit_test(disruptor_gpu_world_texel tests/unit/gpu_world_texel_test.cpp RUNTIME_HEADERS
         INCLUDES "${PSXRECOMP_ROOT}/runtime/src")
     disruptor_unit_test(disruptor_presentation_yaw_math tests/unit/presentation_yaw_math_test.cpp)
+    disruptor_unit_test(disruptor_vram_handover tests/unit/vram_handover_test.cpp RUNTIME_HEADERS
+        SOURCES "${PSXRECOMP_ROOT}/runtime/src/gpu_vram_dirty.c" DEFINITIONS PSX_HAS_GAME_HOST=1)
     disruptor_unit_test(disruptor_gte_precision_store_pc tests/unit/gte_precision_store_pc_test.cpp RUNTIME_HEADERS
         SOURCES "${PSXRECOMP_ROOT}/runtime/src/gte.cpp" "${PSXRECOMP_ROOT}/runtime/src/pgxp.cpp"
         INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"

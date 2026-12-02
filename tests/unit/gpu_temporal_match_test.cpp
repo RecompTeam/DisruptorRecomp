@@ -316,12 +316,40 @@ void scale_and_fallback() {
     expect(matches[0] == -1, "unsupported history size fails closed");
 }
 
+void reused_scene_indices() {
+    GpuTemporalCachedIndex previous{}, current{};
+    GpuTemporalBuffer reverse{};
+    std::array<GpuTemporalTriangle, 2> a{triangle(), triangle(120)}, b{triangle(1), triangle(121)};
+    std::array<int, 2> pairs{};
+    gpu_temporal_match_cached(a.data(), 2, b.data(), 2, pairs.data(), &previous, &current, &reverse);
+    expect(pairs == std::array{0, 1}, "the first pair builds both scene indices");
+    auto *heads = current.index.heads;
+    a = {triangle(122), triangle(2)};
+    previous.count = 0;
+    gpu_temporal_match_cached(b.data(), 2, a.data(), 2, pairs.data(), &current, &previous, &reverse);
+    expect(current.index.heads == heads && pairs == std::array{1, 0}, "the published index survives reuse of the other slot");
+    const int saved = current.index.heads[0];
+    current.index.heads[0] = 12345;
+    gpu_temporal_scene_index(&current, b.data(), 2, 4);
+    expect(current.index.heads[0] == 12345, "an unchanged bucket is not rebuilt");
+    current.count = 0;
+    gpu_temporal_scene_index(&current, b.data(), 2, 4);
+    expect(current.index.heads[0] == saved, "invalidation rebuilds every bucket");
+    current.index.heads[0] = 12345;
+    gpu_temporal_scene_index(&current, b.data(), 2, 8);
+    expect(current.index.mask == 7 && current.index.heads[0] != 12345, "a different probe mask rebuilds the index");
+    free(previous.storage.data);
+    free(current.storage.data);
+    free(reverse.data);
+}
+
 } // namespace
 
 int main() {
     textured_material();
     interpolation();
     correspondence();
+    reused_scene_indices();
     invalid_geometry();
     interpolated_depth();
     scale_and_fallback();

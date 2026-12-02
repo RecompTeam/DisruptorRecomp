@@ -1,5 +1,5 @@
 diff --git a/recompiler/src/main_psx.cpp b/recompiler/src/main_psx.cpp
-index 51519c7aa9b2f34547f0037f3fe04c0c9a363c2a..ec110adc0eb52fb69ba9afd2bd4074a8f4b7ccc9 100644
+index 51519c7aa9b2f34547f0037f3fe04c0c9a363c2a..949484205fe670d25d1a720e26d56fc08c100576 100644
 --- a/recompiler/src/main_psx.cpp
 +++ b/recompiler/src/main_psx.cpp
 @@ -231,6 +231,10 @@
@@ -113,7 +113,123 @@ index 51519c7aa9b2f34547f0037f3fe04c0c9a363c2a..ec110adc0eb52fb69ba9afd2bd4074a8
      codegen_config.draw_distance_clamp_sites = draw_distance_clamps;
      codegen_config.ws_aspect_cone = ws_aspect_cone;
      codegen_config.ws_cull_w_imms      = ws_cull_w_imms;
-@@ -1878,6 +1919,36 @@
+@@ -1658,39 +1699,20 @@
+     std::filesystem::path output_filename = out_dir / (exe_stem + "_full.c");
+     fmt::print("Generating complete C file: {}\n", output_filename.string());
+ 
+-    std::string full_c_code = codegen.generate_file(analysis_result.functions, all_cfgs);
+-    std::set<uint32_t> dispatch_addrs;
+-    {
+-        const std::string marker = "void func_";
+-        size_t pos = 0;
+-        while ((pos = full_c_code.find(marker, pos)) != std::string::npos) {
+-            size_t hex_pos = pos + marker.size();
+-            if (hex_pos + 8 <= full_c_code.size() &&
+-                full_c_code.compare(hex_pos + 8, 14, "(CPUState* cpu") == 0) {
+-                std::string hex = full_c_code.substr(hex_pos, 8);
+-                dispatch_addrs.insert((uint32_t)std::strtoul(hex.c_str(), nullptr, 16));
+-            }
+-            pos = hex_pos + 8;
+-        }
+-    }
+-    // Data/untranslatable entries are emitted as fail-closed
+-    // psx_unknown_dispatch stubs. Do not put those stubs in the callable game
+-    // dispatch table: a runtime overlay can legitimately replace the same EXE
+-    // address, and a tiny stub range (especially a single NOP) can
+-    // coincidentally byte-match the live overlay continuation. Advertising the
+-    // stub as native-safe then turns valid dynamic code into a false fail-fast.
+-    for (const auto& gen_func : codegen.last_gen_funcs()) {
+-        if (gen_func.dispatchable) continue;
+-        const std::string prefix = "func_";
+-        if (gen_func.function_name.rfind(prefix, 0) != 0 ||
+-            gen_func.function_name.size() < prefix.size() + 8) {
+-            continue;
+-        }
+-        const std::string hex =
+-            gen_func.function_name.substr(prefix.size(), 8);
+-        dispatch_addrs.erase(
+-            (uint32_t)std::strtoul(hex.c_str(), nullptr, 16));
+-    }
++    std::string full_c_code;
++    if (overlay_mode) full_c_code = codegen.generate_file(analysis_result.functions, all_cfgs);
++    else codegen.generate_bodies(analysis_result.functions, all_cfgs);
++    const auto dispatch_entries = [](const std::vector<PSXRecomp::GeneratedFunction>& functions) {
++        std::set<uint32_t> entries;
++        for (const auto& function : functions) {
++            const auto& name = function.function_name;
++            if (function.dispatchable && name.size() == 13 && name.compare(0, 5, "func_") == 0 &&
++                name.find_first_not_of("0123456789abcdefABCDEF", 5) == std::string::npos)
++                entries.insert(static_cast<uint32_t>(std::strtoul(name.c_str() + 5, nullptr, 16)));
++        }
++        return entries;
++    };
++    auto dispatch_addrs = dispatch_entries(codegen.last_gen_funcs());
+     if (dispatch_addrs.empty() && codegen.last_gen_funcs().empty()) {
+         for (const auto& func : analysis_result.functions) {
+             dispatch_addrs.insert(func.start_addr);
+@@ -1704,7 +1726,7 @@
+     // a KSEG1 variant charges a fetch per instruction (§5.6). The bodies join
+     // the home shards, and their rows join the home dispatch table. Overlay
+     // compiles have none yet (§5.7).
+-    std::vector<PSXRecomp::GeneratedFunction> all_gen_funcs = codegen.last_gen_funcs();
++    auto all_gen_funcs = codegen.take_generated_bodies();
+     std::vector<std::string> variant_alias_decls;
+     std::string all_ranges_manifest = codegen.last_ranges_manifest().empty()
+         ? codegen.generate_ranges_manifest(analysis_result.functions, all_cfgs)
+@@ -1740,15 +1762,10 @@
+             variant_codegens.push_back(std::make_unique<PSXRecomp::CodeGenerator>(
+                 view, PSXRecomp::rebase_codegen_config(codegen_config, *exe, plan.segment)));
+             PSXRecomp::CodeGenerator& vgen = *variant_codegens.back();
+-            (void)vgen.generate_file(plan.functions, variant_cfgs);
+-            std::set<uint32_t> variant_addrs;
+-            for (const auto& gf : vgen.last_gen_funcs()) {
+-                all_gen_funcs.push_back(gf);
+-                if (gf.dispatchable && gf.function_name.rfind("func_", 0) == 0 &&
+-                    gf.function_name.size() == 13)
+-                    variant_addrs.insert(static_cast<uint32_t>(
+-                        std::strtoul(gf.function_name.c_str() + 5, nullptr, 16)));
+-            }
++            vgen.generate_bodies(plan.functions, variant_cfgs);
++            auto bodies = vgen.take_generated_bodies();
++            auto variant_addrs = dispatch_entries(bodies);
++            for (auto& body : bodies) all_gen_funcs.push_back(std::move(body));
+             for (const auto& decl : vgen.alias_body_decls()) variant_alias_decls.push_back(decl);
+             // The variant's F/R records, without the manifest's header comment.
+             std::istringstream vr(vgen.last_ranges_manifest());
+@@ -1757,17 +1774,10 @@
+             }
+             dispatch_units.push_back({&vgen, variant_addrs});
+             fmt::print("  {} bodies, {} dispatch entries\n",
+-                       vgen.last_gen_funcs().size(), variant_addrs.size());
+-        }
+-    }
+-
+-    // Split-TU output: instead of one monolithic <exe_stem>_full.c, write a
+-    // shared declarations header plus N shards bucketed by cumulative line
+-    // count, so the game build can compile the shards in parallel. The
+-    // in-memory full_c_code / dispatch_addrs scan above is unaffected — only
+-    // the on-disk representation changes. Function bodies are byte-identical
+-    // to what full_c_code would have contained; see
+-    // CodeGenerator::last_gen_funcs() / build_shared_decls_header().
++                       bodies.size(), variant_addrs.size());
++        }
++    }
++
+     if (overlay_mode) {
+         // Overlays are single small TUs consumed by compile_overlays.py, which
+         // reads <stem>_full.c directly. Emit the monolith; the split path below
+@@ -1809,8 +1819,8 @@
+                 out_dir / fmt::format("{}_full_{:02d}.c", exe_stem, shard_index);
+             std::string body = fmt::format(
+                 "/* Generated by PSXRecomp - full.c shard {}. DO NOT EDIT. */\n"
+-                "#include \"{}\"\n#include \"psx_native_span.h\"\n\n{}",
+-                shard_index, decls_basename, shard_buf.str());
++                "#include \"{}\"\n{}{}",
++                shard_index, decls_basename, PSXRecomp::game_edge_preamble, shard_buf.str());
+             if (write_file_if_changed(shard_filename, body)) {
+                 fmt::print("✓ Saved shard {} ({} lines) to {}\n",
+                            shard_index, shard_lines, shard_filename.string());
+@@ -1878,6 +1888,36 @@
              fmt::print(stderr, "ERROR: {}\n", dispatch_error);
              return 1;
          }

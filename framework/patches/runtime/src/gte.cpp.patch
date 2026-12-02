@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gte.cpp b/runtime/src/gte.cpp
-index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa45e1f3db 100644
+index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b8a80d7d7 100644
 --- a/runtime/src/gte.cpp
 +++ b/runtime/src/gte.cpp
 @@ -7,6 +7,9 @@
@@ -188,7 +188,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
      /* The speculative pass runs real GTE commands and hooks on state that is
       * rolled back afterwards: suppress all shadow recording so the shadows
       * still describe the restored timeline when the bracket closes. */
-@@ -293,38 +444,748 @@
+@@ -293,38 +444,778 @@
      pgxp_suppress_end();
      if (--s_speculative_depth == 0) {
          if (s_speculative_timeline_invalidated) {
@@ -818,13 +818,22 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
 +        return GTE_PRECISION_LOOKUP_PROJECTION_INVALID;
 +    if (stored.packed != packed)
 +        return GTE_PRECISION_LOOKUP_PACKED_MISMATCH;
++    if (projection) *projection = &stored;
 +    if (stored.z == 0)
 +        return GTE_PRECISION_LOOKUP_ZERO_DEPTH;
 +    /* A corner the GTE saturated and the game then pinned to its guard band is drawn where it projects. */
 +    if (stored.saturated && !(stored.clamped && stored.unbounded && precision_unpin()))
 +        return GTE_PRECISION_LOOKUP_SATURATED;
-+    if (projection) *projection = &stored;
 +    return GTE_PRECISION_LOOKUP_ACCEPTED;
++}
++
++static bool precision_screen_point(const PreciseProjection *projection, int32_t *x16, int32_t *y16, uint16_t *z) {
++    /* Only a corner the game pinned leaves its packed pixel: it is drawn where an exact divide puts it. */
++    const bool exact = projection->clamped && projection->unbounded && precision_unpin();
++    if (x16) *x16 = exact ? projection->exact_x16 : projection->x16;
++    if (y16) *y16 = exact ? projection->exact_y16 : projection->y16;
++    if (z) *z = projection->z;
++    return exact;
 +}
 +
 +extern "C" GtePrecisionLookupResult gte_precision_load_word_ex(
@@ -834,11 +843,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
 +    const GtePrecisionLookupResult result =
 +        precision_lookup_projection(addr, packed, &projection);
 +    if (result != GTE_PRECISION_LOOKUP_ACCEPTED) return result;
-+    /* Only a corner the game pinned leaves its packed pixel: it is drawn where an exact divide puts it. */
-+    const bool exact = projection->clamped && projection->unbounded && precision_unpin();
-+    if (x16) *x16 = exact ? projection->exact_x16 : projection->x16;
-+    if (y16) *y16 = exact ? projection->exact_y16 : projection->y16;
-+    if (z) *z = projection->z;
++    precision_screen_point(projection, x16, y16, z);
 +    return GTE_PRECISION_LOOKUP_ACCEPTED;
 +}
 +
@@ -883,6 +888,37 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
 +    return GTE_PRECISION_LOOKUP_ACCEPTED;
 +}
 +
++static void precision_view(const PreciseProjection &projection, GtePrecisionView *view) {
++    view->hx = (double)projection.view_x * projection.focal * (double)projection.squash_num / (double)projection.squash_den;
++    view->hy = (double)projection.view_y * projection.focal;
++    view->centre_x = (double)projection.centre_x16 / 65536.0;
++    view->centre_y = (double)projection.centre_y16 / 65536.0;
++    view->w = projection.view_z;
++    view->focal = projection.focal;
++    view->identity = projection.identity;
++}
++
++extern "C" GtePrecisionLookupResult gte_precision_packet_corner(uint32_t addr, uint32_t packed, int32_t *x16,
++        int32_t *y16, uint16_t *z, GtePrecisionView *view, GtePacketCorner *corner) {
++    const PreciseProjection *projection = nullptr;
++    const auto result = precision_lookup_projection(addr, packed, &projection);
++    *corner = {};
++    if (!projection) return result;
++    corner->identity = projection->identity;
++    corner->pose = projection->pose;
++    if (view && projection->viewed) {
++        precision_view(*projection, view);
++        corner->viewed = 1;
++    }
++    if (result != GTE_PRECISION_LOOKUP_ACCEPTED) return result;
++    const bool exact = precision_screen_point(projection, x16, y16, z);
++    corner->exact = 1;
++    corner->clamped = projection->clamped;
++    if (projection->perspective_valid || (exact && projection->unbounded == 2))
++        corner->perspective_z = projection->z;
++    return result;
++}
++
 +extern "C" int gte_precision_load_view_word(uint32_t addr, uint32_t packed, GtePrecisionView *view) {
 +    uint32_t physical;
 +    if (!view || s_speculative_depth != 0 || !s_precision_tracking || (addr & 3u) != 0u || !precision_ram_address(addr, &physical))
@@ -893,13 +929,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
 +    if (tag.generation != s_precision_generation || tag.addr != physical || !projection.valid || projection.packed != packed ||
 +        !projection.viewed)
 +        return 0;
-+    view->hx = (double)projection.view_x * projection.focal * (double)projection.squash_num / (double)projection.squash_den;
-+    view->hy = (double)projection.view_y * projection.focal;
-+    view->centre_x = (double)projection.centre_x16 / 65536.0;
-+    view->centre_y = (double)projection.centre_y16 / 65536.0;
-+    view->w = projection.view_z;
-+    view->focal = projection.focal;
-+    view->identity = projection.identity;
++    precision_view(projection, view);
 +    return 1;
 +}
 +
@@ -954,7 +984,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
  
  /* Exact slot for a packed SXY pair, or -1 if it is outside the representable
   * screen range. No hashing: distinct positions never share a slot. */
-@@ -373,43 +1234,18 @@
+@@ -373,43 +1264,18 @@
      return s_geom_hits;
  }
  
@@ -1005,7 +1035,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
  }
  
  /* Frame generation's vertex sources ([video] frame_generation,
-@@ -636,9 +1472,61 @@
+@@ -636,9 +1502,61 @@
  // un-squashed while suppress is active; nearer props keep the squash. Threshold
  // tuned live via the ws_far_threshold TCP cmd; SZ stats below characterize the
  // driver's depth range so the split is set from data, not a guess.
@@ -1069,7 +1099,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
  extern "C" void gte_ws_set_far_threshold(int t) { s_ws_far_threshold = t; }
  extern "C" int  gte_ws_get_far_threshold(void) { return (int)s_ws_far_threshold; }
  /* SZ stats observed while suppress is active (one frame window, reset on read). */
-@@ -1172,13 +2060,13 @@
+@@ -1172,13 +2090,13 @@
      /* Horizontal factor applied to xterm below, for the exact-projection
       * shadow (pgxp_project_precise) to apply the same one. */
      int64_t x_num = 1, x_den = 1;
@@ -1085,7 +1115,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
          /* Depth-gated: un-squash only FAR geometry (the backdrop); keep near
           * props squashed so they stay aligned. Record SZ stats for tuning. */
          int32_t sz = gte->SZ[3];
-@@ -1187,7 +2075,7 @@
+@@ -1187,7 +2105,7 @@
              if (sz > s_ws_sz_max) s_ws_sz_max = sz;
              s_ws_sz_n++;
          }
@@ -1094,7 +1124,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
              do_squash = false;
              if (!s_gte_replay_sandbox) s_ws_sz_far++;
          }
-@@ -1214,6 +2102,7 @@
+@@ -1214,6 +2132,7 @@
          }
      }
      dome_probe_note(gte->SZ[3]);   /* locate the dome draw fn (far-vertex tally) */
@@ -1102,7 +1132,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
      if (!s_gte_replay_sandbox) {   /* projection of the latest 3D draw, for post effects (u_proj) */
          s_postfx_projection.publish(gte->H,gte->OFX,gte->OFY);
      }
-@@ -1260,6 +2149,63 @@
+@@ -1260,6 +2179,63 @@
      int64_t sx = sx16 >> 16;
      int64_t sy = sy16 >> 16;
      gte->push_sxy(sx, sy);
@@ -1166,7 +1196,50 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
      gpu_ws_note_gte_sxy((int16_t)(gte->SXY[2] & 0xFFFF),
                          (int16_t)((uint32_t)gte->SXY[2] >> 16));
      if (!s_gte_replay_sandbox) {
-@@ -2806,7 +3752,7 @@
+@@ -2446,6 +3422,8 @@
+     }
+ }
+ 
++static void gte_cpu_canonicalize_backing(CPUState* cpu);
++
+ static void gte_execute_impl(CPUState* cpu, uint32_t cmd, bool charge_latency) {
+     using namespace PSXRecomp::GTE;
+     uint32_t original_transform[8];
+@@ -2459,9 +3437,16 @@
+ #endif
+ 
+     GTEState gte;
+-    gte_import_cpu_state(&gte, cpu);
+-
+-    uint8_t func = cmd & 0x3F;
++    const uint8_t func = cmd & 0x3F;
++    const bool depth_command = func == 0x06 || func == 0x2D || func == 0x2E;
++    if (depth_command) {
++        for (int i = 0; i < 4; ++i) gte.SZ[i] = static_cast<uint16_t>(cpu->gte_data[16 + i]);
++        for (int i = 0; i < 3; ++i) gte.SXY[i] = static_cast<int32_t>(cpu->gte_data[12 + i]);
++        gte.H = static_cast<uint16_t>(cpu->gte_ctrl[26]);
++        gte.ZSF3 = gte_unpack_s16(cpu->gte_ctrl[29]);
++        gte.ZSF4 = gte_unpack_s16(cpu->gte_ctrl[30]);
++    } else gte_import_cpu_state(&gte, cpu);
++
+     /* GTE-activity gameplay detector ([widescreen] gte_game_mode): note every
+      * perspective projection so gpu.c can stamp real 3D frames as gameplay
+      * (no-op unless the game opts in — early-out on the config flag). */
+@@ -2488,7 +3473,12 @@
+     if (func == 0x11) gte_intpl_record(&gte, intpl_pre_ir, intpl_pre_fc);
+ #endif
+ 
+-    gte_export_cpu_state(cpu, &gte);
++    if (depth_command) {
++        gte_cpu_canonicalize_backing(cpu);
++        cpu->gte_data[24] = static_cast<uint32_t>(gte.MAC0);
++        if (func != 0x06) cpu->gte_data[7] = gte.OTZ;
++        cpu->gte_ctrl[31] = gte.FLAG;
++    } else gte_export_cpu_state(cpu, &gte);
+     if (intermediate) std::memcpy(cpu->gte_ctrl, original_transform, sizeof original_transform);
+ 
+ #ifndef PSX_NO_DEBUG_TOOLS
+@@ -2806,7 +3796,7 @@
   * these keep the historical test entry points working over it. */
  extern "C" void gte_test_set_precise_valid_mask(uint32_t mask) {
      for (uint32_t i = 0; i < 4; ++i)
@@ -1175,7 +1248,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
  }
  
  extern "C" uint32_t gte_test_get_precise_valid_mask(void) {
-@@ -2821,7 +3767,7 @@
+@@ -2821,7 +3811,7 @@
  
  extern "C" void gte_test_set_timeline_generations(uint32_t precision,
                                                      uint32_t geometry) {
@@ -1184,7 +1257,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
      PSXRecomp::GTE::s_geom_generation = geometry;
  }
  
-@@ -2838,7 +3784,17 @@
+@@ -2838,7 +3828,17 @@
                                                      int32_t x16,
                                                      int32_t y16,
                                                      uint16_t z) {
@@ -1203,7 +1276,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..b672ce5c6bdcd285795cb0cf2d9fb4fa
  }
  
  extern "C" void gte_test_get_precise_projection(uint32_t index,
-@@ -2847,7 +3803,37 @@
+@@ -2847,7 +3847,37 @@
                                                    int32_t* y16,
                                                    uint16_t* z,
                                                    uint8_t* valid) {

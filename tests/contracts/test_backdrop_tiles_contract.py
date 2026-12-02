@@ -320,31 +320,31 @@ require(
     "texture, and knows how far back the panorama stood in the frame before, bounded",
 )
 require(
-    "        if (t && c->mode==GL_TRIANGLES && s->backdrop) for (int j=0;j+2<c->count;j+=3) {\n"
-    "            const float moved=(1.0f-alpha)*s->backdrop_back;\n"
+    "    if (t && c->mode==GL_TRIANGLES && s->backdrop) for (int j=0;j+2<c->count;j+=3) {\n"
+    "        const float moved=(1.0f-alpha)*s->backdrop_back;\n"
     in presenter
-    and "            if (!(v[19]<-1.5f)) continue;\n" in presenter
-    and "                if (corner[19]>-2.5f) { corner[0]=corner[20]=corner[0]+moved; continue; }\n"
-    "                const int end=corner[19]<-3.5f;\n"
-    "                const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],\n"
-    "                                       s->sky_frame[3]+s_temp_sky_moved,corner[27],s->focal_scale);\n"
-    "                const float room=any ? 1.0e6f : psx_ws_screen_tile_room(corner[2],s->backdrop_column,end);\n"
-    "                float carried=0.0f;\n"
-    "                if (end ? moved>0.0f : moved<0.0f) {\n"
-    "                    /* Past the texels its column has beyond the end the tile's texture would stretch. */\n"
-    "                    const float spare=(room-(end ? corner[22] : -corner[22]))*s->backdrop_scale;\n"
-    "                    const float extra=(TEMP_BACKDROP_END_CARRY-1.0f)*fabsf(moved);\n"
-    "                    carried=moved+(moved>0.0f ? 1.0f : -1.0f)*(spare>0.0f ? fminf(extra,spare) : 0.0f);\n"
-    "                }\n"
-    "                corner[0]=corner[20]=corner[0]+carried;\n"
-    "                corner[2]+=psx_ws_screen_tile_slide(0.0f,moved-carried-corner[22]*s->backdrop_scale,s->backdrop_scale,end,\n"
-    "                                                    room,any ? 1.0e6f : high-low>1.0f ? high-low-1.0f : 0.0f);\n"
-    "                corner[22]=0.0f;\n"
+    and "        if (!(v[19]<-1.5f)) continue;\n" in presenter
+    and "            if (corner[19]>-2.5f) { corner[0]=corner[20]=corner[0]+moved; continue; }\n"
+    "            const int end=corner[19]<-3.5f;\n"
+    "            const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],\n"
+    "                                   s->sky_frame[3]+s_temp_sky_moved,corner[27],s->focal_scale);\n"
+    "            const float room=any ? 1.0e6f : psx_ws_screen_tile_room(corner[2],s->backdrop_column,end);\n"
+    "            float carried=0.0f;\n"
+    "            if (end ? moved>0.0f : moved<0.0f) {\n"
+    "                /* Past the texels its column has beyond the end the tile's texture would stretch. */\n"
+    "                const float spare=(room-(end ? corner[22] : -corner[22]))*s->backdrop_scale;\n"
+    "                const float extra=(TEMP_BACKDROP_END_CARRY-1.0f)*fabsf(moved);\n"
+    "                carried=moved+(moved>0.0f ? 1.0f : -1.0f)*(spare>0.0f ? fminf(extra,spare) : 0.0f);\n"
+    "            }\n"
+    "            corner[0]=corner[20]=corner[0]+carried;\n"
+    "            corner[2]+=psx_ws_screen_tile_slide(0.0f,moved-carried-corner[22]*s->backdrop_scale,s->backdrop_scale,end,\n"
+    "                                                room,any ? 1.0e6f : high-low>1.0f ? high-low-1.0f : 0.0f);\n"
+    "            corner[22]=0.0f;\n"
     in presenter
     and '"  v_bill = a_visual_flags < -0.5 && a_visual_flags > -1.5 ? 0.75 : (a_visual_flags < 1.5 && a_order > -0.9999'
     in presenter
-    and presenter.index("        if (t && c->mode==GL_TRIANGLES && s->backdrop)")
-    > presenter.index("        memcpy(s_temp_scratch,s->vertices+c->first*TEXV,c->count*TEXV*sizeof(float));\n"),
+    and presenter.index("    if (t && c->mode==GL_TRIANGLES && s->backdrop)")
+    > presenter.index("        memcpy(scratch, source, (size_t)c->count * TEXV * sizeof(float));\n"),
     "an in-between frame shows the panorama on its way from the frame before: free edges move by the share of the way left, "
     "an end it carries outward goes further along, the other ends slide their texture by it",
 )

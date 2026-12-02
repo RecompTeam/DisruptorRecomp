@@ -1,0 +1,83 @@
+diff --git a/runtime/src/gpu_vram_dirty.c b/runtime/src/gpu_vram_dirty.c
+index f843ef3d5e40d47ee7086cc49386f4936285ad78..c961d2fceafe3e9f57302e4bedabfbf999b3e9d8 100644
+--- a/runtime/src/gpu_vram_dirty.c
++++ b/runtime/src/gpu_vram_dirty.c
+@@ -4,6 +4,46 @@
+ #include <string.h>
+ 
+ int g_psx_vram_dirty_tracking = 0;
++
++#ifdef PSX_HAS_GAME_HOST
++PSX_VRAM_LOCAL GpuVramMirrorWrites *g_vram_mirror_writes;
++
++void gpu_vram_mirror_mark_rows(uint32_t y, uint32_t height) {
++    if (!g_vram_mirror_writes || !height) return;
++    if (height >= GPU_VRAM_DIRTY_H) {
++        g_vram_mirror_writes->all = 1;
++        return;
++    }
++    const uint32_t pages = ((y & 1u) + height + 1u) / 2u;
++    for (uint32_t i = 0; i < pages; ++i) gpu_vram_mirror_mark_row(y + 2u * i);
++}
++size_t gpu_vram_mirror_copy(uint16_t *destination, const uint16_t *source, GpuVramMirrorWrites *guest,
++                            GpuVramMirrorWrites *render, int untracked) {
++    size_t copied = 0;
++    if (!guest->all && !render->all && !untracked) {
++        if (!guest->last_page && !render->last_page) return 0;
++        const size_t page_words = 2 * GPU_VRAM_DIRTY_W;
++        for (unsigned bank = 0; bank < 4; ++bank) {
++            uint64_t bits = guest->pages[bank] | render->pages[bank];
++            for (unsigned bit = 0; bits;) {
++                if (!(bits & 1u)) { bits >>= 1; ++bit; continue; }
++                const unsigned first = bit;
++                do { bits >>= 1; ++bit; } while (bits & 1u);
++                const size_t offset = (64u * bank + first) * page_words;
++                const size_t bytes = (bit - first) * page_words * sizeof(uint16_t);
++                memcpy(destination + offset, source + offset, bytes);
++                copied += bytes;
++            }
++        }
++    } else {
++        copied = GPU_VRAM_DIRTY_W * GPU_VRAM_DIRTY_H * sizeof(uint16_t);
++        memcpy(destination, source, copied);
++    }
++    memset(guest, 0, sizeof *guest);
++    memset(render, 0, sizeof *render);
++    return copied;
++}
++#endif
+ 
+ /* All-dirty until the first successful incremental checkpoint (while on). */
+ static uint64_t s_mask[GPU_VRAM_DIRTY_H / 64u];
+@@ -47,6 +87,9 @@
+ void gpu_vram_dirty_mark_rows(uint32_t y0, uint32_t h)
+ {
+     uint32_t i;
++#ifdef PSX_HAS_GAME_HOST
++    gpu_vram_mirror_mark_rows(y0, h);
++#endif
+     if (!g_psx_vram_dirty_tracking || h == 0u)
+         return;
+     if (h >= GPU_VRAM_DIRTY_H) {
+@@ -60,17 +103,14 @@
+ void gpu_vram_dirty_mark_rect(int x, int y, int w, int h)
+ {
+     (void)x;
+-    if (!g_psx_vram_dirty_tracking || w <= 0 || h <= 0)
+-        return;
+-    if (h >= (int)GPU_VRAM_DIRTY_H) {
+-        gpu_vram_dirty_mark_all();
+-        return;
+-    }
+-    gpu_vram_dirty_mark_rows((uint32_t)y, (uint32_t)h);
++    if (w > 0 && h > 0) gpu_vram_dirty_mark_rows((uint32_t)y, (uint32_t)h);
+ }
+ 
+ void gpu_vram_dirty_mark_all(void)
+ {
++#ifdef PSX_HAS_GAME_HOST
++    if (g_vram_mirror_writes) g_vram_mirror_writes->all = 1;
++#endif
+     if (!g_psx_vram_dirty_tracking)
+         return;
+     memset(s_mask, 0xff, sizeof s_mask);

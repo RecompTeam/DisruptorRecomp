@@ -58,7 +58,7 @@ def main() -> int:
     texture = function_body(gpu, "resolve_texture_vertices")
     for name, body in (("geometry", resolve), ("texture", texture)):
         require("gp0_source_word_address" in body, f"{name} lookup must use the full-address helper")
-        lookup = "gte_precision_load_word_ex" if name == "geometry" else "gte_precision_load_perspective_word_ex"
+        lookup = "gte_precision_packet_corner" if name == "geometry" else "gte_precision_load_perspective_word_ex"
         require(lookup in body, f"{name} lookup must retain detailed provenance results")
         require("0x1FFFFC" not in body, f"{name} lookup must not pre-mask the GP0 source")
 

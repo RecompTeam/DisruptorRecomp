@@ -424,11 +424,14 @@ static const char *DDGI_MIX_FS =
     "  vec3 shaded = max(c - glow, vec3(0.0))*max(gain, vec3(0.0));\n"
     "  return pow(max(pow(shaded, vec3(2.2))*a + added, vec3(0.0)), vec3(1.0/2.2)) + glow; }\n"
     "void main(){\n"
-    "  ivec2 at_shade = ivec2((gl_FragCoord.xy - u_span.xy) / max(u_span.w, 1.0)), most = textureSize(u_shade, 0) - 1;\n"
-    "  vec4 here = texelFetch(u_shade, clamp(at_shade, ivec2(0), most), 0);\n"
     "  bool over; vec4 seen = present_sample(u_tex, v_uv, over);\n"
+    "  vec4 here = vec4(1.0); ivec2 at_shade = ivec2(0), most = ivec2(0);\n"
+    "  if (u_span.z >= 0.5) {\n"
+    "  at_shade = ivec2((gl_FragCoord.xy - u_span.xy) / max(u_span.w, 1.0)); most = textureSize(u_shade, 0) - 1;\n"
+    "  here = texelFetch(u_shade, clamp(at_shade, ivec2(0), most), 0);\n"
     "  if (u_span.z > 4.5) { frag = vec4(here.g == 0.0 ? vec3(0.0, 0.0, 0.25) : vec3(here.r), 1.0); return; }\n"
     "  if (u_span.z > 2.5) { frag = vec4(here.g == 0.0 ? vec3(0.0, 0.0, 0.25) : here.rgb, 1.0); return; }\n"
+    "  }\n"
     "  /* A flat picture over the world (the weapon in hand, the HUD) is no surface of it: it keeps its colours. */\n"
     "  vec4 sky_air = vec4(0.0);\n"
     "  vec4 lamp = u_lit.x > 0.5 && !over ? lamp_at(v_uv, sky_air) : vec4(0.0, 0.0, 0.0, 1.0);\n"
@@ -436,7 +439,7 @@ static const char *DDGI_MIX_FS =
     "  if (u_lit.y > 0.5) { frag = vec4(vec3(lamp.a*0.5) + pow(max(lamp.rgb + sky_air.rgb, vec3(0.0)), vec3(1.0/2.2)), 1.0); return; }\n"
     "  if (over && u_span.z < 1.5) { frag = seen; return; }\n"
     "  float f = u_lit.x > 0.5 ? fog_at(v_uv, cam(v_uv)) : 0.0;\n"
-    "  if (here.g == 0.0) {\n"
+    "  if (u_span.z < 0.5 || here.g == 0.0) {\n"
     "    frag = vec4(u_span.z > 1.5 || u_ddgi.y > 0.5 ? vec3(0.0, 0.0, 0.25) : lamped(seen, vec3(1.0), lamp, f, sky_air), seen.a);\n"
     "    return; }\n"
     "  float lit = 0.0, count = 0.0;\n"
@@ -913,6 +916,8 @@ static int ddgi_init(void) {
 
 static void ddgi_upload(GLuint tex, int texels) {
     const int rows = (texels + 1023) / 1024;
+    const int padding = rows * 1024 - texels;
+    if (padding) memset(s_ddgi_staging + (size_t)texels * 4, 0, (size_t)padding * 4 * sizeof(float));
     glBindTexture(GL_TEXTURE_2D, tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, rows, GL_RGBA, GL_FLOAT, s_ddgi_staging);
 }
@@ -959,7 +964,6 @@ static void ddgi_build(const GpuDdgiTriangle *tris, int count, int bvh, const fl
     DdgiBvhBuild build = {s_ddgi_nodes, s_ddgi_frame_faces, 1};
     psx_ddgi_median_split(&build, 0, 0, count);
     s_ddgi_node_count = build.node_count;
-    memset(s_ddgi_staging, 0, sizeof(float) * 4 * 1024 * DDGI_ROWS);
     for (int i = 0; i < count; ++i) {
         float *texel = s_ddgi_staging + (size_t)i * 5 * 4;
         const uint16_t *n = s_ddgi_corner_normal[s_ddgi_frame_faces[i].index];
@@ -968,7 +972,6 @@ static void ddgi_build(const GpuDdgiTriangle *tris, int count, int bvh, const fl
         texel[19] = (float)(n[1] >> 8 | (uint32_t)n[2] << 8);
     }
     ddgi_upload(s_ddgi_tris_tex[bvh], count * 5);
-    memset(s_ddgi_staging, 0, sizeof(float) * 4 * 1024 * DDGI_ROWS);
     for (int i = 0; i < s_ddgi_node_count; ++i) ddgi_pack_node(s_ddgi_staging + (size_t)i * 8, &s_ddgi_nodes[i]);
     ddgi_upload(s_ddgi_nodes_tex[bvh], s_ddgi_node_count * 2);
 }
@@ -990,6 +993,11 @@ static SDL_Thread *s_ddgi_level_thread;
 static SDL_mutex *s_ddgi_level_mutex;
 static SDL_cond *s_ddgi_level_cond;
 static int s_ddgi_level_run, s_ddgi_level_incoming_count = -1, s_ddgi_level_generation, s_ddgi_level_staged, s_ddgi_level_uploading;
+static uint64_t s_ddgi_level_serial, s_ddgi_topology_version;
+static uint64_t s_ddgi_source_revision, s_ddgi_incoming_revision, s_ddgi_consumed_revision;
+static int s_ddgi_source_count;
+static uint64_t s_ddgi_level_retry_at;  /* under the staging mutex, a failed snapshot may be replaced */
+static uint64_t s_ddgi_row_versions[DDGI_LEVEL_ROWS], s_ddgi_uploaded_rows[2], s_ddgi_uploaded_nodes[2];
 static int s_ddgi_level_staged_faces, s_ddgi_level_staged_nodes, s_ddgi_level_staged_generation;
 static int s_ddgi_level_made_count = -1, s_ddgi_level_made_generation = -1; /* the level thread's own */
 static float s_ddgi_level_bounds[2][3]; /* GL thread: the uploaded level's box and its faces */
@@ -1012,6 +1020,8 @@ static void ddgi_level_clear(void) {
     s_ddgi_fit_staged_fresh = 0;
     s_ddgi_level_emission_fresh = 0;
     s_ddgi_level_shape = 0;
+    s_ddgi_source_count = 0;
+    s_ddgi_level_retry_at = 0;
     ++s_ddgi_level_generation;
     if (s_ddgi_level_mutex) {
         SDL_CondBroadcast(s_ddgi_level_cond);
@@ -1030,8 +1040,15 @@ static int ddgi_level_same_shape(int count) {
 
 /* The BVH as it was, each face's texture packed anew: an animated texture's entry changes every frame. */
 static void ddgi_level_repack(int count) {
-    for (int i = 0; i < count; ++i)
-        ddgi_pack_triangle(s_ddgi_level_tri_staging + (size_t)i * 5 * 4, &s_ddgi_level[s_ddgi_level_faces[i].index]);
+    for (int i = 0; i < count; ++i) {
+        float packed[20] = {0};
+        ddgi_pack_triangle(packed, &s_ddgi_level[s_ddgi_level_faces[i].index]);
+        float *old = s_ddgi_level_tri_staging + (size_t)i * 20;
+        if (!memcmp(old, packed, sizeof packed)) continue;
+        memcpy(old, packed, sizeof packed);
+        s_ddgi_row_versions[i * 5 / 1024] = s_ddgi_level_serial;
+        s_ddgi_row_versions[(i * 5 + 4) / 1024] = s_ddgi_level_serial;
+    }
 }
 
 /* Waits for faces, makes their BVH into the staging and leaves it for the GL thread, unless the level changed meanwhile. */
@@ -1039,9 +1056,14 @@ static int ddgi_level_main(void *opaque) {
     (void)opaque;
     SDL_LockMutex(s_ddgi_level_mutex);
     for (;;) {
-        while (s_ddgi_level_run && (s_ddgi_level_incoming_count < 0 || s_ddgi_level_staged || s_ddgi_level_uploading))
+        while (s_ddgi_level_run && (s_ddgi_level_incoming_count < 0 || (s_ddgi_level_staged && !s_ddgi_level_retry_at) || s_ddgi_level_uploading))
             SDL_CondWait(s_ddgi_level_cond, s_ddgi_level_mutex);
         if (!s_ddgi_level_run) break;
+        s_ddgi_level_staged = 0;
+        s_ddgi_level_retry_at = 0;
+        const uint64_t previous_revision = s_ddgi_consumed_revision;
+        s_ddgi_consumed_revision = s_ddgi_incoming_revision;
+        s_ddgi_incoming_revision = previous_revision;
         GpuDdgiTriangle *swap = s_ddgi_level;
         s_ddgi_level = s_ddgi_level_incoming;
         s_ddgi_level_incoming = swap;
@@ -1056,9 +1078,10 @@ static int ddgi_level_main(void *opaque) {
         s_ddgi_level_incoming_count = -1;
         /* Under the lock: the next hand-over is copied into the faces before. */
         const int same = count > 0 && count == s_ddgi_level_made_count && generation == s_ddgi_level_made_generation &&
-                         ddgi_level_same_shape(count);
+                         (previous_revision == s_ddgi_consumed_revision || ddgi_level_same_shape(count));
         SDL_UnlockMutex(s_ddgi_level_mutex);
         const uint64_t began = SDL_GetPerformanceCounter();
+        ++s_ddgi_level_serial;
         if (same) ddgi_level_repack(count);
         else ddgi_level_make(count);
         s_ddgi_level_made_count = count;
@@ -1164,7 +1187,7 @@ static int ddgi_level_start(void) {
 }
 
 /* Game thread: the faces are copied, the level thread makes their BVH. 0 when they could not be taken. */
-int gpu_ddgi_set_level(const GpuDdgiTriangle *tris, int count) {
+static int ddgi_submit_level(const GpuDdgiTriangle *tris, int count, int material_update) {
     if (count < 0 || (!tris && count)) return 0;
     if (count > DDGI_LEVEL_TRIS) {
         fprintf(stdout, "psxrecomp: GL probe lighting got a level of %d faces, more than %d, the sun sees only the frame\n", count,
@@ -1173,7 +1196,9 @@ int gpu_ddgi_set_level(const GpuDdgiTriangle *tris, int count) {
     }
     if (!ddgi_level_start()) return 0;
     uint64_t shape = 1469598103934665603ull ^ (uint64_t)count;
-    for (int i = 0; i < count; ++i) {
+    material_update = material_update && count > 0 && count == s_ddgi_source_count;
+    if (material_update) shape = s_ddgi_level_shape;
+    else for (int i = 0; i < count; ++i) {
         uint32_t bits[9];
         memcpy(bits, tris[i].world, sizeof bits);
         for (int k = 0; k < 9; ++k) shape = (shape ^ bits[k]) * 1099511628211ull;
@@ -1184,7 +1209,17 @@ int gpu_ddgi_set_level(const GpuDdgiTriangle *tris, int count) {
     if (fresh) gpu_ddgi_level_emission(tris, count, s_ddgi_level_emission_game);
     s_ddgi_level_shape = shape;
     SDL_LockMutex(s_ddgi_level_mutex);
-    if (count) memcpy(s_ddgi_level_incoming, tris, sizeof(GpuDdgiTriangle) * (size_t)count);
+    if (!material_update) ++s_ddgi_source_revision;
+    if (material_update && s_ddgi_incoming_revision == s_ddgi_source_revision) {
+        const size_t bytes = sizeof(GpuDdgiTriangle) - offsetof(GpuDdgiTriangle, uv);
+        for (int i = 0; i < count; ++i) {
+            uint8_t *dst = (uint8_t *)&s_ddgi_level_incoming[i] + offsetof(GpuDdgiTriangle, uv);
+            const uint8_t *src = (const uint8_t *)&tris[i] + offsetof(GpuDdgiTriangle, uv);
+            if (memcmp(dst, src, bytes)) memcpy(dst, src, bytes);
+        }
+    } else if (count) memcpy(s_ddgi_level_incoming, tris, sizeof(GpuDdgiTriangle) * (size_t)count);
+    s_ddgi_incoming_revision = s_ddgi_source_revision;
+    s_ddgi_source_count = count;
     if (fresh) {
         if (count) memcpy(s_ddgi_level_emission_incoming, s_ddgi_level_emission_game, sizeof(float) * 3 * (size_t)count);
         memcpy(s_ddgi_sun_asked_incoming, s_ddgi_sun_asked_game, sizeof s_ddgi_sun_asked_incoming);
@@ -1196,15 +1231,21 @@ int gpu_ddgi_set_level(const GpuDdgiTriangle *tris, int count) {
     return 1;
 }
 
+int gpu_ddgi_set_level(const GpuDdgiTriangle *tris, int count) { return ddgi_submit_level(tris, count, 0); }
+
+int gpu_ddgi_set_level_materials(const GpuDdgiTriangle *tris, int count) { return ddgi_submit_level(tris, count, 1); }
+
 /* The level thread: the BVH of the first count faces of s_ddgi_level, packed into the two stagings. */
 static void ddgi_level_make(int count) {
     const int kept = count;
+    s_ddgi_topology_version = s_ddgi_level_serial;
     if (!kept) return;
     for (int i = 0; i < kept; ++i) psx_ddgi_face_of(&s_ddgi_level_faces[i], &s_ddgi_level[i], i);
     DdgiBvhBuild build = {s_ddgi_level_nodes, s_ddgi_level_faces, 1};
     psx_ddgi_sah_split(&build, 0, 0, kept, 0);
     s_ddgi_level_node_count = build.node_count;
     const int tri_rows = (kept * 5 + 1023) / 1024, node_rows = (s_ddgi_level_node_count * 2 + 1023) / 1024;
+    for (int row = 0; row < tri_rows; ++row) s_ddgi_row_versions[row] = s_ddgi_level_serial;
     memset(s_ddgi_level_tri_staging, 0, sizeof(float) * 4 * 1024 * (size_t)tri_rows);
     for (int i = 0; i < kept; ++i)
         ddgi_pack_triangle(s_ddgi_level_tri_staging + (size_t)i * 5 * 4, &s_ddgi_level[s_ddgi_level_faces[i].index]);
@@ -1217,6 +1258,8 @@ static void ddgi_level_make(int count) {
 static void ddgi_level_update(void) {
     if (!s_ddgi_level_set_up || s_ddgi_level_textures < 0) return;
     if (!s_ddgi_level_textures) {
+        memset(s_ddgi_uploaded_nodes, 0, sizeof s_ddgi_uploaded_nodes);
+        memset(s_ddgi_uploaded_rows, 0, sizeof s_ddgi_uploaded_rows);
         for (int i = 0; i < 2; ++i) {
             s_ddgi_level_nodes_tex[i] = make_tex(DDGI_GL_RGBA32F, 1024, DDGI_LEVEL_ROWS, GL_RGBA, GL_FLOAT);
             s_ddgi_level_tris_tex[i] = make_tex(DDGI_GL_RGBA32F, 1024, DDGI_LEVEL_ROWS, GL_RGBA, GL_FLOAT);
@@ -1229,6 +1272,10 @@ static void ddgi_level_update(void) {
         }
     }
     SDL_LockMutex(s_ddgi_level_mutex);
+    if (s_ddgi_level_retry_at && (s_ddgi_level_incoming_count >= 0 || SDL_GetPerformanceCounter() < s_ddgi_level_retry_at)) {
+        SDL_UnlockMutex(s_ddgi_level_mutex);
+        return;
+    }
     const int staged = s_ddgi_level_staged, faces = s_ddgi_level_staged_faces, nodes = s_ddgi_level_staged_nodes,
               generation = s_ddgi_level_staged_generation, fit = staged && s_ddgi_fit_staged_fresh;
     static DdgiFit taken;
@@ -1241,9 +1288,34 @@ static void ddgi_level_update(void) {
     const int target = s_ddgi_level_next;
     if (faces) {
         glBindTexture(GL_TEXTURE_2D, s_ddgi_level_tris_tex[target]);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, (faces * 5 + 1023) / 1024, GL_RGBA, GL_FLOAT, s_ddgi_level_tri_staging);
-        glBindTexture(GL_TEXTURE_2D, s_ddgi_level_nodes_tex[target]);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, (nodes * 2 + 1023) / 1024, GL_RGBA, GL_FLOAT, s_ddgi_level_node_staging);
+        const int rows = (faces * 5 + 1023) / 1024;
+        for (int row = 0; row < rows;) {
+            if (s_ddgi_row_versions[row] <= s_ddgi_uploaded_rows[target]) { ++row; continue; }
+            const int start = row++;
+            while (row < rows && s_ddgi_row_versions[row] > s_ddgi_uploaded_rows[target]) ++row;
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, start, 1024, row - start, GL_RGBA, GL_FLOAT,
+                            s_ddgi_level_tri_staging + (size_t)start * 1024 * 4);
+        }
+        if (s_ddgi_uploaded_nodes[target] != s_ddgi_topology_version) {
+            glBindTexture(GL_TEXTURE_2D, s_ddgi_level_nodes_tex[target]);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, (nodes * 2 + 1023) / 1024, GL_RGBA, GL_FLOAT, s_ddgi_level_node_staging);
+        }
+        if (!wide_transfer_succeeded()) {
+            s_ddgi_uploaded_rows[target] = s_ddgi_uploaded_nodes[target] = 0;
+            SDL_LockMutex(s_ddgi_level_mutex);
+            if (generation == s_ddgi_level_generation) {
+                s_ddgi_level_staged = 1;
+                s_ddgi_level_retry_at = SDL_GetPerformanceCounter() + SDL_GetPerformanceFrequency() / 4u + 1u;
+                /* A same-shape successor reuses this fit even if its predecessor never reached GL. */
+                if (fit) s_ddgi_fit_staged_fresh = 1;
+            }
+            s_ddgi_level_uploading = 0;
+            SDL_CondBroadcast(s_ddgi_level_cond);
+            SDL_UnlockMutex(s_ddgi_level_mutex);
+            return;
+        }
+        s_ddgi_uploaded_rows[target] = s_ddgi_level_serial;
+        s_ddgi_uploaded_nodes[target] = s_ddgi_topology_version;
     }
     SDL_LockMutex(s_ddgi_level_mutex);
     /* A level change while uploading leaves this BVH unused, a level of no faces leaves none. */
@@ -1256,9 +1328,10 @@ static void ddgi_level_update(void) {
             s_ddgi_level_faces_built = faces;
             ++s_ddgi_level_revision;
         }
+        s_ddgi_level_retry_at = 0;
         s_ddgi_level_built = faces ? target : -1;
         if (faces) s_ddgi_level_next ^= 1;
-        if (fit) {
+        if (faces && fit) {
             s_ddgi_fit_now = taken;
             s_ddgi_sun_found = taken.sun > 0.0f;
             memset(s_ddgi_level_weight, 0, sizeof s_ddgi_level_weight);
@@ -2767,7 +2840,7 @@ int gl_renderer_ddgi_sun(void) { return s_ddgi_sun; }
 void gl_renderer_set_ddgi_mission(int mission) {
     /* The game's thread: its level hand-overs and scene caches start again before the next hand-over, not when the render
      * thread replays this call. */
-    if (mission != s_ddgi_mission_game) {
+    if (!rth_replaying() && mission != s_ddgi_mission_game) {
         s_ddgi_mission_game = mission;
         ddgi_level_clear();
         gpu_ddgi_forget_level();

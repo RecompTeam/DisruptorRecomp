@@ -98,7 +98,7 @@ def main() -> int:
     codegen_source = CODEGEN.read_text(encoding="utf-8")
 
     resolve = function_body(source, "resolve_precise_vertices")
-    require("gte_precision_load_word" in resolve, "precise vertices must use packet-address provenance")
+    require("gte_precision_packet_corner" in resolve, "precise vertices must use packet-address provenance")
     require("gp0_cmd_source_addr == 0xFFFFFFFFu" in resolve, "commands without a source address must be rejected")
     require("gte_geometry_correction_lookup" not in resolve, "rounded packed-SXY fallback must never return")
     require("gte_geometry_correction_lookup" not in source, "gpu.c must not call or declare the ambiguous cache lookup")

@@ -176,6 +176,8 @@ void gl_renderer_set_ddgi_sun(int enabled);
 int gl_renderer_ddgi_sun(void);
 /* Every face of the level lit as the game lights it near, from the game whenever it changed: the fit, the probes' rays. */
 int gpu_ddgi_set_level(const GpuDdgiTriangle *tris, int count); /* 0 when it could not be taken */
+/* Same faces in the same order and position as the caller's last accepted publication. */
+int gpu_ddgi_set_level_materials(const GpuDdgiTriangle *tris, int count);
 void gpu_ddgi_level_emission(const GpuDdgiTriangle *tris, int count, float (*emission)[3]); /* linear, from VRAM */
 /* The mission being played, from the game each world draw: a new one forgets the level's faces. */
 void gl_renderer_set_ddgi_mission(int mission);

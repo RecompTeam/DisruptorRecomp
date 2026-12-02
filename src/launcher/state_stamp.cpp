@@ -1,3 +1,4 @@
+#include "game/settings/snapshot_compat.h"
 #include "state_stamp.h"
 
 #include "boot_state.h"
@@ -55,7 +56,7 @@ void collect(const fs::path& folder, const std::string& language, std::vector<Sa
 } // namespace
 
 StateStamp build_stamp() {
-    return {static_cast<std::uint32_t>(PSX_OVERLAY_CODEGEN_HASH), static_cast<std::int32_t>(PSX_OVERLAY_ABI_TAG),
+    return {static_cast<std::uint32_t>(disruptor_state_codegen_hash(PSX_OVERLAY_CODEGEN_HASH)), static_cast<std::int32_t>(PSX_OVERLAY_ABI_TAG),
             static_cast<std::uint32_t>(PSX_OVERLAY_CODEGEN_VER)};
 }
 

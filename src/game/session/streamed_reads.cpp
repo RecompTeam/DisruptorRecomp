@@ -20,10 +20,15 @@ namespace reads = disruptor::streamed_reads;
 bool g_enabled = true;
 
 bool serve(disruptor::Guest &guest, const reads::Request &read) {
-    std::vector<uint8_t> data(static_cast<size_t>(read.sectors) * reads::kSectorBytes);
-    if (!cdrom_read_user_sectors(read.lba, read.sectors, data.data()) ||
-        !psx_mod_dma_write_ram(read.buffer, data.data(), static_cast<uint32_t>(data.size()), static_cast<int>(read.lba)))
-        return false;
+    static thread_local std::vector<uint8_t> spare;
+    std::vector<uint8_t> data;
+    data.swap(spare);  // A nested guest call owns a different buffer until the DMA write returns.
+    const size_t bytes = static_cast<size_t>(read.sectors) * reads::kSectorBytes;
+    if (data.size() < bytes) data.resize(bytes);
+    const bool served = cdrom_read_user_sectors(read.lba, read.sectors, data.data()) &&
+                        psx_mod_dma_write_ram(read.buffer, data.data(), static_cast<uint32_t>(bytes), static_cast<int>(read.lba));
+    if (data.size() > spare.size()) data.swap(spare);
+    if (!served) return false;
     reads::complete(guest, read);
     return true;
 }

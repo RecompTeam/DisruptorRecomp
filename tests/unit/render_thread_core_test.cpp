@@ -9,6 +9,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
 
 int g_failures = 0;
@@ -158,6 +162,85 @@ void a_shrunk_record_gives_back_its_room() {
     expect(stats.bytes == uint64_t{kRecords} * 32u, "a shrunk record keeps only its header and the payload it used");
 }
 
+#ifdef _WIN32
+constexpr UINT kRenderRequest = WM_APP + 1;
+constexpr UINT kQueuedEvent = WM_APP + 2;
+constexpr LRESULT kRenderReply = 42;
+
+struct RenderRequest {
+    HWND window;
+    bool waiting_for_frame = false;
+    bool answered_in_frame = false;
+    bool answered = false;
+};
+
+LRESULT CALLBACK render_test_window(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == kRenderRequest) {
+        auto *request = reinterpret_cast<RenderRequest *>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (!request) return 0;
+        request->answered_in_frame = request->waiting_for_frame;
+        return kRenderReply;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+void request_from_render_thread(void *user, const RtCmd *, const void *) {
+    auto &request = *static_cast<RenderRequest *>(user);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (rt_frames_ahead() == 0) {
+        if (std::chrono::steady_clock::now() >= deadline) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    DWORD_PTR reply = 0;
+    request.answered = SendMessageTimeoutW(request.window, kRenderRequest, 0, 0, SMTO_BLOCK, 2000, &reply) &&
+                       reply == kRenderReply;
+}
+
+void a_frame_wait_serves_the_windows_request() {
+    WNDCLASSW window_class{};
+    window_class.lpfnWndProc = render_test_window;
+    window_class.hInstance = GetModuleHandleW(nullptr);
+    window_class.lpszClassName = L"DisruptorRenderThreadCoreTest";
+    const ATOM registered = RegisterClassW(&window_class);
+    expect(registered != 0, "the render wait test registers a window class");
+    if (!registered) return;
+    HWND window = CreateWindowExW(0, window_class.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+                                  nullptr, window_class.hInstance, nullptr);
+    expect(window != nullptr, "the render wait test has a message-only window");
+    if (window) {
+        RenderRequest request{window};
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&request));
+        RtConfig config{};
+        config.ring_bytes = size_t{1} << 20;
+        config.max_frames = 1;
+        config.exec = request_from_render_thread;
+        config.ctx = ctx;
+        config.user = &request;
+        const bool started = rt_start(&config) == 1;
+        expect(started, "the render thread starts for the window request");
+        if (started) {
+            expect(PostMessageW(window, kQueuedEvent, 0, 0) != FALSE, "an ordinary event is queued before the wait");
+            record(0);
+            rt_frame_end();
+            request.waiting_for_frame = true;
+            rt_frame_end();
+            request.waiting_for_frame = false;
+            RtStats stats{};
+            rt_get_stats(&stats);
+            rt_stop();
+            expect(stats.backpressure_waits > 0, "the emulator waits for the render thread at frame end");
+            expect(request.answered && request.answered_in_frame, "the window answers the render thread while frame end waits");
+            MSG queued;
+            expect(PeekMessageW(&queued, window, kQueuedEvent, kQueuedEvent, PM_REMOVE) != FALSE,
+                   "normal window events stay queued for the event loop");
+        }
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        DestroyWindow(window);
+    }
+    UnregisterClassW(window_class.lpszClassName, window_class.hInstance);
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -186,6 +269,9 @@ int main() {
     sleep_and_wake_stress();
     frame_ends_and_syncs_hand_over_the_rest();
     a_shrunk_record_gives_back_its_room();
+#ifdef _WIN32
+    a_frame_wait_serves_the_windows_request();
+#endif
     if (g_failures) return 1;
     std::cout << "render thread core: PASS\n";
     return 0;

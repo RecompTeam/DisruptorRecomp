@@ -40,6 +40,7 @@ typedef struct GpuTemporalMeshNode {
 typedef struct GpuTemporalMeshWorkspace {
     GpuTemporalMeshNode *nodes;
     int node_capacity;
+    GpuTemporalBuffer arrays, pair_tables, reverse_index;
 } GpuTemporalMeshWorkspace;
 
 /* Rigid camera motion maps a current corner to its previous screen position by a ratio of linear forms in (x, y, 1, 1/depth). */
@@ -686,10 +687,10 @@ static inline int gpu_temporal_fog_twins(GpuTemporalTwinEntry *faces, unsigned m
 
 /* trusted: 1 may vote for the camera, 2 a twin under a second shift (moving object), 3 a rider. With twins, a modelled
  * face without one has no previous self. `shift` carries the last interval's in and this one's out. */
-static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int prev_n,
+static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle *prev, int prev_n,
                                           const GpuTemporalTriangle *curr, int curr_n,
                                           const int *matches, int *pairs, int *trusted,
-                                          int *shift, const int *fog_shift) {
+                                          int *shift, const int *fog_shift, GpuTemporalBuffer *storage) {
     typedef struct { uint64_t material; int before, now, index, used; } Entry;
     static const int zero[3] = {0, 0, 0};
     Entry *table;
@@ -703,9 +704,12 @@ static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int p
     }
     while (mask < (unsigned)(prev_n + curr_n) * 2u) mask <<= 1;
     while (face_mask < (unsigned)prev_n * 2u) face_mask <<= 1;
-    table = (Entry *)calloc((size_t)mask, sizeof(*table));
-    faces = (GpuTemporalTwinEntry *)calloc((size_t)face_mask, sizeof(*faces));
-    if (!table || !faces) { free(table); free(faces); return 0; }
+    const size_t table_bytes = (size_t)mask * sizeof(*table);
+    const size_t bytes = table_bytes + (size_t)face_mask * sizeof(*faces);
+    table = (Entry *)gpu_temporal_reserve(storage, bytes);
+    if (!table) return 0;
+    memset(table, 0, bytes);
+    faces = (GpuTemporalTwinEntry *)((char *)table + table_bytes);
     --mask;
     --face_mask;
     for (int pass = 0; pass < 3; ++pass) {
@@ -732,7 +736,6 @@ static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int p
             else ++table[slot].now;
         }
     }
-    free(table);
 
     gpu_temporal_twin_index(faces, face_mask, prev, prev_n);
     candidate_count = gpu_temporal_twin_candidates(prev, prev_n, curr, curr_n, pairs, candidates);
@@ -821,8 +824,17 @@ static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int p
     }
     best_twins += gpu_temporal_fog_twins(faces, face_mask, prev, prev_n, curr, curr_n, pairs, trusted,
                                         shift, best_twins, fog_shift);
-    free(faces);
     return best_twins;
+}
+
+static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int prev_n,
+        const GpuTemporalTriangle *curr, int curr_n, const int *matches, int *pairs, int *trusted,
+        int *shift, const int *fog_shift) {
+    GpuTemporalBuffer storage = {0};
+    int twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted,
+                                                      shift, fog_shift, &storage);
+    free(storage.data);
+    return twins;
 }
 
 #define GPU_TEMPORAL_SPRITE_DEPTH_RATIO 0.75
@@ -1320,6 +1332,8 @@ static inline int gpu_temporal_mesh_prepare_scene(
         GpuTemporalMeshStats *stats,
         GpuTemporalTriangle *departed_from, GpuTemporalTriangle *departed_to, int *departed,
         GpuTemporalCamera *prior, GpuTemporalMeshWorkspace *workspace, const int *fog_shift) {
+    GpuTemporalMeshWorkspace local = {0};
+    GpuTemporalMeshWorkspace *work = workspace ? workspace : &local;
     GpuTemporalMeshNode *nodes = NULL;
     uint64_t *major = NULL, *minor = NULL;
     int *order = NULL, *spare = NULL;
@@ -1347,29 +1361,27 @@ static inline int gpu_temporal_mesh_prepare_scene(
         curr_n > GPU_TEMPORAL_MAX_TRIANGLES ||
         prev_n > GPU_TEMPORAL_MAX_TRIANGLES) return 0;
     vertex_count = curr_n * 3;
-    if (workspace) {
-        if (vertex_count > workspace->node_capacity) {
-            GpuTemporalMeshNode *grown = (GpuTemporalMeshNode *)malloc((size_t)vertex_count * sizeof(*grown));
-            if (!grown) return 0;
-            free(workspace->nodes);
-            workspace->nodes = grown;
-            workspace->node_capacity = vertex_count;
-        }
-        nodes = workspace->nodes;
-        memset(nodes, 0, (size_t)vertex_count * sizeof(*nodes));
-    } else {
-        nodes = (GpuTemporalMeshNode *)calloc((size_t)vertex_count, sizeof(*nodes));
+    if (vertex_count > work->node_capacity) {
+        nodes = (GpuTemporalMeshNode *)realloc(work->nodes, (size_t)vertex_count * sizeof(*nodes));
+        if (!nodes) return 0;
+        work->nodes = nodes;
+        work->node_capacity = vertex_count;
     }
-    major = (uint64_t *)malloc((size_t)vertex_count * (2 * sizeof(*major) + 2 * sizeof(*order)));
-    edges =(GpuTemporalMeshEdge *)malloc((size_t)vertex_count * sizeof(*edges));
-    faces = (GpuTemporalMeshFace *)calloc((size_t)curr_n, sizeof(*faces));
-    queue = (int *)malloc((size_t)curr_n * sizeof(*queue));
-    links = (GpuTemporalMeshLink *)malloc((size_t)vertex_count * 2 * sizeof(*links));
-    reverse = (int *)malloc((size_t)prev_n * sizeof(*reverse));
-    pairs = (int *)malloc((size_t)curr_n * sizeof(*pairs));
-    trusted = (int *)malloc((size_t)curr_n * sizeof(*trusted));
-    if (!nodes || !major || !edges || !faces || !queue || !links || !reverse || !pairs ||
-        !trusted) goto cleanup;
+    nodes = work->nodes;
+    memset(nodes, 0, (size_t)vertex_count * sizeof(*nodes));
+    const size_t keys_bytes = (size_t)vertex_count * (2 * sizeof(*major) + 2 * sizeof(*order));
+    const size_t bytes = keys_bytes + (size_t)vertex_count * (sizeof(*edges) + 2 * sizeof(*links)) +
+                         (size_t)curr_n * (sizeof(*faces) + 3 * sizeof(int)) + (size_t)prev_n * sizeof(int);
+    major = (uint64_t *)gpu_temporal_reserve(&work->arrays, bytes);
+    if (!major) goto cleanup;
+    edges = (GpuTemporalMeshEdge *)((char *)major + keys_bytes);
+    links = (GpuTemporalMeshLink *)(edges + vertex_count);
+    faces = (GpuTemporalMeshFace *)(links + 2 * vertex_count);
+    memset(faces, 0, (size_t)curr_n * sizeof(*faces));
+    queue = (int *)(faces + curr_n);
+    pairs = queue + curr_n;
+    trusted = pairs + curr_n;
+    reverse = trusted + curr_n;
     minor = major + vertex_count;
     order = (int *)(minor + vertex_count);
     spare = order + vertex_count;
@@ -1407,7 +1419,8 @@ static inline int gpu_temporal_mesh_prepare_scene(
     }
 
     if (prior) memcpy(shift, prior->shift, sizeof(shift));
-    twins = gpu_temporal_mesh_pairs(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift);
+    twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift,
+                                                 &work->pair_tables);
     gpu_temporal_mesh_sort(major, minor, order, spare, point_count);
     /* The world goes by a rider: a corner of one that meets a corner of the other is not welded to it. */
     for (int point = 0, last[2] = {-1, -1}; point < point_count; ++point) {
@@ -1779,15 +1792,11 @@ cleanup:
     gpu_temporal_face_index_free(&prev_faces);
     gpu_temporal_face_index_free(&curr_faces);
     free(corners);
-    free(trusted);
-    free(pairs);
-    free(reverse);
-    free(links);
-    free(queue);
-    free(faces);
-    free(edges);
-    free(major);
-    if (!workspace) free(nodes);
+    if (!workspace) {
+        free(local.nodes);
+        free(local.arrays.data);
+        free(local.pair_tables.data);
+    }
     return moving_triangles;
 }
 

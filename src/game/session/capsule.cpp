@@ -3,6 +3,7 @@
 /* PSX_DISRUPTOR_CAPSULE_RECORD=<frames> is the key for a script: two seconds in, it records that many frames and ends the run. */
 /* PSX_DISRUPTOR_CAPSULE_FROM_BOOT=1 records from the first VBlank with no state, and replays such a capsule from power-on. */
 /* Measured: a loaded state takes its interrupts a few instructions apart, so one frame in four differs in a few bytes, nine in a row at most. */
+#include "game/settings/snapshot_compat.h"
 #include "game/session/capsule.h"
 #include "game/input/baton_choice.h"
 #include "game/input/weapon_list.h"
@@ -765,7 +766,7 @@ void store_recording(const char *why) {
     char about[512];
     std::snprintf(about, sizeof(about),
                   "frames = %zu\ncodegen_hash = \"0x%08X\"\nentry_pc = \"0x%08X\"\nended = \"%s\"\npresented = %zu\nlost = %u\nmarks = %zu\nfrom_boot = %s\n",
-                  capsule.recorded.size(), static_cast<unsigned>(PSX_OVERLAY_CODEGEN_HASH), static_cast<unsigned>(capsule.entry), why,
+                  capsule.recorded.size(), static_cast<unsigned>(disruptor_state_codegen_hash(PSX_OVERLAY_CODEGEN_HASH)), static_cast<unsigned>(capsule.entry), why,
                   capsule.shown.size(), capsule.shown_lost, capsule.marks.size(), capsule.from_boot ? "true" : "false");
     std::string note = about;
     if (capsule.aspect[0] != 0u && capsule.aspect[1] != 0u)

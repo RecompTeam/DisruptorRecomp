@@ -1,5 +1,5 @@
 diff --git a/runtime/src/iso_reader_c.cpp b/runtime/src/iso_reader_c.cpp
-index f26415c9d3ab7f8de6a08794934e00c19856b8db..bbfeca8d28b00fa24cfcd26b9d32915f08aef42e 100644
+index f26415c9d3ab7f8de6a08794934e00c19856b8db..b82821b8ad240cf3c2b11908d92c3de262d6252a 100644
 --- a/runtime/src/iso_reader_c.cpp
 +++ b/runtime/src/iso_reader_c.cpp
 @@ -4,11 +4,26 @@
@@ -29,7 +29,7 @@ index f26415c9d3ab7f8de6a08794934e00c19856b8db..bbfeca8d28b00fa24cfcd26b9d32915f
  
  extern "C" {
  
-@@ -18,14 +33,43 @@
+@@ -18,28 +33,91 @@
          delete reader;
          return nullptr;
      }
@@ -74,7 +74,28 @@ index f26415c9d3ab7f8de6a08794934e00c19856b8db..bbfeca8d28b00fa24cfcd26b9d32915f
      host_span_end(HSPAN_DISC_READ, span_t0, lba);   /* a stalled disk shows here, not as an unexplained frame */
      if (!read_ok) return 0;
      mod_runtime_patch_disc_sector(lba, 0, buffer, 2048);
-@@ -36,7 +80,9 @@
+     return 1;
+ }
+ 
++static uint32_t iso_read_user_run(void* handle, uint32_t lba, uint32_t count, uint8_t* out) {
++    if (!handle || !out || count < 2 || overlaid(handle)) return 0;
++    const uint32_t extent = mod_runtime_disc_extent_start();
++    if (extent && lba >= extent) return 0;
++    if (extent) count = std::min(count, extent - lba);
++    constexpr uint32_t sectors = 16;
++    uint8_t raw[sectors * 2352];
++    const uint64_t start = host_span_begin();
++    const auto got = static_cast<PS1::ISOReader*>(handle)->ReadStoredRawRun(lba, std::min(count, sectors), raw);
++    host_span_end(HSPAN_DISC_READ, start, lba);
++    for (uint32_t i = 0; i < got; ++i) {
++        uint8_t *sector = raw + i * 2352u;
++        mod_runtime_patch_disc_sector(lba + i, 1, sector, 2352);
++        std::memcpy(out + i * 2048u, sector + 24, 2048);
++    }
++    return got;
++}
++
+ int iso_read_raw_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
      if (!handle || !buffer || size < 2352) return 0;
      auto* reader = static_cast<PS1::ISOReader*>(handle);
      const uint64_t span_t0 = host_span_begin();
@@ -85,7 +106,24 @@ index f26415c9d3ab7f8de6a08794934e00c19856b8db..bbfeca8d28b00fa24cfcd26b9d32915f
      host_span_end(HSPAN_DISC_READ, span_t0, lba);
      if (!read_ok) return 0;
      mod_runtime_patch_disc_sector(lba, 1, buffer, 2352);
-@@ -76,8 +122,8 @@
++    return 1;
++}
++
++int iso_read_user_sectors(void *handle, uint32_t lba, uint32_t count, uint8_t *out) {
++    if (!handle || !out) return 0;
++    uint8_t raw[2352];
++    for (uint32_t i = 0; i < count;) {
++        uint8_t *user = out + static_cast<size_t>(i) * 2048u;
++        const uint32_t run = iso_read_user_run(handle, lba + i, count - i, user);
++        if (run) { i += run; continue; }
++        if (iso_read_raw_sector(handle, lba + i, raw, sizeof raw)) std::memcpy(user, raw + 24, 2048);
++        else if (!iso_read_sector(handle, lba + i, user, 2048)) return 0;
++        ++i;
++    }
+     return 1;
+ }
+ 
+@@ -76,8 +154,8 @@
  
  uint32_t iso_sector_count(void* handle) {
      if (!handle) return 0;
@@ -96,7 +134,7 @@ index f26415c9d3ab7f8de6a08794934e00c19856b8db..bbfeca8d28b00fa24cfcd26b9d32915f
  }
  
  /* CD-track TOC accessors (multi-track / CD-DA support). track is 1-based. */
-@@ -106,6 +152,9 @@
+@@ -106,6 +184,9 @@
  
  void iso_close(void* handle) {
      if (!handle) return;

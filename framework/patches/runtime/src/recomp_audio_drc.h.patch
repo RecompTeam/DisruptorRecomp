@@ -1,5 +1,5 @@
 diff --git a/runtime/src/recomp_audio_drc.h b/runtime/src/recomp_audio_drc.h
-index f464f01ffd71dd808d17afe0cb162e2de481574b..aa030596c84dd3f8822ff5da1788298855fd99bd 100644
+index f464f01ffd71dd808d17afe0cb162e2de481574b..f84129268e0d063fd20cb601d09f3f7356bc968a 100644
 --- a/runtime/src/recomp_audio_drc.h
 +++ b/runtime/src/recomp_audio_drc.h
 @@ -56,7 +56,7 @@
@@ -61,7 +61,33 @@ index f464f01ffd71dd808d17afe0cb162e2de481574b..aa030596c84dd3f8822ff5da17882988
      b->err_lp = b->corr = b->corr_i = 0.0;
      b->cur_step = b->cfg.source_rate / b->cfg.host_rate;
  }
-@@ -356,8 +379,14 @@
+@@ -342,12 +365,19 @@
+             int phase = (int)(fr * b->cfg.phases);
+             if (phase >= b->cfg.phases) phase = b->cfg.phases - 1;
+             const float *cz = b->coeffs + (size_t)phase * b->cfg.taps;
+-            for (int k = 0; k < b->cfg.taps; ++k) {
+-                int64_t m = i - b->half + 1 + k;
+-                const float *sl = b->ring + (m % b->cap) * ch;
+-                float w = cz[k];
+-                s[0] += w * sl[0];
+-                if (ch == 2) s[1] += w * sl[1];
++            int64_t offset = (i - b->half + 1) % b->cap;
++            int k = 0;
++            while (k < b->cfg.taps) {
++                const int remaining = b->cfg.taps - k;
++                const int run = b->cap - offset < remaining ? (int)(b->cap - offset) : remaining;
++                const int end = k + run;
++                const float *sl = b->ring + offset * ch;
++                for (; k < end; ++k, sl += ch) {
++                    const float w = cz[k];
++                    s[0] += w * sl[0];
++                    if (ch == 2) s[1] += w * sl[1];
++                }
++                offset = 0;
+             }
+             b->last_out[0] = s[0];
+             if (ch == 2) b->last_out[1] = s[1];
+@@ -356,8 +386,14 @@
              /* underrun / not yet primed: hold last sample, let gain fade it out */
              s[0] = b->last_out[0];
              if (ch == 2) s[1] = b->last_out[1];

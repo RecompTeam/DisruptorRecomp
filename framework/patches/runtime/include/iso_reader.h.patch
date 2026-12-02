@@ -1,0 +1,14 @@
+diff --git a/runtime/include/iso_reader.h b/runtime/include/iso_reader.h
+index 7737d49442cfc3eb6c0af81b9417186edd58a021..294a25bab5e0baba6f079ce3c768b80d139e4b6d 100644
+--- a/runtime/include/iso_reader.h
++++ b/runtime/include/iso_reader.h
+@@ -141,6 +141,9 @@
+      */
+     bool ReadRawSector(uint32_t lba, uint8_t* buffer);
+ 
++    // Returns the number of complete raw sectors from one stored BIN span, or zero for the ordinary sector path.
++    uint32_t ReadStoredRawRun(uint32_t lba, uint32_t count, uint8_t* output);
++
+     /**
+      * Read generated or SBI-replacement subchannel Q for a disc LBA.
+      * SBI records intentionally carry invalid CRC data; valid is false for

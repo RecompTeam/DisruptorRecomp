@@ -1,8 +1,24 @@
 diff --git a/runtime/include/psx_native_span.h b/runtime/include/psx_native_span.h
-index c3e54247860cff2028edd4ab8c74ba09e5570fbd..af9997fcd40d0b15ac94905ec6d05ccb4c0f3aec 100644
+index c3e54247860cff2028edd4ab8c74ba09e5570fbd..a4cd88bfa724bdc3070bc021c1267148d9834345 100644
 --- a/runtime/include/psx_native_span.h
 +++ b/runtime/include/psx_native_span.h
-@@ -70,6 +70,10 @@
+@@ -12,6 +12,15 @@
+ #if defined(PSX_NATIVE_CPU_SPANS) && PSX_NATIVE_CPU_SPANS
+ #if defined(PSX_COSIM)
+ #error Native CPU spans cannot be used by a faithful cycle oracle
++#endif
++
++#if defined(PSX_ENABLE_BLOCK_CYCLES) && !defined(PSX_OVERLAY_DLL_BUILD) && defined(PSX_COMBINED_GAME_EDGES)
++#ifdef __cplusplus
++extern "C"
++#endif
++void psx_compiled_interrupt_edge(CPUState *cpu, uint32_t resume_pc);
++#define PSX_GAME_IRQ_EDGE psx_compiled_interrupt_edge
++#define PSX_GAME_EDGE_FLUSH() ((void)0)
+ #endif
+ 
+ static inline void psx_native_span_charge(uint32_t cycles) {
+@@ -70,6 +79,10 @@
   * reference/interpreter ABI untouched. This header never enters runtime TUs.
   */
  #define psx_cyc_step(cpu, deps) ((void)(cpu), (void)(deps))

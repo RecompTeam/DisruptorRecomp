@@ -1,5 +1,5 @@
 diff --git a/recompiler/src/code_generator.cpp b/recompiler/src/code_generator.cpp
-index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f99d66beca 100644
+index f9ccf79ff38fd915386a22213bacd943bf362050..3897fbbc5ebf490c7d98e9c443fa53cc81adf135 100644
 --- a/recompiler/src/code_generator.cpp
 +++ b/recompiler/src/code_generator.cpp
 @@ -12,13 +12,333 @@
@@ -336,7 +336,27 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
  
  /* Reserved MIPS-II branch-likely words often appear when discovery sweeps
   * ASCII/data as code. Emit the RI raise every time (faithfulness), but do not
-@@ -835,6 +1155,66 @@
+@@ -179,15 +499,14 @@
+ 
+ std::string CodeGenerator::emit_interrupt_check(uint32_t resume_pc,
+                                                 const std::string& indent) const {
+-    return std::string("#ifdef PSX_ENABLE_BLOCK_CYCLES\n") + indent +
+-           "psx_cyc_bb_defer_flush();\n#endif\n" + indent +
+-           fmt::format("psx_check_interrupts_at(cpu, 0x{:08X}u);\n", runtime_pc(resume_pc));
++    return "#ifdef PSX_ENABLE_BLOCK_CYCLES\n" + indent + "PSX_GAME_EDGE_FLUSH();\n#endif\n" + indent +
++           fmt::format("PSX_GAME_IRQ_EDGE(cpu, 0x{:08X}u);\n", runtime_pc(resume_pc));
+ }
+ 
+ std::string CodeGenerator::emit_interrupt_check_expr(const std::string& resume_pc_expr,
+                                                      const std::string& indent) const {
+-    return std::string("#ifdef PSX_ENABLE_BLOCK_CYCLES\n") + indent +
+-           "psx_cyc_bb_defer_flush();\n#endif\n" + indent +
++    // Device work in the flush may change the register from which the resume PC is read.
++    return "#ifdef PSX_ENABLE_BLOCK_CYCLES\n" + indent + "psx_cyc_bb_defer_flush();\n#endif\n" + indent +
+            fmt::format("psx_check_interrupts_at(cpu, {});\n", resume_pc_expr);
+ }
+ 
+@@ -835,6 +1154,66 @@
                                 reg_name(rs), addr, cmp, reg_name(rs), cmp);
          return "";
      };
@@ -403,7 +423,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
  
      // REGIMM branches. R3000A hardware decodes EVERY rt value here, not just
      // the four assembler mnemonics: the branch sense is rt bit 0 (0 = bltz,
-@@ -1039,6 +1419,89 @@
+@@ -1039,6 +1418,89 @@
  
      std::string code;
  
@@ -493,7 +513,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      // Full-word-guarded terrain-frustum half-angle constants. Scaling the
      // tangent is the geometric counterpart of widening the horizontal
      // projection; adding screen pixels directly to 12-bit angle units is not.
-@@ -1067,6 +1530,67 @@
+@@ -1067,6 +1529,67 @@
              "{} = psx_ws_angle_widen({}u);"
              "  /* aspect-scaled terrain frustum half-angle */{}",
              reg_name(dst), (uint32_t)vanilla, comment);
@@ -561,7 +581,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      }
  
      for (const auto& site : config_.ws_signed_x_bound_sites) {
-@@ -1344,6 +1868,76 @@
+@@ -1344,6 +1867,76 @@
      // same address holds different code across scene variants, so a mismatch is
      // expected — apply the transform only where the bytes match, else fall
      // through to the vanilla translation (see CodeGenConfig::overlay_mode).
@@ -638,7 +658,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      if (config_.ws_cull_bias_sites.count(addr) ||
          config_.ws_cull_bias_lower_sites.count(addr)) {
          if (opcode == 0x08 || opcode == 0x09) {  // addi / addiu
-@@ -1683,11 +2277,15 @@
+@@ -1683,11 +2276,15 @@
          }
          // Overlay variant at the same address: leave nonmatching code unchanged.
      }
@@ -659,7 +679,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      if (config_.ws_backdrop_x_sites.count(addr)) {
          if (opcode == 0x29) {  // sh
              uint32_t rs = get_rs(instr), rt = get_rt(instr);
-@@ -1701,9 +2299,16 @@
+@@ -1701,9 +2298,16 @@
                                     reg_name(rs), reg_name(rt), comment);
              return store_pc + fmt::format("psx_store_cycle_barrier(); cpu->write_half({} + {}, (uint16_t)psx_ws_backdrop_x((int16_t){}));{}",
                                 reg_name(rs), offset, reg_name(rt), comment);
@@ -677,7 +697,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
              std::exit(1);
          }
          // overlay variant: addr is different code here — fall through to vanilla.
-@@ -1958,10 +2563,24 @@
+@@ -1958,10 +2562,24 @@
                      const std::string gte_read = fmt::format(
                          "\n#ifdef PSX_ENABLE_BLOCK_CYCLES\n    psx_gte_read(cpu, {});\n#endif\n    ", rt);
                      if (cop_op == 0x00) { // MFC2 - move from COP2 data
@@ -706,7 +726,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
                          code = gte_read + (rt == 0
                              ? fmt::format("(void){};  /* mfc2 to $zero: read preserved, write discarded */", value)
                              : fmt::format("{} = {};  /* mfc2 */", reg_name(rt), value));
-@@ -1997,7 +2616,35 @@
+@@ -1997,7 +2615,35 @@
              case 0x20: code = translate_lb(instr, memory_addr); break;     // lb
              case 0x21: code = translate_lh(instr, memory_addr); break;     // lh
              case 0x22: code = translate_lwl(instr, memory_addr); break;    // lwl
@@ -743,7 +763,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
              case 0x24: code = translate_lbu(instr, memory_addr); break;    // lbu
              case 0x25: code = translate_lhu(instr, memory_addr); break;    // lhu
              case 0x26: code = translate_lwr(instr, memory_addr); break;    // lwr
-@@ -2009,7 +2656,69 @@
+@@ -2009,7 +2655,69 @@
              case 0x28: code = fmt::format("g_debug_last_store_pc = 0x{:08X}u; ", runtime_pc(addr)) + translate_sb(instr, memory_addr); break;     // sb
              case 0x29: code = fmt::format("g_debug_last_store_pc = 0x{:08X}u; ", runtime_pc(addr)) + translate_sh(instr, memory_addr); break;     // sh
              case 0x2A: code = fmt::format("g_debug_last_store_pc = 0x{:08X}u; ", runtime_pc(addr)) + translate_swl(instr, memory_addr); break;    // swl
@@ -814,7 +834,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
              case 0x2E: code = fmt::format("g_debug_last_store_pc = 0x{:08X}u; ", runtime_pc(addr)) + translate_swr(instr, memory_addr); break;    // swr
              case 0x2F:                                         // CACHE - cache op (no-op for static recomp)
                  code = "/* cache (no-op: static recompilation has no I/D cache) */";
-@@ -2074,6 +2783,49 @@
+@@ -2074,6 +2782,49 @@
          }
      }
  
@@ -864,7 +884,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      PSXRecomp::append_pgxp_hooks(instr, code, memory_addr);
      /* The trailing disassembly comment must not land ON a preprocessor
       * directive line -- it would be swallowed as extra tokens and dropped,
-@@ -2086,6 +2838,278 @@
+@@ -2086,6 +2837,278 @@
          PSXRecomp::emission_ends_on_preprocessor_directive(code))
          return config_.indent + code + "\n" + config_.indent + comment;
      return config_.indent + code + comment;
@@ -1143,7 +1163,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
  }
  
  std::string CodeGenerator::translate_basic_block(
-@@ -2984,7 +4008,15 @@
+@@ -2984,7 +4007,15 @@
          }
      }
  
@@ -1160,7 +1180,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
  }
  
  bool CodeGenerator::func_has_screen_extent_cull(const ControlFlowGraph& cfg) const {
-@@ -3774,6 +4806,13 @@
+@@ -3774,6 +4805,13 @@
      ss << "extern int psx_ws_masked_reject(uint32_t flags, uint32_t mask); /* guarded packed-coordinate reject */\n";
      ss << "extern int psx_ws_nclip_branch(uint32_t pc, uint32_t instr, int32_t mac0, int vanilla);\n";
      ss << "extern int psx_mod_try_function_replacement(CPUState* cpu, uint32_t address);\n";
@@ -1174,7 +1194,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      ss << "extern void psx_datashard_ret(CPUState* cpu);                  /* data-shard capture finalize */\n";
      ss << "extern int  psx_vsync_query_hle_enter(CPUState* cpu, uint32_t func, uint32_t counter_addr, uint32_t gpustat_ptr_addr, uint32_t timer1_ptr_addr, uint32_t timer1_cache_addr);  /* load_accel.c */\n";
      ss << "extern void psx_ws_sprite_tag(CPUState* cpu);  /* widescreen prim tag (gpu.c) */\n";
-@@ -3786,6 +4825,9 @@
+@@ -3786,6 +4824,9 @@
      ss << "extern int  psx_ws_cull_sltiu(uint32_t sx, uint32_t imm);  /* ws auto screen-x cull (gpu.c) */\n";
      ss << "extern int  psx_ws_cull_slti(uint32_t sx, uint32_t imm);   /* ws cull signed right edge (gpu.c) */\n";
      ss << "extern int  psx_ws_cull_slti_lower(uint32_t sx, uint32_t imm); /* ws cull signed lower edge (gpu.c) */\n";
@@ -1184,7 +1204,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      ss << "extern int  psx_ws_cull_bltz(uint32_t v);                  /* ws cull signed left edge (gpu.c) */\n";
      ss << "extern int  psx_ws_cull_bgez(uint32_t v);                  /* ws cull signed left keep (gpu.c) */\n";
      ss << "extern uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w); /* ws cull clip-edge bound load (gpu.c) */\n";
-@@ -3809,7 +4851,10 @@
+@@ -3809,7 +4850,10 @@
          ss << "#include \"ws_cull_edge.h\"\n";
      ss << "extern uint32_t psx_ws_aspect_cone_result(uint32_t site, uint32_t vanilla, uint32_t object, int32_t x, int32_t z, int32_t y); /* aspect-aware participation cone */\n";
      ss << "extern uint32_t psx_ws_angle_widen(uint32_t vanilla); /* aspect-scaled 12-bit terrain-frustum half-angle */\n";
@@ -1195,7 +1215,7 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      ss << "extern int  psx_ws_bg2d_cols(int base);                    /* ws 2D bg tile-loop widen: col count (gpu.c) */\n";
      ss << "extern int  psx_ws_bg2d_startcol(int col, unsigned mask);  /* ws 2D bg tile-loop widen: start tile col (gpu.c) */\n";
      ss << "extern int  psx_ws_bg2d_startx(int x);                     /* ws 2D bg tile-loop widen: start screen-x (gpu.c) */\n";
-@@ -3821,6 +4866,11 @@
+@@ -3821,6 +4865,11 @@
      ss << "extern int  psx_game_option_store(uint32_t addr, int val);  /* persisted OPTION restore-at-init (game_options.c) */\n";
      ss << "extern uint32_t psx_ws_backdrop_value(uint32_t orig, int is_end, int window_cols);  /* ws backdrop preload (gpu.c) */\n";
      ss << "extern void gte_ws_set_suppress(int on);  /* widescreen far-backdrop un-squash (gte.cpp) */\n";
@@ -1207,3 +1227,80 @@ index f9ccf79ff38fd915386a22213bacd943bf362050..fd9779ed3c707d875795fe83be5091f9
      if (!config_.overlay_mode && !config_.draw_distance_clamp_sites.empty())
          ss << "extern uint32_t g_psx_draw_distance_clamp;  /* [[draw_distance.clamp]] switch (draw_distance.c) */\n";
      ss << "extern uint32_t g_debug_last_store_pc;  /* exact PC of the executing SW/SH/SB — wtrace/readtrace producer attribution (debug_server.c) */\n\n";
+@@ -3926,6 +4975,7 @@
+     const std::vector<Function>& functions,
+     const std::map<uint32_t, ControlFlowGraph>& cfgs) {
+ 
++    generate_bodies(functions, cfgs);
+     std::stringstream ss;
+ 
+     // File header
+@@ -3934,10 +4984,31 @@
+     // Include the generic PSX runtime header.
+     // This provides CPUState, GTE/trap declarations, and call_by_address().
+     ss << "#include \"psx_runtime.h\"\n\n";
+-    ss << "#include \"psx_native_span.h\"\n\n";
++    ss << game_edge_preamble;
+     emit_runtime_externs(ss);
+     emit_unaligned_helpers(ss, /*as_inline=*/false);
+ 
++    // Forward declarations for all functions
++    if (!last_gen_funcs_.empty()) {
++        ss << "/* Forward declarations */\n";
++        for (const auto& gen_func : last_gen_funcs_) {
++            ss << gen_func.signature << ";\n";
++        }
++        for (const auto& decl : alias_body_decls_) ss << decl << ";\n";
++        ss << "\n";
++    }
++
++    // Function definitions
++    for (const auto& gen_func : last_gen_funcs_) {
++        ss << gen_func.full_code << "\n";
++    }
++
++    return ss.str();
++}
++
++void CodeGenerator::generate_bodies(
++    const std::vector<Function>& functions,
++    const std::map<uint32_t, ControlFlowGraph>& cfgs) {
+     // Make mutable copies for potential function splitting
+     std::vector<Function> functions_mut(functions);
+     std::map<uint32_t, ControlFlowGraph> cfgs_mut(cfgs);
+@@ -4146,26 +5217,7 @@
+     set_known_functions(known_addrs);
+ 
+     // Generate all functions first (to collect names)
+-    auto gen_funcs = generate_all_functions(functions_mut, cfgs_mut);
+-
+-    // Forward declarations for all functions
+-    if (!gen_funcs.empty()) {
+-        ss << "/* Forward declarations */\n";
+-        for (const auto& gen_func : gen_funcs) {
+-            ss << gen_func.signature << ";\n";
+-        }
+-        for (const auto& decl : alias_body_decls_) ss << decl << ";\n";
+-        ss << "\n";
+-    }
+-
+-    // Function definitions
+-    for (const auto& gen_func : gen_funcs) {
+-        ss << gen_func.full_code << "\n";
+-    }
+-
+-    // Stash for the split-shard writer (main_psx); copy is intentional so the
+-    // caller can consume it after generate_file() returns the monolith text.
+-    last_gen_funcs_ = gen_funcs;
++    last_gen_funcs_ = generate_all_functions(functions_mut, cfgs_mut);
+ 
+     // Preserve the exact post-split CFG inventory used by the emitted C. The
+     // dispatch generator consumes this so synthesized fallthrough functions
+@@ -4174,7 +5226,6 @@
+     last_functions_ = std::move(functions_mut);
+     last_cfgs_ = std::move(cfgs_mut);
+ 
+-    return ss.str();
+ }
+ 
+ std::string CodeGenerator::generate_ranges_manifest(

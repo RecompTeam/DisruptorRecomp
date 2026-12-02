@@ -265,7 +265,7 @@ require(
     and "        if (has_camera && trusted[triangle] >= 2) dynamic = 1;\n" in mesh
     and "        if (trusted && trusted[triangle] >= 2) continue;" in mesh
     and mesh.index(
-        "    twins = gpu_temporal_mesh_pairs(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift);\n"
+        "    twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift,"
     )
     < mesh.index("        const int rides = trusted[corner / 3] == 3;\n"),
     "in an in-between picture riders can share the scene's horizontal shift while following the camera vertically, the pairs "

@@ -1,3 +1,4 @@
+#include "game/settings/snapshot_compat.h"
 #include "game_host.h"
 
 #include "config_loader.h"
@@ -64,10 +65,18 @@ extern "C" int disruptor_stock_frames_save_deferred(void);
 extern "C" int disruptor_grown_quad_sources(uint32_t command_address, const uint32_t *packet, uint32_t source_address[4],
                                             uint32_t source_word[4]);
 
+static constexpr std::string_view frame_pipeline = "704b844b0e41685f6383304663bbe89e2c41b12ca9a78f5e86aff35eaff99b15";
+// The SPU's new group-state trailer accepts the previous native snapshot wire.
+static constexpr std::string_view drain_audio_pipeline = "198cbc4ad18127a860cb9dadc37776736f9e1de235be35eba02f4d913ed57f8e";
+extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
+extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {
+    return (execution_id == frame_pipeline || execution_id == drain_audio_pipeline) ? 0x401149ddu : cookie;
+}
+
 extern "C" uint32_t psx_game_snapshot_compatible_execution_cookie(const char *execution_id) {
     // The Blast projection tags live outside the serialized machine state.
     constexpr std::string_view blast_projection = "401149dd842dbe135e819f256e1b9ea54d21e3e199c6441ab3ce876f3764c3ec";
-    return execution_id == blast_projection ? 0x0b905921u : 0u;
+    return (execution_id == blast_projection || execution_id == frame_pipeline || execution_id == drain_audio_pipeline) ? 0x0b905921u : 0u;
 }
 
 std::filesystem::path psx_game_user_folder(const std::filesystem::path &program, std::string &problem) {

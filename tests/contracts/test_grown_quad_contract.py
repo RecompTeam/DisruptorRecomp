@@ -83,7 +83,8 @@ require(
     "a grown quad must resolve each corner through the address and the word of the first packet's corner",
 )
 require(
-    "            if (!grown && gp0_source_word_address(indices[i], &identity_addr))\n" in gpu,
+    "            if (!grown && s_packet_corners[i].exact) s_precise_vertex_identity[i] = s_packet_corners[i].identity;\n"
+    in gpu,
     "a grown corner must not take the model identity of the corner it was pushed away from",
 )
 

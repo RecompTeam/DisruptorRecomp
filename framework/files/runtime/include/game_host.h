@@ -23,6 +23,11 @@ bool psx_game_settings_loaded(const PSXRecompV4::UserSettings &settings);
 extern "C" {
 #endif
 
+uint32_t psx_game_state_codegen_hash(uint32_t hash);
+uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie);
+uint32_t psx_game_snapshot_compatible_execution_cookie(const char *execution_id);
+const uint8_t *psx_level_cache_ram(void);
+
 /* Called when the disc's serial is known, `length` characters of it. 0 stops the start. */
 int psx_game_configure(const char *game_id, size_t length);
 /* Called after a session's packages are activated, `netplay` nonzero for a netplay session: why it cannot start, or NULL. */
@@ -68,6 +73,8 @@ void psx_game_after_input(void);
 int psx_game_blank_display(void);
 /* The SPU's stereo output at `rate`, on the main thread, before any fade, gain or resampling: to change in place. */
 void psx_game_audio_output(int16_t *stereo, int frames, int rate);
+/* Hardware voice belongs to the title's shared-volume sound group, queried at KEYON and after loading a state. */
+int psx_game_audio_group_voice(unsigned voice, uint32_t sample_address);
 /* Nonzero when a 24-bit frame, a movie's, is to be cleaned of its blocks and scaled smoothly. Asked at every present. */
 int psx_game_smooth_movies(void);
 /* Nonzero when a movie's active scanout should cover the visible window. */

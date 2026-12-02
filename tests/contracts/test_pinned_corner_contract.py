@@ -74,7 +74,7 @@ require(
     and lookup.index("return GTE_PRECISION_LOOKUP_ZERO_DEPTH;") < lookup.index("stored.saturated"),
     "a saturated projection must be refused unless the game pinned it and an exact divide placed it, and never without a depth",
 )
-load = body(gte, 'extern "C" GtePrecisionLookupResult gte_precision_load_word_ex(')
+load = body(gte, "static bool precision_screen_point(")
 require(
     "    const bool exact = projection->clamped && projection->unbounded && precision_unpin();\n"
     "    if (x16) *x16 = exact ? projection->exact_x16 : projection->x16;\n"
@@ -106,7 +106,7 @@ resolve = body(gpu, "static int resolve_precise_vertices(const int *indices, int
 require(
     '#include "gpu_pinned_corner.h"\n' in gpu
     and "    int pinned[4] = {0};\n    const int unpin = gte_precision_unpin_enabled();\n" in resolve
-    and "                pinned[i] = gte_precision_word_clamped(addr, word);\n"
+    and "                pinned[i] = s_packet_corners[i].clamped;\n"
     "                if ((fixed16_integer_floor(precise_x[i]) != raw_x[i] ||\n"
     "                     fixed16_integer_floor(precise_y[i]) != raw_y[i]) &&\n"
     "                    !pinned[i]) {\n"

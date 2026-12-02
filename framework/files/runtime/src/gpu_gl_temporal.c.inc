@@ -30,6 +30,7 @@ typedef struct {
     GpuTemporalTriangle *start, *gone_to; /* the two ends of a departed face's path, see temporal_underlay */
     int *gone;
     GpuTemporalMeshStats mesh_stats;
+    GpuTemporalCachedIndex match_index;
     TemporalCommand *commands;
     int *matches;
     int nv, nt, nc, active, bad, clear_y, clear_h, width, height, scale;
@@ -257,6 +258,7 @@ static void temporal_begin(GLuint fbo, int y, int h, uint16_t color, NightView s
     s->capture_fbo=fbo;
     s->active = 0;
     if (!temporal_recording() || !temporal_allocate(s)) return;
+    s->match_index.count = 0;
     s->active = 1; s->bad = 0; s->nv = s->nt = s->nc = 0;
     s->static_fog_origin_state = 0;
     s->backdrop = 0; s->backdrop_back = 0.0f; s->sky_known = 0; s->sky_frame[3] = 0.0f;
@@ -573,6 +575,7 @@ static void temporal_dump_mesh(void) {
 /* What a captured scene is matched against: the current scene as the capture found it. */
 typedef struct {
     int ok;
+    GpuTemporalCachedIndex *match_index;
     const GpuTemporalTriangle *triangles;
     int nt;
     GpuTemporalCamera camera;
@@ -623,6 +626,7 @@ static void temporal_against(const TemporalScene *s, int w, int h, TemporalAgain
     a->ok=s_temp_curr.active && s_temp_curr.width==w && s_temp_curr.height==h &&
           s_temp_curr.scale==s_scale && s_temp_curr.tint==s->tint &&
           s_temp_curr.focal_x==s->focal_x && s_temp_curr.focal_y==s->focal_y;
+    a->match_index=&s_temp_curr.match_index;
     a->triangles=s_temp_curr.triangles; a->nt=s_temp_curr.nt;
     a->camera=s_temp_camera;
     a->backdrop=s_temp_curr.backdrop; a->backdrop_origin=s_temp_curr.backdrop_origin; a->sky_shift=s_temp_curr.sky_frame[3];
@@ -647,7 +651,8 @@ static int temporal_static_fog_shift(const TemporalAgainst *previous, const Temp
 static void temporal_match_scene(TemporalScene *s, const TemporalAgainst *a) {
     s->matched_previous=a->ok;
     if (a->ok) {
-        gpu_temporal_match(a->triangles,a->nt,s->triangles,s->nt,s->matches);
+        gpu_temporal_match_cached(a->triangles,a->nt,s->triangles,s->nt,s->matches,
+                                  a->match_index,&s->match_index,&s_temp_mesh_workspace.reverse_index);
         for (int i=0; i<s->nt; ++i)
             if (s->matches[i]>=0) ++s->matched;
         s->camera=a->camera;
@@ -762,6 +767,78 @@ static char *temporal_ordered_shader(const char *source,int location) {
     strcpy(out+written+(source+length-tail-(body+1)),ordered);
     return out;
 }
+enum { TEMP_MOTION_FLOATS = 8 };
+static GLuint s_temp_scene_vbo, s_temp_motion_vbo, s_temp_scene_vaos[2][2];
+static GpuTemporalBuffer s_temp_prepared;
+static uint64_t s_temp_uploaded_scene;
+static int s_temp_stream_failed, s_temp_stream_active, s_temp_stream_reused;
+static GpuTemporalBuffer s_temp_motion;
+static size_t s_temp_motion_offset[TEMP_MAX_COMMANDS];
+
+static void temporal_scene_layouts(void) {
+    if (!p_glBindVertexBuffer || !p_glVertexAttribFormat || !p_glVertexAttribBinding) return;
+    p_glGenBuffers(1, &s_temp_scene_vbo);
+    p_glGenBuffers(1, &s_temp_motion_vbo);
+    const GLint flat[] = {2, 4, 1, 2, 1};
+    for (int split = 0; split < 2; ++split) {
+        p_glGenVertexArrays(2, s_temp_scene_vaos[split]);
+        for (int textured = 0; textured < 2; ++textured) {
+            if (!s_temp_scene_vaos[split][textured]) { s_temp_stream_failed = 1; return; }
+            p_glBindVertexArray(s_temp_scene_vaos[split][textured]);
+            if (textured) p_glBindBuffer(PSXGL_ELEMENT_ARRAY_BUFFER, s_world_depth_indices);
+            GLuint input = 0, motion = 0;
+            for (GLuint i = 0; i < (textured ? 16u : 5u); ++i) {
+                const GLint size = textured ? tex_attribute_sizes[i] : flat[i];
+                const int dynamic = split && (i == 0 || (textured ? i == 1 || (i >= 10 && i <= 12) : i >= 3));
+                p_glVertexAttribFormat(i, size, GL_FLOAT, GL_FALSE, (dynamic ? motion : input) * sizeof(float));
+                p_glVertexAttribBinding(i, dynamic ? 1 : 0);
+                p_glEnableVertexAttribArray(i);
+                input += size;
+                if (dynamic) motion += size;
+            }
+        }
+    }
+    if (!wide_transfer_succeeded()) s_temp_stream_failed = 1;
+}
+
+static int temporal_scene_stream_begin(const TemporalScene *scene) {
+    if (s_mesh_view || !s_temp_scene_vbo || !s_temp_motion_vbo || s_temp_stream_failed) return 0;
+    const size_t bytes = (size_t)scene->nv * TEXV * sizeof(float);
+    if (!gpu_temporal_reserve(&s_temp_prepared, bytes)) return 0;
+    s_temp_stream_reused = s_temp_uploaded_scene == s_temp_published;
+    return 1;
+}
+
+static int temporal_upload_scene_vertices(const TemporalScene *scene) {
+    const float *prepared = (const float *)s_temp_prepared.data;
+    if (!s_temp_stream_reused) {
+        p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_temp_scene_vbo);
+        p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)scene->nv * TEXV * sizeof(float), prepared, PSXGL_STREAM_DRAW);
+    } else {
+        const size_t bytes = (size_t)scene->nv * TEMP_MOTION_FLOATS * sizeof(float);
+        float *motion = (float *)gpu_temporal_reserve(&s_temp_motion, bytes);
+        if (!motion) return 0;
+        size_t used = 0;
+        for (int i = 0; i < scene->nc; ++i) {
+            const TemporalCommand *command = &scene->commands[i];
+            s_temp_motion_offset[i] = used;
+            for (int j = 0; j < command->count; ++j) {
+                const float *vertex = prepared + (size_t)(command->first + j) * TEXV;
+                const int xy = command->textured ? 4 : 2;
+                const int place = command->textured ? 4 : 3;
+                memcpy(motion + used, vertex, xy * sizeof(float));
+                memcpy(motion + used + xy, vertex + (command->textured ? 20 : 7), place * sizeof(float));
+                used += xy + place;
+            }
+        }
+        p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_temp_motion_vbo);
+        p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)used * sizeof(float), motion, PSXGL_STREAM_DRAW);
+    }
+    if (wide_transfer_succeeded()) return 1;
+    s_temp_stream_failed = 1;
+    return 0;
+}
+
 static int temporal_worker_init(void) {
     const char *verify=getenv("PSX_GL_TEMPORAL_VERIFY");
     char *geo_vs=temporal_ordered_shader(GEO_VS,4), *tex_vs=temporal_ordered_shader(TEX_VS,12);
@@ -829,6 +906,7 @@ static int temporal_worker_init(void) {
             p_glEnableVertexAttribArray(15);
         }
     }
+    temporal_scene_layouts();
     p_glBindVertexArray(0); p_glUseProgram(0);
     return 1;
 }
@@ -1110,7 +1188,16 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
     p_glUniform1f(u->xhalf,s->width/2.0f); p_glUniform1f(u->visual,1);
     p_glUniform4f(u->options,0,0,s->tint,s_temp_underlaying ? -1.0f : 0.0f);
     const int first=first_vertex<0 ? 0 : first_vertex;
-    if (first_vertex<0) {
+    if (s_temp_stream_active && !s_temp_underlaying && s == &s_temp_curr && first_vertex < 0) {
+        const ptrdiff_t at = (vertices - (const float *)s_temp_prepared.data) / TEXV;
+        p_glBindVertexArray(s_temp_scene_vaos[s_temp_stream_reused][t]);
+        p_glBindVertexBuffer(0, s_temp_scene_vbo, at * TEXV * sizeof(float), TEXV * sizeof(float));
+        if (s_temp_stream_reused) {
+            const int stride = t ? TEMP_MOTION_FLOATS : 5;
+            const size_t offset = s_temp_motion_offset[c - s->commands] + (size_t)(at - c->first) * stride;
+            p_glBindVertexBuffer(1, s_temp_motion_vbo, (ptrdiff_t)offset * sizeof(float), stride * sizeof(float));
+        }
+    } else if (first_vertex<0) {
         p_glBindVertexArray(s_temp_vao[t]); p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_vbo);
         p_glBufferData(PSXGL_ARRAY_BUFFER,count*TEXV*sizeof(float),vertices,PSXGL_STREAM_DRAW);
     } else p_glBindVertexArray(s_temp_under_vao[t]);
@@ -1473,6 +1560,90 @@ finish:
     s_temp_scene_depth=1; s_temp_underlaying=0;
     s_temp_fade_nearer=1.0f;
 }
+static void temporal_prepare_command(const TemporalScene *s, const TemporalCommand *c, float alpha, int first_world,
+                                     int last_world, float *scratch, int reused) {
+    const int t = c->textured;
+    const float *source = s->vertices + (size_t)c->first * TEXV;
+    if (!reused) {
+        memcpy(scratch, source, (size_t)c->count * TEXV * sizeof(float));
+    } else {
+        for (int j = 0; j < c->count; ++j) {
+            float *v = scratch + j * TEXV;
+            const float *original = source + j * TEXV;
+            memcpy(v, original, (t ? 4u : 2u) * sizeof(float));
+            memcpy(v + (t ? 20 : 7), original + (t ? 20 : 7), (t ? 4u : 3u) * sizeof(float));
+        }
+    }
+    /* The panorama on its way from where it stood a frame earlier. A free edge moves, so does an end carried outward with
+     * the opening the world turns with. An end carried inward slides its texture by the frame's want and that way. */
+    if (t && c->mode==GL_TRIANGLES && s->backdrop) for (int j=0;j+2<c->count;j+=3) {
+        const float moved=(1.0f-alpha)*s->backdrop_back;
+        float *v=&scratch[j*TEXV], low=v[2], high=v[2];
+        if (!(v[19]<-1.5f)) continue;
+        for (int k=1;k<3;++k) { if (v[k*TEXV+2]<low) low=v[k*TEXV+2]; if (v[k*TEXV+2]>high) high=v[k*TEXV+2]; }
+        for (int k=0;k<3;++k) {
+            float *corner=v+k*TEXV;
+            if (corner[19]>-2.5f) { corner[0]=corner[20]=corner[0]+moved; continue; }
+            const int end=corner[19]<-3.5f;
+            const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],
+                                   s->sky_frame[3]+s_temp_sky_moved,corner[27],s->focal_scale);
+            const float room=any ? 1.0e6f : psx_ws_screen_tile_room(corner[2],s->backdrop_column,end);
+            float carried=0.0f;
+            if (end ? moved>0.0f : moved<0.0f) {
+                /* Past the texels its column has beyond the end the tile's texture would stretch. */
+                const float spare=(room-(end ? corner[22] : -corner[22]))*s->backdrop_scale;
+                const float extra=(TEMP_BACKDROP_END_CARRY-1.0f)*fabsf(moved);
+                carried=moved+(moved>0.0f ? 1.0f : -1.0f)*(spare>0.0f ? fminf(extra,spare) : 0.0f);
+            }
+            corner[0]=corner[20]=corner[0]+carried;
+            corner[2]+=psx_ws_screen_tile_slide(0.0f,moved-carried-corner[22]*s->backdrop_scale,s->backdrop_scale,end,
+                                                room,any ? 1.0e6f : high-low>1.0f ? high-low-1.0f : 0.0f);
+            corner[22]=0.0f;
+        }
+    }
+    if (c->mode==GL_TRIANGLES) for (int j=0;j<c->count;j+=3) {
+        int ti=c->first_tri+j/3;
+        const GpuTemporalTriangle *now=&s->triangles[ti];
+        for (int k=0;k<3;++k)
+            scratch[(j+k)*TEXV+(t?23:9)]=
+                now->world && now->depth[k]>0.0f ? temporal_order(now->depth[k])
+                : ti<first_world ? TEMP_ORDER_FAR : TEMP_ORDER_NEAR;
+        /* Under the depth test what has no depth is far, as on the real frames, unless nothing of the world follows it. */
+        if (s_world_depth && (now->world || ti<last_world))
+            for (int k=0;k<3;++k)
+                if (!(now->world && now->depth[k]>0.0f)) scratch[(j+k)*TEXV+(t?23:9)]=TEMP_ORDER_FAR;
+        if (!now->world) continue;
+        if (t && scratch[j*TEXV+19]>3.5f && scratch[j*TEXV+19]<4.5f) {
+            /* A near face's corner comes from where the frame before had the same point of the level, or by the camera: all three or none. */
+            double nx[3], ny[3], weight[3];
+            int carried=s->camera.inliers>=GPU_TEMPORAL_CAMERA_MIN_INLIERS;
+            for (int k=0;k<3 && carried;++k) {
+                const float *v=&scratch[(j+k)*TEXV];
+                carried=gpu_temporal_camera_project_h(&s->camera,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]);
+            }
+            for (int k=0;k<3 && carried;++k) {
+                float *v=&scratch[(j+k)*TEXV], before[3];
+                if (temporal_near_find(s,c->first+j+k,&s_temp_prev,s->camera.shift,1,nx[k],ny[k],weight[k],v[22],before))
+                    psx_near_towards(before,alpha,&v[20]);
+                else psx_near_between(nx[k],ny[k],weight[k],alpha,&v[20]);
+                v[0]=v[20]; v[1]=v[21];
+            }
+            continue;
+        }
+        GpuTemporalTriangle out;
+        gpu_temporal_lerp(&s->from[ti],now,alpha,&out);
+        const int facing=gpu_temporal_mesh_facing(now,&out);
+        for (int k=0;k<3;++k) {
+            float *v=&scratch[(j+k)*TEXV];
+            v[0]=v[t?20:7]=out.x[facing?k:0]; v[1]=v[t?21:8]=out.y[facing?k:0];
+            if (t) v[22]=out.q[k];
+            if (now->depth[k]>0.0f) v[t?23:9]=temporal_order(gpu_temporal_lerp_depth(now,&out,k));
+        }
+    } else for (int j=0;j<c->count;++j)
+        scratch[j*TEXV+9]=c->first_tri<=first_world || (s_world_depth && c->first_tri<=last_world)
+            ? TEMP_ORDER_FAR : TEMP_ORDER_NEAR;
+}
+
 static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     TemporalScene *s=&s_temp_curr;
     int first_world, last_world, underlaid=0;
@@ -1518,97 +1689,39 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     }
     p_glUseProgram(s_temp_tex_prog);
     p_glUniform1f(s_temp_uWaterTick, water_tick);
+    const int prepared = temporal_scene_stream_begin(s);
+    if (prepared) {
+        for (int i = 0; i < s->nc; ++i) {
+            const TemporalCommand *c = &s->commands[i];
+            float *vertices = (float *)s_temp_prepared.data + (size_t)c->first * TEXV;
+            temporal_prepare_command(s, c, alpha, first_world, last_world, vertices, s_temp_stream_reused);
+        }
+        s_temp_stream_active = temporal_upload_scene_vertices(s);
+    }
     int last_mask_test=s->nc-1;
     while (last_mask_test>=0 && !s->commands[last_mask_test].check) --last_mask_test;
     for (int i=0;i<s->nc;++i) {
         TemporalCommand *c=&s->commands[i];
         s_temp_write_psx_mask=i<=last_mask_test;
-        const int t=c->textured;
-        int split=0;
-        memcpy(s_temp_scratch,s->vertices+c->first*TEXV,c->count*TEXV*sizeof(float));
-        /* The panorama on its way from where it stood a frame earlier. A free edge moves, so does an end carried outward with
-         * the opening the world turns with. An end carried inward slides its texture by the frame's want and that way. */
-        if (t && c->mode==GL_TRIANGLES && s->backdrop) for (int j=0;j+2<c->count;j+=3) {
-            const float moved=(1.0f-alpha)*s->backdrop_back;
-            float *v=&s_temp_scratch[j*TEXV], low=v[2], high=v[2];
-            if (!(v[19]<-1.5f)) continue;
-            for (int k=1;k<3;++k) { if (v[k*TEXV+2]<low) low=v[k*TEXV+2]; if (v[k*TEXV+2]>high) high=v[k*TEXV+2]; }
-            for (int k=0;k<3;++k) {
-                float *corner=v+k*TEXV;
-                if (corner[19]>-2.5f) { corner[0]=corner[20]=corner[0]+moved; continue; }
-                const int end=corner[19]<-3.5f;
-                const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12],
-                                       s->sky_frame[3]+s_temp_sky_moved,corner[27],s->focal_scale);
-                const float room=any ? 1.0e6f : psx_ws_screen_tile_room(corner[2],s->backdrop_column,end);
-                float carried=0.0f;
-                if (end ? moved>0.0f : moved<0.0f) {
-                    /* Past the texels its column has beyond the end the tile's texture would stretch. */
-                    const float spare=(room-(end ? corner[22] : -corner[22]))*s->backdrop_scale;
-                    const float extra=(TEMP_BACKDROP_END_CARRY-1.0f)*fabsf(moved);
-                    carried=moved+(moved>0.0f ? 1.0f : -1.0f)*(spare>0.0f ? fminf(extra,spare) : 0.0f);
-                }
-                corner[0]=corner[20]=corner[0]+carried;
-                corner[2]+=psx_ws_screen_tile_slide(0.0f,moved-carried-corner[22]*s->backdrop_scale,s->backdrop_scale,end,
-                                                    room,any ? 1.0e6f : high-low>1.0f ? high-low-1.0f : 0.0f);
-                corner[22]=0.0f;
-            }
-        }
-        if (c->mode==GL_TRIANGLES) for (int j=0;j<c->count;j+=3) {
-            int ti=c->first_tri+j/3;
-            const GpuTemporalTriangle *now=&s->triangles[ti];
-            if (ti==first_world) split=j;
-            for (int k=0;k<3;++k)
-                s_temp_scratch[(j+k)*TEXV+(t?23:9)]=
-                    now->world && now->depth[k]>0.0f ? temporal_order(now->depth[k])
-                    : ti<first_world ? TEMP_ORDER_FAR : TEMP_ORDER_NEAR;
-            /* Under the depth test what has no depth is far, as on the real frames, unless nothing of the world follows it. */
-            if (s_world_depth && (now->world || ti<last_world))
-                for (int k=0;k<3;++k)
-                    if (!(now->world && now->depth[k]>0.0f)) s_temp_scratch[(j+k)*TEXV+(t?23:9)]=TEMP_ORDER_FAR;
-            if (!now->world) continue;
-            if (t && s_temp_scratch[j*TEXV+19]>3.5f && s_temp_scratch[j*TEXV+19]<4.5f) {
-                /* A near face's corner comes from where the frame before had the same point of the level, or by the camera: all three or none. */
-                double nx[3], ny[3], weight[3];
-                int carried=s->camera.inliers>=GPU_TEMPORAL_CAMERA_MIN_INLIERS;
-                for (int k=0;k<3 && carried;++k) {
-                    const float *v=&s_temp_scratch[(j+k)*TEXV];
-                    carried=gpu_temporal_camera_project_h(&s->camera,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]);
-                }
-                for (int k=0;k<3 && carried;++k) {
-                    float *v=&s_temp_scratch[(j+k)*TEXV], before[3];
-                    if (temporal_near_find(s,c->first+j+k,&s_temp_prev,s->camera.shift,1,nx[k],ny[k],weight[k],v[22],before))
-                        psx_near_towards(before,alpha,&v[20]);
-                    else psx_near_between(nx[k],ny[k],weight[k],alpha,&v[20]);
-                    v[0]=v[20]; v[1]=v[21];
-                }
-                continue;
-            }
-            GpuTemporalTriangle out;
-            gpu_temporal_lerp(&s->from[ti],now,alpha,&out);
-            const int facing=gpu_temporal_mesh_facing(now,&out);
-            for (int k=0;k<3;++k) {
-                float *v=&s_temp_scratch[(j+k)*TEXV];
-                v[0]=v[t?20:7]=out.x[facing?k:0]; v[1]=v[t?21:8]=out.y[facing?k:0];
-                if (t) v[22]=out.q[k];
-                if (now->depth[k]>0.0f) v[t?23:9]=temporal_order(gpu_temporal_lerp_depth(now,&out,k));
-            }
-        } else for (int j=0;j<c->count;++j)
-            s_temp_scratch[j*TEXV+9]=c->first_tri<=first_world || (s_world_depth && c->first_tri<=last_world)
-                ? TEMP_ORDER_FAR : TEMP_ORDER_NEAR;
+        float *scratch = prepared ? (float *)s_temp_prepared.data + (size_t)c->first * TEXV : s_temp_scratch;
+        if (!prepared) temporal_prepare_command(s, c, alpha, first_world, last_world, scratch, 0);
         /* Whatever precedes the first world face is the backdrop. */
         if (!underlaid && c->mode==GL_TRIANGLES && c->first_tri<=first_world &&
             first_world<c->first_tri+c->count/3) {
+            const int split = 3 * (first_world - c->first_tri);
             /* The fillers of the whole command go under its backdrop part too, as under the frame loop's whole batch. */
-            s_temp_part=1; temporal_submit(s,c,s->height,s_temp_scratch,c->count); s_temp_part=2;
-            temporal_submit(s,c,s->height,s_temp_scratch,split);
+            s_temp_part=1; temporal_submit(s,c,s->height,scratch,c->count); s_temp_part=2;
+            temporal_submit(s,c,s->height,scratch,split);
             temporal_underlay(alpha,0);
             underlaid=1;
-            temporal_submit(s,c,s->height,s_temp_scratch+split*TEXV,c->count-split);
+            temporal_submit(s,c,s->height,scratch+split*TEXV,c->count-split);
             s_temp_part=0;
             continue;
         }
-        temporal_submit(s,c,s->height,s_temp_scratch,c->count);
+        temporal_submit(s,c,s->height,scratch,c->count);
     }
+    if (s_temp_stream_active) s_temp_uploaded_scene = s_temp_published;
+    s_temp_stream_active = 0;
     /* Departed commands with mask tests are skipped by temporal_underlay. */
     s_temp_write_psx_mask=0;
     if (underlaid && s_world_depth) { s_temp_fill=1; temporal_underlay(alpha,0); s_temp_fill=0; }
@@ -1705,11 +1818,24 @@ static void temporal_release(int context_current) {
      * disappear with the share group; free CPU allocations and texture pools. */
     for (int i=0;i<TEMP_BUILD_SLOTS+2;++i) {
         TemporalScene *s=i<TEMP_BUILD_SLOTS ? &s_temp_build[i] : i==TEMP_BUILD_SLOTS ? &s_temp_prev : &s_temp_curr;
+        free(s->match_index.storage.data);
         free(s->vertices); free(s->triangles); free(s->from); free(s->commands); free(s->matches);
         free(s->start); free(s->gone_to); free(s->gone);
         if (context_current) glDeleteTextures(TEMP_MAX_TEXTURES,s->textures);
         memset(s,0,sizeof(*s));
     }
+    if (context_current && s_temp_scene_vbo) p_glDeleteBuffers(1, &s_temp_scene_vbo);
+    if (context_current && s_temp_motion_vbo) p_glDeleteBuffers(1, &s_temp_motion_vbo);
+    s_temp_scene_vbo = s_temp_motion_vbo = 0;
+    free(s_temp_motion.data);
+    memset(&s_temp_motion, 0, sizeof s_temp_motion);
+    free(s_temp_prepared.data);
+    memset(&s_temp_prepared, 0, sizeof s_temp_prepared);
+    s_temp_stream_failed = s_temp_stream_active = 0;
+    s_temp_uploaded_scene = 0;
+    free(s_temp_mesh_workspace.arrays.data);
+    free(s_temp_mesh_workspace.pair_tables.data);
+    free(s_temp_mesh_workspace.reverse_index.data);
     free(s_temp_mesh_workspace.nodes);
     memset(&s_temp_mesh_workspace,0,sizeof(s_temp_mesh_workspace));
     s_temp_ready=NULL;

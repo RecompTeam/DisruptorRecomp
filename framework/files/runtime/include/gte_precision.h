@@ -56,6 +56,16 @@ typedef struct GtePrecisionView {
     uint16_t focal;
     uint64_t identity; /* as gte_precision_load_identity gives it */
 } GtePrecisionView;
+typedef struct GtePacketCorner {
+    uint64_t identity;
+    uint32_t pose;
+    uint16_t perspective_z;
+    uint8_t clamped, viewed, exact;
+} GtePacketCorner;
+
+/* View and pose can survive rejection of the projected screen point. */
+GtePrecisionLookupResult gte_precision_packet_corner(uint32_t addr, uint32_t packed, int32_t *x16, int32_t *y16,
+                                                      uint16_t *z, GtePrecisionView *view, GtePacketCorner *corner);
 int gte_precision_load_view_word(uint32_t addr, uint32_t packed, GtePrecisionView *view);
 
 /* Retained boolean ABI used by older runtime code and out-of-tree modules. */

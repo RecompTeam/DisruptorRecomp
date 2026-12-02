@@ -144,6 +144,30 @@ void capture(uint32_t pc = kMfc2Pc, uint32_t packed = kPacked) {
     (void)gte_precision_mfc2_pc_read(pc, kMfc2Insn, 14, packed);
 }
 
+bool packet_matches(uint32_t at, uint32_t word) {
+    GtePacketCorner corner{};
+    GtePrecisionView view{}, expected_view{};
+    int32_t x = 0, y = 0, expected_x = 0, expected_y = 0;
+    uint16_t z = 0, expected_z = 0, perspective = 0;
+    const auto result = gte_precision_packet_corner(at, word, &x, &y, &z, &view, &corner);
+    if (result != gte_precision_load_word_ex(at, word, &expected_x, &expected_y, &expected_z) ||
+        x != expected_x || y != expected_y || z != expected_z ||
+        corner.viewed != gte_precision_load_view_word(at, word, &expected_view) ||
+        corner.exact != (result == GTE_PRECISION_LOOKUP_ACCEPTED) || corner.clamped != gte_precision_word_clamped(at, word) ||
+        (corner.viewed && (view.hx != expected_view.hx || view.hy != expected_view.hy || view.centre_x != expected_view.centre_x ||
+                           view.centre_y != expected_view.centre_y || view.w != expected_view.w ||
+                           view.focal != expected_view.focal || view.identity != expected_view.identity)))
+        return false;
+    const auto mapped = gte_precision_load_perspective_word_ex(at, word, &perspective);
+    uint64_t identity = 0;
+    uint32_t pose = 0;
+    gte_precision_load_pose(at, word, &pose, &identity);
+    if (corner.perspective_z != (mapped == GTE_PRECISION_LOOKUP_ACCEPTED ? perspective : 0) ||
+        corner.pose != pose || corner.identity != identity)
+        return false;
+    return true;
+}
+
 bool lookup(uint32_t addr, uint32_t packed = kPacked,
             int32_t expected_x16 = kX16, int32_t expected_y16 = kY16,
             uint16_t expected_z = kZ) {
@@ -845,6 +869,10 @@ Arrival deliver(uint32_t index, uint32_t gte_packed, uint32_t stored, int32_t ke
     copy_store(*route, destination, stored);
     int32_t x16 = 0, y16 = 0;
     uint16_t z = 0;
+    if (!packet_matches(destination, stored)) {
+        seen.result = GTE_PRECISION_LOOKUP_RESULT_COUNT;
+        return seen;
+    }
     seen.result = gte_precision_load_word_ex(destination, stored, &x16, &y16, &z);
     seen.exact = x16 == exact_x16 && y16 == exact_y16 && z == depth;
     seen.kept = x16 == kept_x16 && y16 == kept_y16 && z == depth;
@@ -1026,7 +1054,7 @@ int test_view_of_a_stored_corner() {
 
     gte_set_display_aspect(16, 9);
     uint32_t wide = 0;
-    const bool squashed = view_of(first + 24u, 100, 50, 400, &view, &wide);
+    const bool squashed = view_of(first + 24u, 100, 50, 400, &view, &wide) && packet_matches(first + 24u, wide);
     GtePrecisionView plain{};
     const bool plain_kept = gte_precision_load_view_word(first, packed, &plain) != 0;
     gte_set_display_aspect(4, 3);
@@ -1515,9 +1543,23 @@ int test_teleport_warp_retains_projection_depth() {
     return 0;
 }
 
+int test_packet_corner() {
+    reset_fixture();
+    constexpr uint32_t address = 0x80045670u;
+    seed_source(address, kPacked, kX16, kY16, kZ);
+    seed_source(address + 4u, kPacked, kX16, kY16, 0);
+    for (const uint32_t at : {address, address + 1, address + 4, address + 8, address + 0x200000u, 0x1f801810u}) {
+        for (const uint32_t word : {kPacked, kPacked ^ 1u}) {
+            if (!packet_matches(at, word)) return fail("packet metadata differs from individual lookups");
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
+    if (int rc = test_packet_corner()) return rc;
     if (int rc = test_blast_warp_retains_projection_depth()) return rc;
     if (int rc = test_teleport_warp_retains_projection_depth()) return rc;
     if (int rc = test_enhancement_packet_provenance()) return rc;

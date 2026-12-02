@@ -42,8 +42,7 @@ icache_header = read("psxrecomp/runtime/include/psx_icache.h")
 icache = read("psxrecomp/runtime/src/psx_icache.c")
 
 require(
-    "void psx_check_interrupts_at(CPUState* cpu, uint32_t resume_pc) {\n"
-    "    if (check_interrupts_quiet_edge(cpu, resume_pc)) return;\n"
+    "static void check_interrupts_at_slow(CPUState* cpu, uint32_t resume_pc) {\n"
     "    uint32_t prev = s_compiled_interrupt_resume_pc;\n"
     "    s_compiled_interrupt_resume_pc = resume_pc;\n"
     "    s_resume_pc_given = 1;\n"
@@ -53,13 +52,13 @@ require(
     in interrupts
     and "    const int save_point = s_resume_pc_given || g_dirty_safe_resume_pc != 0u;\n    s_resume_pc_given = 0;\n"
     in interrupts,
-    "the edge check stays out of line over the framework's longer check (mission 13 costs 2.09 ms of CPU a frame against "
-    "the shipped build's 2.96), takes the resume PC and the save mark, and the check reads the mark once",
+    "the edge check stays out of line over the framework's longer check, "
+    "takes the resume PC and the save mark, and the check reads the mark once",
 )
 quiet = interrupts[
     interrupts.index(
         "static inline int check_interrupts_quiet_edge(CPUState* cpu, uint32_t resume_pc) {"
-    ) : interrupts.index("void psx_check_interrupts_at(CPUState* cpu, uint32_t resume_pc) {")
+    ) : interrupts.index("static void check_interrupts_at_slow(")
 ]
 quiet_guards, quiet_writes = (
     quiet[: quiet.index("    ++s_fast_maintenance;\n")],
@@ -70,7 +69,6 @@ require(
         guard in quiet_guards
         for guard in (
             "(uint32_t)g_psx_guest_time_frozen",
-            "g_psx_cyc_batch",
             "(uint32_t)in_exception",
             "(uint32_t)s_defer_switch_pending",
             "(uint32_t)g_psx_savestate_pending",
@@ -78,7 +76,6 @@ require(
             "g_dirty_safe_resume_pc",
             "(i_stat & i_mask)",
             "(cpu->cop0[COP0_CAUSE] & cpu->cop0[COP0_SR] & 0x0300u)) return 0;",
-            "    if (g_psx_cyc_local_acc && *g_psx_cyc_local_acc) return 0;\n",
             "    if (g_idle_skip_enabled <= 0 || !g_psx_idle_edge_fresh || !resume_pc || resume_pc == s_idle_pc) return 0;\n",
             "(uint32_t)g_ls_replay_active",
             "(uint32_t)g_ls_mode",
@@ -89,7 +86,10 @@ require(
             "    if (((s_fast_maintenance + 1u) & 0x3FFFu) == 0) return 0;\n",
         )
     )
-    and quiet_guards.count("return 0;") == 5
+    and quiet_guards.count("return 0;") == 4
+    and "return g_psx_cyc_batch || (g_psx_cyc_local_acc && *g_psx_cyc_local_acc);" in interrupts
+    and "!interrupt_edge_charge_pending() && check_interrupts_quiet_edge(cpu, resume_pc)" in interrupts
+    and "psx_cyc_batch_flush();\n        psx_check_interrupts_at(cpu, resume_pc);" in interrupts
     and "return 1;" not in quiet_guards
     and quiet_writes.strip()
     == "++s_fast_maintenance;\n    ++s_irq_path_entry;\n    ++s_irq_path_fast_none;\n    s_last_interrupt_check_pc = resume_pc;\n"
@@ -98,6 +98,18 @@ require(
     "the edge's quiet return is taken only with every state the full check and the idle detector read at rest and the "
     "maintenance not due, and it writes what that check's return with nothing pending and the detector's restart write",
 )
+game_emitter = read("psxrecomp/recompiler/src/code_generator.cpp")
+literal_edge, dynamic_edge = game_emitter.split("std::string CodeGenerator::emit_interrupt_check(", 1)[1].split(
+    "std::string CodeGenerator::emit_interrupt_check_expr(", 1
+)
+dynamic_edge = dynamic_edge.split("std::string CodeGenerator::reg_name(", 1)[0]
+require(
+    "PSX_GAME_IRQ_EDGE(cpu," in literal_edge
+    and "PSX_GAME_IRQ_EDGE" not in dynamic_edge
+    and dynamic_edge.index("psx_cyc_bb_defer_flush();") < dynamic_edge.index("psx_check_interrupts_at(cpu,"),
+    "only constant resume addresses may be passed before device work publishes the cycle batch",
+)
+
 cycles = read("psxrecomp/runtime/src/psx_cycles.c")
 full_begin = cycles.index("static void idle_note_check_full(CPUState *cpu, uint32_t check_pc) {")
 full_end = cycles.index("static int idle_edge_fresh(void) {")

@@ -97,6 +97,30 @@ typedef struct GpuTemporalIndex {
     unsigned mask;
 } GpuTemporalIndex;
 
+typedef struct GpuTemporalBuffer {
+    void *data;
+    size_t capacity;
+} GpuTemporalBuffer;
+
+static inline void *gpu_temporal_reserve(GpuTemporalBuffer *buffer, size_t bytes) {
+    if (bytes > buffer->capacity) {
+        size_t capacity = buffer->capacity + buffer->capacity / 2;
+        if (capacity < bytes) capacity = bytes;
+        void *grown = realloc(buffer->data, capacity);
+        if (!grown) return NULL;
+        buffer->data = grown;
+        buffer->capacity = capacity;
+    }
+    return buffer->data;
+}
+
+/* Invalidate count before its triangle storage is filled with a different scene. */
+typedef struct GpuTemporalCachedIndex {
+    GpuTemporalIndex index;
+    GpuTemporalBuffer storage;
+    int count;
+} GpuTemporalCachedIndex;
+
 static inline int gpu_temporal_finite(float value) {
     return value == value && value >= -FLT_MAX && value <= FLT_MAX;
 }
@@ -252,16 +276,32 @@ static inline int gpu_temporal_unique(const GpuTemporalIndex *index,
     return match;
 }
 
+static inline const GpuTemporalIndex *gpu_temporal_scene_index(GpuTemporalCachedIndex *cache,
+        const GpuTemporalTriangle *faces, int count, unsigned buckets) {
+    GpuTemporalIndex *index = &cache->index;
+    if (index->triangles == faces && cache->count == count && index->mask == buckets - 1) return index;
+    int *data = (int *)gpu_temporal_reserve(&cache->storage, (buckets + 3u * (size_t)count) * sizeof(int));
+    if (!data) return NULL;
+    index->triangles = faces;
+    cache->count = count;
+    index->mask = buckets - 1;
+    index->heads = data;
+    index->next = data + buckets;
+    index->cell_x = index->next + count;
+    index->cell_y = index->cell_x + count;
+    gpu_temporal_index_build(index, count);
+    return index;
+}
+
 /* Every output begins as -1. A match must be unique in both directions, draw order never breaks ties. A strict per-query
  * probe cap bounds the work. */
-static inline void gpu_temporal_match(const GpuTemporalTriangle *prev,
+static inline void gpu_temporal_match_cached(const GpuTemporalTriangle *prev,
                                        int prev_n,
                                        const GpuTemporalTriangle *curr,
-                                       int curr_n, int *matches) {
-    GpuTemporalIndex previous, current;
+                                       int curr_n, int *matches,
+                                       GpuTemporalCachedIndex *prev_cache, GpuTemporalCachedIndex *curr_cache,
+                                       GpuTemporalBuffer *reverse_buffer) {
     unsigned buckets = 1;
-    int *storage, *cursor, *reverse;
-    size_t integers;
     if (!matches || curr_n <= 0) return;
     for (int triangle = 0; triangle < curr_n; ++triangle) matches[triangle] = -1;
     if (!prev || !curr || prev_n <= 0 ||
@@ -269,34 +309,28 @@ static inline void gpu_temporal_match(const GpuTemporalTriangle *prev,
         curr_n > GPU_TEMPORAL_MAX_TRIANGLES) return;
     while (buckets < (unsigned)(prev_n > curr_n ? prev_n : curr_n) * 2u)
         buckets <<= 1;
-    integers = 2u * buckets + 4u * (size_t)prev_n + 3u * (size_t)curr_n;
-    storage = (int *)malloc(integers * sizeof(int));
-    if (!storage) return;
-    cursor = storage;
-    previous.triangles = prev;
-    previous.mask = buckets - 1;
-    previous.heads = cursor; cursor += buckets;
-    previous.next = cursor; cursor += prev_n;
-    previous.cell_x = cursor; cursor += prev_n;
-    previous.cell_y = cursor; cursor += prev_n;
-    current.triangles = curr;
-    current.mask = buckets - 1;
-    current.heads = cursor; cursor += buckets;
-    current.next = cursor; cursor += curr_n;
-    current.cell_x = cursor; cursor += curr_n;
-    current.cell_y = cursor; cursor += curr_n;
-    reverse = cursor;
+    const GpuTemporalIndex *previous = gpu_temporal_scene_index(prev_cache, prev, prev_n, buckets);
+    const GpuTemporalIndex *current = gpu_temporal_scene_index(curr_cache, curr, curr_n, buckets);
+    int *reverse = (int *)gpu_temporal_reserve(reverse_buffer, (size_t)prev_n * sizeof(int));
+    if (!previous || !current || !reverse) return;
     for (int triangle = 0; triangle < prev_n; ++triangle) reverse[triangle] = -2;
-    gpu_temporal_index_build(&previous, prev_n);
-    gpu_temporal_index_build(&current, curr_n);
     for (int triangle = 0; triangle < curr_n; ++triangle) {
-        const int candidate = gpu_temporal_unique(&previous, &current, triangle);
+        const int candidate = gpu_temporal_unique(previous, current, triangle);
         if (candidate < 0) continue;
         if (reverse[candidate] == -2)
-            reverse[candidate] = gpu_temporal_unique(&current, &previous, candidate);
+            reverse[candidate] = gpu_temporal_unique(current, previous, candidate);
         if (reverse[candidate] == triangle) matches[triangle] = candidate;
     }
-    free(storage);
+}
+
+static inline void gpu_temporal_match(const GpuTemporalTriangle *prev, int prev_n, const GpuTemporalTriangle *curr,
+                                      int curr_n, int *matches) {
+    GpuTemporalCachedIndex previous = {0}, current = {0};
+    GpuTemporalBuffer reverse = {0};
+    gpu_temporal_match_cached(prev, prev_n, curr, curr_n, matches, &previous, &current, &reverse);
+    free(reverse.data);
+    free(current.storage.data);
+    free(previous.storage.data);
 }
 
 /* Interpolate only a pair accepted by gpu_temporal_match. XY is projected-space motion, q stays reciprocal depth, never

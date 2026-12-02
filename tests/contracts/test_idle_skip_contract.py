@@ -40,7 +40,8 @@ def main() -> int:
         checks |= {
             int(value, 16)
             for value in re.findall(
-                r"psx_check_interrupts_at\(cpu, 0x([0-9A-F]{8})u\)", path.read_text("utf-8", errors="replace")
+                r"(?:psx_check_interrupts_at|PSX_GAME_IRQ_EDGE)\(cpu, 0x([0-9A-F]{8})u\)",
+                path.read_text("utf-8", errors="replace"),
             )
         }
     require(not translated or checks, "the translated code's interrupt-check points were read")

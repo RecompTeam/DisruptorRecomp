@@ -52,12 +52,28 @@ static int gl_rth_eligible(void) {
            psx_host_ui_allows_render_thread(psx_host_ui_gl_flags());
 }
 
+#ifdef PSX_HAS_GAME_HOST
+static GpuVramMirrorWrites s_rth_guest_writes, s_rth_render_writes;
+static SDL_atomic_t s_rth_untracked_vram;
+
+/* A caller may retain the writable pointer across any number of handovers. */
+void gl_renderer_vram_pointer_exposed(void) { SDL_AtomicSet(&s_rth_untracked_vram, 1); }
+#endif
+
+static void rth_copy_vram_pages(uint16_t *destination, const uint16_t *source) {
+#ifdef PSX_HAS_GAME_HOST
+    gpu_vram_mirror_copy(destination, source, &s_rth_guest_writes, &s_rth_render_writes, SDL_AtomicGet(&s_rth_untracked_vram));
+#else
+    memcpy(destination, source, (size_t)VRAM_W * VRAM_H * sizeof(uint16_t));
+#endif
+}
+
 static void gl_rth_acquire(const char *reason) {
     if (!s_rth_on || !rth_on_emu_thread() || rt_held()) return;
     rth_group_close();
     rt_acquire(reason);
     /* The replayed uploads, a save state's whole VRAM among them, reached only the render thread's copy. */
-    memcpy(s_rth_vram_pub, s_rth_vram_priv, (size_t)VRAM_W * VRAM_H * sizeof(uint16_t));
+    rth_copy_vram_pages(s_rth_vram_pub, s_rth_vram_priv);
     s_vram = s_rth_vram_pub;
     sw_renderer_rebind_vram(s_rth_vram_pub);
     s_rth_syncs++;
@@ -66,7 +82,7 @@ static void gl_rth_acquire(const char *reason) {
 
 static void gl_rth_release(void) {
     if (!s_rth_on || !rt_held()) return;
-    memcpy(s_rth_vram_priv, s_rth_vram_pub, (size_t)VRAM_W * VRAM_H * sizeof(uint16_t));
+    rth_copy_vram_pages(s_rth_vram_priv, s_rth_vram_pub);
     s_vram = s_rth_vram_priv;
     sw_renderer_rebind_vram(s_rth_vram_priv);
     sw_get_draw_area(&s_rthm_area[0], &s_rthm_area[1], &s_rthm_area[2], &s_rthm_area[3]);
@@ -615,8 +631,10 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_FADE_BLOCKS: gl_renderer_set_palette_blocks(v + 1, v[0]); break;
     case RTH_SSAO_FADE: gl_renderer_set_ssao_fade(fv[0], fv[1]); break;
     case RTH_HIDDEN_ROWS: gl_renderer_set_hidden_rows(v[0]); break;
-    case RTH_INTERP_SUSPENDED: gl_renderer_set_interpolation_suspended(v[0]); break;
-    case RTH_UI_SUSPENDED: gl_renderer_set_host_ui_suspended(v[0]); break;
+#ifndef PSX_DISABLE_FRAME_INTERPOLATION
+    case RTH_INTERP_SUSPENDED: interp_set_suspended(&s_interp_content_suspended, v[0]); break;
+    case RTH_UI_SUSPENDED: interp_set_suspended(&s_interp_host_ui_suspended, v[0]); break;
+#endif
     case RTH_DDGI_MISSION: gl_renderer_set_ddgi_mission(v[0]); break;
     case RTH_LEVEL_MATERIALS: gl_renderer_set_level_materials(v[0], (uint32_t)v[1]); break;
     case RTH_STATIC_FOG_ORIGIN: gl_renderer_set_static_fog_origin(v[0] ? v + 1 : NULL); break;
@@ -639,6 +657,9 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
 
 static void gl_rth_ctx(void *user, int current) {
     (void)user;
+#ifdef PSX_HAS_GAME_HOST
+    if (rt_on_render_thread()) g_vram_mirror_writes = current ? &s_rth_render_writes : NULL;
+#endif
     if (current) {
         glcap_make_current(s_win, s_ctx);
         return;
@@ -669,6 +690,10 @@ int gl_renderer_render_thread_start(int max_frames) {
     sw_get_draw_area(&s_rthm_area[0], &s_rthm_area[1], &s_rthm_area[2], &s_rthm_area[3]);
     s_vram = s_rth_vram_priv;
     sw_renderer_rebind_vram(s_rth_vram_priv);
+#ifdef PSX_HAS_GAME_HOST
+    memset(&s_rth_render_writes, 0, sizeof s_rth_render_writes);
+    memset(&s_rth_guest_writes, 0, sizeof s_rth_guest_writes);
+#endif
     if (!rt_start(&config)) {
         s_vram = s_rth_vram_pub;
         sw_renderer_rebind_vram(s_rth_vram_pub);
@@ -676,6 +701,9 @@ int gl_renderer_render_thread_start(int max_frames) {
         s_rth_vram_priv = NULL;
         return 0;
     }
+#ifdef PSX_HAS_GAME_HOST
+    g_vram_mirror_writes = &s_rth_guest_writes;
+#endif
     t_rth_start = ++s_rth_start;
     s_rth_on = 1;
     gr_refresh_backend();
@@ -687,6 +715,9 @@ void gl_renderer_render_thread_stop(void) {
     if (!s_rth_on) return;
     gl_rth_acquire("stop");
     rt_stop();
+#ifdef PSX_HAS_GAME_HOST
+    g_vram_mirror_writes = NULL;
+#endif
     s_rth_on = 0;
     s_vram = s_rth_vram_pub;
     sw_renderer_rebind_vram(s_rth_vram_pub);

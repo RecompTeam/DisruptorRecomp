@@ -128,6 +128,7 @@ require(
     "the second pass must win only against current faces that lie farther away, and leave depth alone",
 )
 
+prepared_vertices = function_body(temporal, "static void temporal_prepare_command(")
 present = function_body(temporal, "static int temporal_present(float alpha,int lx,int ly,int lw,int lh)")
 require(
     "glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE); glClearDepth(1.0);" in present
@@ -137,20 +138,20 @@ require(
 )
 require(
     "now->world && now->depth[k]>0.0f ? temporal_order(now->depth[k])\n"
-    "                    : ti<first_world ? TEMP_ORDER_FAR : TEMP_ORDER_NEAR;" in present,
+    "                : ti<first_world ? TEMP_ORDER_FAR : TEMP_ORDER_NEAR;" in prepared_vertices,
     "a current face must carry its camera depth, the backdrop the far plane and everything else the near plane",
 )
 require(
-    "            gpu_temporal_lerp(&s->from[ti],now,alpha,&out);\n" in present
-    and "                if (now->depth[k]>0.0f) v[t?23:9]=temporal_order(gpu_temporal_lerp_depth(now,&out,k));\n"
-    in present,
+    "        gpu_temporal_lerp(&s->from[ti],now,alpha,&out);\n" in prepared_vertices
+    and "            if (now->depth[k]>0.0f) v[t?23:9]=temporal_order(gpu_temporal_lerp_depth(now,&out,k));\n"
+    in prepared_vertices,
     "a face between two frames must be ordered by the depth it has there, or a wall and its pieces part",
 )
 require(
-    "            temporal_submit(s,c,s->height,s_temp_scratch,split);\n"
+    "            temporal_submit(s,c,s->height,scratch,split);\n"
     "            temporal_underlay(alpha,0);\n"
     "            underlaid=1;\n"
-    "            temporal_submit(s,c,s->height,s_temp_scratch+split*TEXV,c->count-split);"
+    "            temporal_submit(s,c,s->height,scratch+split*TEXV,c->count-split);"
     in present
     and "    if (underlaid) temporal_underlay(alpha,1);" in present,
     "departed faces must go under the first world face and once more over what covered them",
@@ -265,7 +266,7 @@ require(
     "snapshot the color and depth before publication without holding the present lock during the copy",
 )
 reset_wrapper = function_body(renderer, "static void interp_reset_history(void) {")
-suspend = function_body(renderer, "static void interp_set_suspended(int *reason, int suspended) {")
+suspend = function_body(renderer, "static void interp_set_suspended(SDL_atomic_t *reason, int suspended) {")
 setter = function_body(renderer, "void gl_renderer_set_interpolation(int enabled, double host_hz, double target_hz,")
 loop = function_body(renderer, "static int interp_thread_main(void *opaque) {")
 require(
@@ -516,7 +517,7 @@ require(
     "the renderer preserves the stock guard-band clamp before validating an explicitly registered screen warp",
 )
 require(
-    "                pinned[i] = gte_precision_word_clamped(addr, word);\n"
+    "                pinned[i] = s_packet_corners[i].clamped;\n"
     "                if ((fixed16_integer_floor(precise_x[i]) != raw_x[i] ||\n"
     "                     fixed16_integer_floor(precise_y[i]) != raw_y[i]) &&\n"
     "                    !pinned[i]) {\n"
