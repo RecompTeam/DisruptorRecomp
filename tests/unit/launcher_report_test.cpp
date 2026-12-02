@@ -199,7 +199,10 @@ void test_a_report_takes_logs_and_settings_only() {
     const fs::path folder = root / "reports" / "disruptor-report-packed";
     expect(packed.archived && packed.path == fs::path(folder).concat(".zip") && !fs::exists(folder),
            "the report is one ZIP and its folder is gone");
-    const std::map<std::string, std::string> entries = unzipped(read(packed.path));
+    const std::string original_archive = read(packed.path);
+    const Report repeated = make_report(root, "later system", "packed", false);
+    expect(repeated.path != folder && read(packed.path) == original_archive, "a second report in the same second preserves the first ZIP");
+    const std::map<std::string, std::string> entries = unzipped(original_archive);
     std::map<std::string, std::string> expected;
     for (const auto& entry : fs::directory_iterator(same.path))
         if (entry.path().filename() != "system.txt")
@@ -221,7 +224,8 @@ void test_a_report_takes_logs_and_settings_only() {
     expect(read(cut.path / "system.txt").find("\r\nstartup.log: 4194366 bytes, written 20") != std::string::npos &&
                read(cut.path / "system.txt").find(" UTC, its end taken\r\n") != std::string::npos,
            "and the note says so beside the log's whole size");
-    expect(!fs::exists(cut.path / "left-over.txt"), "and what an older report left in the folder does not ride along");
+    expect(!fs::exists(cut.path / "left-over.txt") && fs::is_regular_file(root / "reports/disruptor-report-long/left-over.txt"),
+           "earlier report files stay in their own directory");
 
     bool refused = false;
     put(root / "blocked", "a file where the reports folder would be");

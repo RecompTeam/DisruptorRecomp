@@ -265,6 +265,8 @@ renderer = "opengl"
 supersampling = 4
 antialiasing = true
 texture_filtering = "nearest"
+frame_interpolation = true
+frame_interpolation_fps = 60
 # The movies fill all 320 columns, the framework's default blanks the last 8.
 depth24_trailing_margin = 0
 

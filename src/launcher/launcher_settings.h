@@ -32,6 +32,7 @@ struct Placement {
 
 std::span<const Placement> layout();
 bool row_shown(std::string_view key);
+std::vector<int> interpolation_rate_choices(int top, int retained);
 enum class ControlsTab { mouse, gamepad, keys };
 inline constexpr const char* kControlsTabs[] = {"Mouse", "Gamepad", "Keybindings"};
 ControlsTab controls_tab_of(std::string_view group);
@@ -62,6 +63,10 @@ public:
     bool applies(const Option& option) const;
 
     bool set(const Option& option, int value);
+    // -1 is off, 0 follows the display, positive values are explicit FPS.
+    int interpolation_rate() const;
+    int interpolation_target() const;
+    bool set_interpolation_rate(int rate);
     // The rows of `page` back to what a new installation has.
     bool reset(Page page);
 

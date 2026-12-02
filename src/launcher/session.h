@@ -61,6 +61,7 @@ public:
     // Why the last write of a settings file failed, empty once one succeeds: the page it was made on shows it.
     const std::wstring& write_failure() const { return write_failure_; }
     void set(const Option& option, int value);
+    void set_interpolation_rate(int rate);
     bool set_pick_keys(const settings::PickKeys& keys);
     // Player 1's keys, read again with load_keys() before they are shown.
     KeyBindings& keys() { return keys_; }
@@ -89,7 +90,7 @@ public:
     bool take_game_shown() { return std::exchange(game_shown_, false); }
     std::optional<unsigned long> take_game_end() { return std::exchange(game_end_, std::nullopt); }
     bool editable() const { return !busy_ && !game_running() && settings_.readable(); }
-    bool playable() const { return !busy_ && !game_running() && verified_.profile; }
+    bool playable() const { return !busy_ && !game_running() && !movie_downloads_.status().blocks_play() && verified_.profile; }
     const SettingsFile& settings() const { return settings_; }
     const std::wstring& status() const { return status_; }
     unsigned progress() const { return progress_; }

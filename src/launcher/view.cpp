@@ -7,6 +7,7 @@
 #include "icons.h"
 #include "game/achievements/account.h"
 #include "game/achievements/sound_clip.h"
+#include "game/frame/present_rate.h"
 #include "update_flow.h"
 
 #include "game/settings/hint_text.h"
@@ -624,6 +625,16 @@ bool View::draw() {
     if (!window_ || !(SDL_GetWindowFlags(window_) & SDL_WINDOW_MAXIMIZED))
         ImGui::GetForegroundDrawList()->AddRect(viewport->Pos, viewport->Pos + viewport->Size, colour(kBorder));
     const ImGuiContext& g = *GImGui;
+    const int frame = ImGui::GetFrameCount();
+    if (screen_ != Screen::settings) {
+        info_page_ = -1;
+        info_hover_ = {};
+        info_click_ = info_suppressed_ = 0;
+    } else {
+        if (info_hover_.frame != frame) info_hover_ = {};
+        if (info_click_frame_ != frame) info_click_ = 0;
+        if (info_suppressed_frame_ != frame) info_suppressed_ = 0;
+    }
     cursor_in_page_ = g.NavId != 0 && g.NavWindow && g.NavWindow->ID != sidebar_window_ && g.NavWindow != ImGui::GetCurrentWindow();
     popup_last_frame_ = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
     active_last_frame_ = ImGui::IsAnyItemActive();
@@ -994,16 +1005,20 @@ void View::banner(float height, bool dialog_open) {
     }
 
     const bool busy = session_.busy(), running = session_.game_running(), playable = session_.playable();
+    const auto media = session_.movie_downloads().status();
+    const bool media_busy = media.blocks_play();
     const float floor_y = bottom.y - pad;
     const float menu_width = 40.0f * scale_;
     const ImVec2 play_size(170.0f * scale_, 56.0f * scale_);
     const ImVec2 play_at(bottom.x - pad - menu_width - play_size.x, floor_y - play_size.y);
-    if (busy || running) {
+    if (busy || media_busy || running) {
         const ImVec2 at(top.x + pad, play_at.y + play_size.y * 0.5f);
-        if (busy) spinner(draw, at + ImVec2(6.0f * scale_, 0), 5.0f * scale_, colour(kAmber), 2.0f * scale_);
-        const std::string message = running ? "Game running" : first_line(text_of(session_.status()));
+        if (busy || media_busy) spinner(draw, at + ImVec2(6.0f * scale_, 0), 5.0f * scale_, colour(kAmber), 2.0f * scale_);
+        const char* media_message = media.phase == movies::DownloadPhase::verifying ? "Verifying HD movies" :
+            media.phase == movies::DownloadPhase::removing ? "Removing HD movies" : "Downloading HD movies";
+        const std::string message = running ? "Game running" : busy ? first_line(text_of(session_.status())) : media_message;
         draw->PushClipRect(at - ImVec2(0, ImGui::GetFontSize()), ImVec2(play_at.x - pad, floor_y), true);
-        draw->AddText(ImVec2(at.x + (busy ? 20.0f * scale_ : 0.0f), at.y - ImGui::GetFontSize() * 0.5f), colour(kText), message.c_str());
+        draw->AddText(ImVec2(at.x + ((busy || media_busy) ? 20.0f * scale_ : 0.0f), at.y - ImGui::GetFontSize() * 0.5f), colour(kText), message.c_str());
         draw->PopClipRect();
     } else if (!last_activity(top.x + pad, play_at.x - pad, play_at.y + play_size.y * 0.5f)) {
         status_below_ = true;
@@ -1042,6 +1057,8 @@ void View::banner(float height, bool dialog_open) {
             x += heavy_->CalcTextSizeA(letters, FLT_MAX, 0.0f, &letter, &letter + 1).x + spacing;
         }
         focus_ring(ImGui::GetItemID(), play_at, play_at + play_size, 10.0f * scale_);
+        if (media_busy) tooltip(media.phase == movies::DownloadPhase::downloading ? "Pause the HD movie download to play" :
+                                "Wait for the HD movie pack operation to finish");
         if (pressed && playable && !held_off("play")) session_.play();
     }
     const ImVec2 menu_at(play_at.x + play_size.x, play_at.y);
@@ -2596,7 +2613,7 @@ void View::finish_pad(const std::string& source) {
     pad_note_ = pad_name(source) + " was on " + action_of(*swapped) + ", which now has " + pad_name(previous);
 }
 
-void View::hint_lines(std::string_view text, float width) {
+const View::Hint& View::hint_for(std::string_view text) {
     // Kept, so that rich() gives a link the same ID on the frame it is pressed and the frame it is let go.
     auto known = hints_.find(text);
     if (known == hints_.end()) {
@@ -2628,14 +2645,41 @@ void View::hint_lines(std::string_view text, float width) {
         }
         known = hints_.emplace(std::string(text), std::move(hint)).first;
     }
-    const Hint& hint = known->second;
-    float column = 0.0f;
-    if (hint.columns) {
-        for (const HintLine& line : hint.lines)
-            if (!line.name.empty())
-                column = std::max(column, bold_->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, line.name.front().text.c_str()).x);
-        column += 12.0f * scale_;
+    return known->second;
+}
+
+float View::hint_line_width(const Line& line) const {
+    float width = 0.0f;
+    for (const Span& span : line) {
+        ImFont* font = span.style == Style::bold || span.style == Style::link || span.style == Style::lead ? bold_ : body_;
+        width += font->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, span.text.data(), span.text.data() + span.text.size()).x;
+        if (span.style == Style::code) width += 2.0f * std::round(4.0f * scale_);
     }
+    return width;
+}
+
+float View::hint_column_width(const Hint& hint, bool aligned) const {
+    float column = 0.0f;
+    for (const HintLine& line : hint.lines) column = std::max(column, hint_line_width(line.name));
+    if (column > 0.0f) column = std::max(column, aligned ? 88.0f * scale_ : 0.0f) + (aligned ? 18.0f : 12.0f) * scale_;
+    return column;
+}
+
+float View::hint_required_width(std::string_view text, bool aligned) {
+    const Hint& hint = hint_for(text);
+    const bool columns = hint.columns || aligned;
+    const float column = columns ? hint_column_width(hint, aligned) : 0.0f;
+    float width = 0.0f;
+    for (const HintLine& line : hint.lines)
+        width = std::max(width, columns && (!line.name.empty() || line.goes_on)
+            ? column + hint_line_width(line.rest) : hint_line_width(line.whole));
+    return width;
+}
+
+void View::hint_lines(std::string_view text, float width, bool aligned) {
+    const Hint& hint = hint_for(text);
+    const float column = hint.columns || aligned ? hint_column_width(hint, aligned) : 0.0f;
+    const bool columns = (hint.columns || aligned) && column < width;
     // One fact a line, so the lines are a list rather than a paragraph: 21 px apart at 15 px, where they were 25.
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 1.0f * scale_));
     bool first = true;
@@ -2645,15 +2689,18 @@ void View::hint_lines(std::string_view text, float width) {
             ImGui::Dummy(ImVec2(0.0f, 5.0f * scale_));
             continue;
         }
-        if (hint.columns && !line.goes_on && !std::exchange(first, false)) ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
-        if (!hint.columns || (line.name.empty() && !line.goes_on)) {
-            rich(line.whole, width, false, true, 1.32f);
+        if (hint.columns && !aligned && !line.goes_on && !std::exchange(first, false)) ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
+        const bool caution = aligned && !line.name.empty() &&
+            (line.name.front().text == "Recommended" || line.name.front().text == "Cost");
+        const unsigned tint = caution ? kAmber : 0u;
+        if (!columns || (line.name.empty() && !line.goes_on)) {
+            rich(line.whole, width, false, true, 1.32f, tint);
             continue;
         }
         const ImVec2 start = ImGui::GetCursorScreenPos();
-        if (!line.name.empty()) rich(line.name, column, false, true, 1.32f);
+        if (!line.name.empty()) rich(line.name, column, false, true, 1.32f, tint);
         ImGui::SetCursorScreenPos(start + ImVec2(column, 0.0f));
-        rich(line.rest, width - column, false, true, 1.32f);
+        rich(line.rest, width - column, false, true, 1.32f, tint);
     }
     ImGui::PopStyleVar();
 }
@@ -2800,6 +2847,11 @@ bool View::segmented(const char* id, int* index, std::span<const char* const> ch
 void View::rows() {
     if (held_page_ != page_ || !session_.editable()) held_.clear();
     held_page_ = page_;
+    if (info_page_ != page_) {
+        info_page_ = page_;
+        info_hover_ = {};
+        info_click_ = info_suppressed_ = 0;
+    }
     const SettingsFile& file = session_.settings();
     const float control = std::min(300.0f * scale_, std::min(ImGui::GetContentRegionAvail().x, kRowWidth * scale_) * 0.42f);
     const bool tabbed = page_ == static_cast<int>(Page::controls);
@@ -2856,12 +2908,172 @@ void View::rows() {
     }
 }
 
+void View::setting_info(const char* id, const char* title, std::string_view hint, float available_width, bool enabled,
+                        const char* notice, const char* link_label, const char* url) {
+    ImGui::PushID(id);
+    const ImGuiID hint_id = ImGui::GetID("info");
+    const bool was_open = ImGui::IsPopupOpen("info");
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * scale_, 4.0f * scale_));
+    ImGui::BeginDisabled(!enabled);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::max(1.0f, available_width - 34.0f * scale_));
+    ImGui::PushFont(bold_, kFontSize * 1.125f);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(0xffffff));
+    ImGui::TextUnformatted(title);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::PopTextWrapPos();
+    ImGui::EndDisabled();
+    ImGui::SameLine(0.0f, 8.0f * scale_);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f * scale_);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * scale_);
+    ImGui::PushStyleColor(ImGuiCol_Button, rgb(was_open || info_hover_.id == hint_id ? kSegmentChosen : kChosen));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgb(kSegmentChosen));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(kHover));
+    ImGui::PushStyleColor(ImGuiCol_Border, rgb(kHint, 0.45f));
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(kAmber));
+    ImGui::PushFont(body_, kFontSize * 1.125f);
+    const std::string label = std::string(icon::circle_help) + "##help";
+    const bool opening = ImGui::Button(label.c_str(), ImVec2(26.0f * scale_, 26.0f * scale_));
+    const bool trigger_visible = ImGui::IsItemVisible();
+    const bool trigger_hot = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const bool delayed = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort);
+    const ImVec2 trigger_top = ImGui::GetItemRectMin(), trigger_bottom = ImGui::GetItemRectMax();
+    hand_when_hovered();
+    ImGui::PopFont();
+    ImGui::PopStyleColor(5);
+    ImGui::PopStyleVar(3);
+    const double now = ImGui::GetTime();
+    constexpr double leave_grace = 0.25;
+    const int frame = ImGui::GetFrameCount();
+    if (!trigger_visible && info_hover_.id == hint_id) info_hover_ = {};
+    if (!trigger_visible && info_suppressed_ == hint_id) info_suppressed_ = 0;
+    if (info_click_ == hint_id && !was_open && !opening) {
+        info_click_ = 0;
+        if (trigger_hot) info_suppressed_ = hint_id;
+    }
+    if (info_suppressed_ == hint_id && !trigger_hot) info_suppressed_ = 0;
+    if (opening) {
+        info_hover_ = {};
+        info_click_ = hint_id;
+        ImGui::OpenPopup("info");
+    }
+    const bool clicked_popup = ImGui::IsPopupOpen("info");
+    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        info_hover_ = {};
+    } else {
+        const bool warm = info_hover_.id != 0 && now <= info_hover_.until;
+        if (trigger_hot && info_suppressed_ != hint_id && (delayed || warm)) {
+            if (info_hover_.id != hint_id) {
+                info_hover_ = {hint_id};
+                redraw_ = true;
+            }
+            info_hover_.until = now + leave_grace;
+        } else if (trigger_hot && info_suppressed_ != hint_id) redraw_ = true;
+        if (info_hover_.id == hint_id) {
+            const auto& bounds = info_hover_.bounds;
+            const bool over_help = info_hover_.has_bounds && ImGui::IsMouseHoveringRect(
+                ImVec2(bounds[0], bounds[1]), ImVec2(bounds[2], bounds[3]), false);
+            if (trigger_hot || over_help) info_hover_.until = now + leave_grace;
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape) || (!trigger_hot && !over_help &&
+                (now > info_hover_.until || ImGui::IsMouseClicked(ImGuiMouseButton_Left)))) {
+                info_hover_ = {};
+                if (trigger_hot) info_suppressed_ = hint_id;
+            } else if (!trigger_hot && !over_help) redraw_ = true;
+        }
+    }
+    const bool hover_window = !clicked_popup && info_hover_.id == hint_id;
+    if (hover_window) info_hover_.frame = frame;
+    if (info_click_ == hint_id) info_click_frame_ = frame;
+    if (info_suppressed_ == hint_id) info_suppressed_frame_ = frame;
+    if (!clicked_popup && !hover_window) {
+        ImGui::PopID();
+        return;
+    }
+
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float padding = 28.0f * scale_, margin = 4.0f * scale_;
+    std::string text(hint);
+    if (notice && *notice) {
+        if (!text.empty()) text += "\n\n";
+        text += notice;
+    }
+    ImGui::PushFont(nullptr, kSmallSize);
+    float widest = hint_required_width(text, true);
+    if (link_label) widest = std::max(widest, ImGui::CalcTextSize(link_label).x);
+    ImGui::PopFont();
+    const float available = std::max(1.0f, viewport->WorkSize.x - padding - 2.0f * margin);
+    const float width = std::min(available, std::max(400.0f * scale_, widest + 8.0f * scale_));
+    if (opening || hover_window) {
+        ImGui::PushFont(nullptr, kSmallSize);
+        float estimated = 24.0f * scale_;
+        for (std::string_view remaining = text; !remaining.empty();) {
+            const auto end = remaining.find('\n');
+            const auto line = remaining.substr(0, end);
+            estimated += line.empty() ? 6.0f * scale_ : ImGui::CalcTextSize(line.data(), line.data() + line.size(), false, width).y * 1.32f + scale_;
+            if (end == std::string_view::npos) break;
+            remaining.remove_prefix(end + 1);
+        }
+        ImGui::PopFont();
+        if (link_label && url) estimated += 40.0f * scale_;
+        const float gap = 4.0f * scale_;
+        const float below = viewport->WorkPos.y + viewport->WorkSize.y - trigger_bottom.y - gap;
+        const float above = trigger_top.y - gap - viewport->WorkPos.y;
+        const bool place_above = below < estimated && above > below;
+        const float left_edge = viewport->WorkPos.x + margin;
+        const float right_edge = viewport->WorkPos.x + viewport->WorkSize.x - margin - width - padding;
+        const float x = std::clamp(trigger_top.x, left_edge, std::max(left_edge, right_edge));
+        ImGui::SetNextWindowPos(ImVec2(x, place_above ? trigger_top.y - gap : trigger_bottom.y + gap),
+                               hover_window ? ImGuiCond_Always : ImGuiCond_Appearing, ImVec2(0.0f, place_above ? 1.0f : 0.0f));
+    }
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width + padding, 0.0f), ImVec2(width + padding, FLT_MAX));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * scale_, 12.0f * scale_));
+    const auto content = [&] {
+        ImGui::PushFont(nullptr, kSmallSize);
+        if (!text.empty()) hint_lines(text, width, true);
+        ImGui::PopFont();
+        if (link_label && url) {
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextLinkOpenURL(link_label, url);
+        }
+    };
+    if (clicked_popup) {
+        if (ImGui::BeginPopup("info", ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+            content();
+            ImGui::EndPopup();
+        }
+    } else {
+        const std::string name = "##setting_help_" + std::to_string(hint_id);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ImGui::GetStyle().PopupRounding);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, ImGui::GetStyle().PopupBorderSize);
+        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+            (link_label && url ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs);
+        if (ImGui::Begin(name.c_str(), nullptr, flags)) {
+            content();
+            const ImVec2 at = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+            info_hover_.bounds = {at.x, at.y, at.x + size.x, at.y + size.y};
+            info_hover_.has_bounds = true;
+            if (ImGui::IsWindowHovered()) info_hover_.until = now + leave_grace;
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+    }
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
 void View::movie_pack_row(const Option& option) {
     auto& downloads = session_.movie_downloads();
     const auto state = downloads.status();
     using movies::DownloadPhase;
     const bool editable = session_.editable() && session_.movie_codec_available();
     const bool transferring = state.phase == DownloadPhase::downloading;
+    const bool verifying = state.phase == DownloadPhase::verifying;
     const bool partial = state.received && (!state.installed || !state.complete || state.update);
     const bool stored_partial = state.has_partial || partial;
     const std::string percent = state.total ? " (" + std::to_string(std::min<uint64_t>(100, state.received * 100 / state.total)) + "%)" : "";
@@ -2886,18 +3098,27 @@ void View::movie_pack_row(const Option& option) {
     else if (partial) action = "Resume";
     else if (state.installed) action = state.update ? "Update" : "Repair";
     else if (state.phase == DownloadPhase::failed && state.offered) action = "Retry";
+    const bool show_action = transferring || partial || !state.installed || !state.complete || state.update;
     const char* glyph = transferring ? nullptr : icon::download;
     const std::string action_text = glyph ? std::string(glyph) + "  " + action : action;
     const float left = ImGui::GetCursorPosX();
     const float row = std::min(ImGui::GetContentRegionAvail().x, kRowWidth * scale_);
     const auto& style = ImGui::GetStyle();
-    const float actions = ImGui::CalcTextSize(action_text.c_str()).x + 2.0f * style.FramePadding.x +
-                          style.ItemSpacing.x + toggle_width();
+    const float actions = toggle_width() + (show_action ? ImGui::CalcTextSize(action_text.c_str()).x +
+        2.0f * style.FramePadding.x + style.ItemSpacing.x : 0.0f);
     const bool side_by_side = row - actions >= 180.0f * scale_;
     ImGui::BeginGroup();
-    ImGui::PushFont(bold_, kFontSize * 1.125f);
-    ImGui::TextUnformatted("HD movies");
-    ImGui::PopFont();
+    constexpr std::string_view help =
+        "Languages: one pack for all four\n"
+        "Audio: original soundtrack from your disc\n"
+        "Fallback: missing HD videos play as usual\n\n"
+        "Source: GitHub Releases\n"
+        "Download: resume after closing the launcher\n\n"
+        "Storage: separate from the game\n"
+        "Removal: keeps saves and settings";
+    const std::string version = state.available_version.empty() ? state.installed_version : state.available_version;
+    const std::string release = version.empty() ? kReleasesPage : std::string(kReleasesPage) + "/tag/hd-movies-v" + version;
+    setting_info("hd_movies", "HD movies", help, side_by_side ? row - actions : row, true, nullptr, "View pack on GitHub", release.c_str());
     ImGui::PushFont(nullptr, kSmallSize);
     ImGui::PushTextWrapPos(left + (side_by_side ? row - actions - style.ItemSpacing.x : row));
     muted(caption, tint);
@@ -2907,19 +3128,21 @@ void View::movie_pack_row(const Option& option) {
     if (side_by_side) ImGui::SameLine(left + row - actions);
     else ImGui::SetCursorPosX(left + std::max(0.0f, row - actions));
 
-    ImGui::BeginDisabled(!editable || (!transferring && (state.busy() || !state.offered)));
-    if (button(glyph, action.c_str())) {
-        if (transferring) downloads.pause();
-        else downloads.download();
+    if (show_action) {
+        ImGui::BeginDisabled(!editable || (!transferring && (state.busy() || !state.offered)));
+        if (button(glyph, action.c_str())) {
+            if (transferring) downloads.pause();
+            else downloads.download();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
     }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
     bool checked = session_.hd_movies_enabled();
     ImGui::BeginDisabled(!editable || !state.installed || state.busy());
     if (toggle("##hd_movies", &checked)) session_.set(option, checked ? 1 : 0);
     ImGui::EndDisabled();
 
-    if ((transferring || partial) && state.total) {
+    if ((transferring || verifying || partial) && state.total) {
         ImGui::Spacing();
         const float fraction = std::clamp(static_cast<float>(double(state.received) / double(state.total)), 0.0f, 1.0f);
         ImGui::ProgressBar(fraction, ImVec2(row, 6.0f * scale_), "");
@@ -2928,7 +3151,7 @@ void View::movie_pack_row(const Option& option) {
             const auto seconds = static_cast<uint64_t>(std::min(86400.0, double(remaining) / state.bytes_per_second));
             const std::string eta = seconds >= 60 ? std::to_string(seconds / 60) + "m " + std::to_string(seconds % 60) + "s" : std::to_string(seconds) + "s";
             muted(size_text(static_cast<uint64_t>(state.bytes_per_second)) + "/s · " + eta + " remaining");
-        }
+        } else if (transferring) muted(state.waiting_for_data ? "Waiting for data..." : "Calculating speed...");
     }
     if (!state.error.empty() && caption != state.error) {
         ImGui::PushTextWrapPos(left + row);
@@ -2940,6 +3163,7 @@ void View::movie_pack_row(const Option& option) {
         ImGui::BeginDisabled(!session_.editable() || state.busy());
         if (state.configured && session_.movie_codec_available()) {
             if (ImGui::TextLink("Check for updates")) downloads.check();
+            tooltip("Checks for updates and verifies installed files");
             if (state.installed || stored_partial) ImGui::SameLine();
         }
         if (state.installed) {
@@ -2970,16 +3194,133 @@ void View::movie_pack_row(const Option& option) {
     }
 }
 
+void View::interpolation_control(const Option& option, float control) {
+    const SettingsFile& file = session_.settings();
+    const bool enabled = file.shown(option) != 0;
+    const int rate = file.interpolation_target();
+    const int top = std::max(file.highest(*find_option("video.frame_interpolation_fps")), rate);
+    if (interpolation_choices_top_ != top || interpolation_choices_target_ != rate) {
+        interpolation_choices_ = interpolation_rate_choices(top, rate);
+        interpolation_choices_top_ = top;
+        interpolation_choices_target_ = rate;
+        held_.erase(&option);
+    }
+    const int highest = static_cast<int>(interpolation_choices_.size()) - 1;
+    const auto selected = [&](int position) { return interpolation_choices_[static_cast<size_t>(std::clamp(position, 0, highest))]; };
+    const auto saved = std::ranges::find(interpolation_choices_, rate);
+    const auto held = held_.find(&option);
+    int position = held != held_.end() ? std::clamp(held->second, 0, highest) :
+        static_cast<int>(saved - interpolation_choices_.begin());
+    const auto said = [&](int position) {
+        const int value = selected(position);
+        return value == 0 ? std::string("Display") : std::to_string(value) + " FPS";
+    };
+    float value_width = value_width_;
+    for (const int sample : {0, highest - 1, highest}) value_width = std::max(value_width, ImGui::CalcTextSize(said(sample).c_str()).x);
+    value_width += 10.0f * scale_;
+    const float gap = 12.0f * scale_;
+    const float slider = std::max(32.0f * scale_, control - value_width - 2.0f * gap - toggle_width());
+    ImGui::BeginDisabled(!enabled);
+    ImGui::SetNextItemWidth(slider);
+    const bool moved = ImGui::SliderInt("##value", &position, 0, highest, "", ImGuiSliderFlags_NoInput);
+    const bool released = ImGui::IsItemDeactivatedAfterEdit(), active = ImGui::IsItemActive();
+    if (ImGui::IsItemFocused()) slider_focused_ = true;
+    if (active) active_slider_ = &option;
+    else if (active_slider_ == &option) active_slider_ = nullptr;
+    if (moved) held_[&option] = position;
+    if (released) {
+        session_.set_interpolation_rate(selected(position));
+        held_.erase(&option);
+    } else if (!active) held_.erase(&option);
+    tooltip("Display at the right follows the monitor's refresh rate");
+    const ImVec2 after = ImGui::GetCursorPos();
+    ImGui::SameLine(0.0f, gap);
+    ImGui::PushStyleColor(ImGuiCol_Button, rgb(kRaised));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f * scale_, ImGui::GetStyle().FramePadding.y));
+    const std::string label = said(position) + "###exact_interpolation_rate";
+    const bool opening = ImGui::Button(label.c_str(), ImVec2(value_width, 0.0f));
+    const ImVec2 value_top = ImGui::GetItemRectMin(), value_bottom = ImGui::GetItemRectMax();
+    if (opening) {
+        exact_interpolation_text_.fill('\0');
+        std::to_chars(exact_interpolation_text_.data(), exact_interpolation_text_.data() + exact_interpolation_text_.size() - 1, selected(position));
+        ImGui::OpenPopup("exact_fps");
+    }
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    hand_when_hovered();
+    tooltip("Click to enter an exact rate");
+    ImGui::EndDisabled();
+    ImGui::SameLine(0.0f, gap);
+    bool checked = enabled;
+    if (toggle("##enabled", &checked)) {
+        held_.erase(&option);
+        session_.set_interpolation_rate(checked ? rate : -1);
+    }
+    ImGui::SetCursorPos(ImVec2(after.x, std::max(after.y, ImGui::GetCursorPosY())));
+    if (opening) {
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const float wide = 240.0f * scale_;
+        const float margin = 4.0f * scale_;
+        const float left = viewport->WorkPos.x + margin;
+        const float right = viewport->WorkPos.x + viewport->WorkSize.x - margin - wide;
+        ImGui::SetNextWindowPos(ImVec2(std::clamp(value_top.x, left, std::max(left, right)), value_bottom.y + margin), ImGuiCond_Appearing);
+    }
+    ImGui::SetNextWindowSizeConstraints(ImVec2(240.0f * scale_, 0.0f), ImVec2(240.0f * scale_, FLT_MAX));
+    if (ImGui::BeginPopup("exact_fps", ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Exact FPS");
+        ImGui::SetNextItemWidth(110.0f * scale_);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::InputText("##fps", exact_interpolation_text_.data(), exact_interpolation_text_.size(),
+            ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
+        const bool enter = (ImGui::IsItemFocused() || ImGui::IsItemActive() || ImGui::IsItemDeactivatedAfterEdit()) &&
+            ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+        const std::string_view text(exact_interpolation_text_.data());
+        int exact_rate = 0;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), exact_rate);
+        const bool valid = parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
+            disruptor_present_rate_accepted(exact_rate);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!valid);
+        const bool apply = button(nullptr, "Apply");
+        ImGui::EndDisabled();
+        if (valid && (enter || apply)) {
+            session_.set_interpolation_rate(exact_rate);
+            held_.erase(&option);
+            ImGui::CloseCurrentPopup();
+        }
+        muted("30-320 FPS, 0 = Display", valid ? kMuted : kAmber);
+        ImGui::EndPopup();
+    }
+}
+
 void View::setting_row(const Option& option, float control, int depth) {
     const SettingsFile& file = session_.settings();
+    const std::string_view key = option.key;
+    const bool interpolation = key == "video.frame_interpolation";
     const bool on = session_.editable() && file.applies(option) &&
-                    !(std::string_view(option.key) == "disruptor.movie_filter" && session_.hd_movies_enabled());
+                    !(key == "disruptor.movie_filter" && session_.hd_movies_enabled());
+    const bool described = option.hint && *option.hint;
+    const bool explained = (described || option.notice) && (page_ == static_cast<int>(Page::display) ||
+        key == "disruptor.multisampling" || key == "disruptor.texture_filtering" || key == "disruptor.facing_sprites");
+    constexpr std::pair<std::string_view, const char*> summaries[] = {
+        {"video.fullscreen", "Windowed or fullscreen"},
+        {"video.vsync", "Synchronise with the display"},
+        {"disruptor.resolution", "Window or display resolution"},
+        {"video.aspect_ratio", "How much of the world you see"},
+        {"video.supersampling", "Render at a higher resolution"},
+        {"disruptor.hud_scale", "Scale the HUD"},
+        {"disruptor.dynamic_resolution", "Adjusts resolution under GPU load"},
+        {"disruptor.multisampling", "Smooths jagged edges"},
+        {"disruptor.texture_filtering", "Controls texture sharpness"},
+        {"disruptor.facing_sprites", "Turns sprites toward you"},
+    };
+    const auto summary = std::ranges::find(summaries, key, &std::pair<std::string_view, const char*>::first);
     const bool hanging = depth > 0;
     const float indent = 26.0f * static_cast<float>(depth) * scale_;
     // The control stands at the row's end, and a row stops at a reading width however wide the card is.
     const float row = std::min(ImGui::GetContentRegionAvail().x, kRowWidth * scale_);
     // A switch is narrower than the column kept for a control: its description runs on to the switch.
-    const float text_width = row - (option.kind == Kind::toggle ? toggle_width() : control) - 24.0f * scale_ - indent;
+    const float text_width = row - (option.kind == Kind::toggle && !interpolation ? toggle_width() : control) - 24.0f * scale_ - indent;
     const float top = ImGui::GetCursorPosY();
     if (hanging) {
         // A child row hangs off the row above it: a corner line leads from that row to its label.
@@ -2990,22 +3331,25 @@ void View::setting_row(const Option& option, float control, int depth) {
         draw->AddLineH(at.x + 9.0f * scale_, at.x + 19.0f * scale_, at.y + middle, colour(kBorder), scale_);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
     }
-    ImGui::BeginDisabled(!on);
+    ImGui::BeginDisabled(!on && !explained);
     ImGui::BeginGroup();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 3.0f * scale_));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + text_width);
-    ImGui::PushFont(bold_, kFontSize * 1.125f);
-    ImGui::PushStyleColor(ImGuiCol_Text, rgb(0xffffff));
-    ImGui::TextUnformatted(option.label);
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-    const bool described = option.hint && *option.hint;
+    if (explained) setting_info(option.key, option.label, described ? option.hint : "", text_width, on, option.notice);
+    else {
+        ImGui::PushFont(bold_, kFontSize * 1.125f);
+        ImGui::PushStyleColor(ImGuiCol_Text, rgb(0xffffff));
+        ImGui::TextUnformatted(option.label);
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    }
     // A little more room under the name than between the description's lines, so the name heads them rather than joins them.
-    if (described) ImGui::Dummy(ImVec2(0.0f, 1.0f * scale_));
+    if (described && !explained) ImGui::Dummy(ImVec2(0.0f, 1.0f * scale_));
     ImGui::PushFont(nullptr, kSmallSize);
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(kHint));
-    if (described) hint_lines(option.hint, text_width);
-    if (option.notice) {
+    if (explained && summary != std::end(summaries)) ImGui::TextUnformatted(summary->second);
+    if (described && !explained) hint_lines(option.hint, text_width);
+    if (option.notice && !explained) {
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(kAmber));
         ImGui::TextUnformatted(option.notice);
         ImGui::PopStyleColor();
@@ -3026,11 +3370,14 @@ void View::setting_row(const Option& option, float control, int depth) {
     ImGui::PopTextWrapPos();
     ImGui::PopStyleVar();
     ImGui::EndGroup();
+    ImGui::EndDisabled();
     const float bottom = ImGui::GetCursorPosY();
     ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + row - control, top + 2.0f * scale_));
+    ImGui::BeginDisabled(!on);
     const int value = file.shown(option);
     const int highest = file.highest(option);
-    switch (option.kind) {
+    if (interpolation) interpolation_control(option, control);
+    else switch (option.kind) {
     case Kind::toggle: {
         bool checked = value != 0;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + control - toggle_width());

@@ -1,4 +1,5 @@
 #include "launcher_settings.h"
+#include "game/render/sky_lighting.h"
 #include "startup_log.h"
 
 #ifdef _WIN32
@@ -8,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -23,6 +25,14 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace {
+int renderer_shadows = -1;
+int renderer_sun = -1;
+}
+
+extern "C" void gl_renderer_set_ddgi_shadows(int enabled) { renderer_shadows = enabled; }
+extern "C" void gl_renderer_set_ddgi_sun(int enabled) { renderer_sun = enabled; }
 
 namespace fs = std::filesystem;
 using namespace disruptor::launcher;
@@ -419,9 +429,9 @@ void placements() {
         if (row.page == Page::movies) movies.emplace_back(row.key);
         if (row.page == Page::experimental && row_shown(row.key)) experimental.emplace_back(row.key);
     }
-    require(enhancements.size() >= 3 && enhancements[0] == "disruptor.frame_unlock" &&
-                enhancements[1] == "video.frame_interpolation" && enhancements[2] == "video.frame_interpolation_fps",
-            "Enhancements opens with 60 FPS gameplay and In-between frames");
+    require(enhancements.size() >= 2 && enhancements[0] == "disruptor.frame_unlock" &&
+                enhancements[1] == "video.frame_interpolation" && !row_shown("video.frame_interpolation_fps"),
+            "Enhancements opens with 60 FPS gameplay and one In-between frames control");
     require(at("disruptor.camera_sway") == at("disruptor.draw_distance") + 1,
             "Camera sway follows Draw distance");
     require(movies == std::vector<std::string_view>{"disruptor.movie_filter", "disruptor.movie_fill", "disruptor.hd_movies"},
@@ -437,15 +447,17 @@ void absent(const fs::path& folder) {
     require(settings.shown(option("disruptor.crosshair_size")) == 70 && Settings{}.crosshair_size == 70,
             "a new profile uses a 70 percent crosshair in the launcher and the game");
     for (const auto& one : options()) {
-        if (std::string_view(one.key) == "video.frame_interpolation_fps") continue;
         require(settings.shown(one) == one.initial, "a missing key must show what a new installation has");
     }
     const Option& rate = option("video.frame_interpolation_fps");
-    require(settings.highest(rate) == 320 && settings.shown(rate) == 320, "an unknown display must cap the rate at 320");
+    require(settings.shown(option("disruptor.ambient_occlusion")) == 1 && Settings{}.ambient_occlusion,
+            "Ambient occlusion is enabled for a fresh profile");
+    require(settings.highest(rate) == 320 && settings.shown(rate) == 60 && settings.interpolation_rate() == 60,
+            "an unknown display defaults to 60 FPS with the fixed 320 FPS maximum");
     settings.set_display_rate(143.9);
-    require(settings.highest(rate) == 320 && settings.shown(rate) == 320, "a slower display must leave the rate its 320");
+    require(settings.highest(rate) == 320 && settings.shown(rate) == 60, "a display does not change the explicit default");
     settings.set_display_rate(359.9);
-    require(settings.highest(rate) == 360 && settings.shown(rate) == 360, "the rate must reach a faster display's own");
+    require(settings.highest(rate) == 320 && settings.shown(rate) == 60, "a faster display must keep the same maximum");
     require(!fs::exists(folder / "none"), "reading must write nothing");
     require(settings.saves_folder() == folder / "none", "saves are beside the settings by default");
 }
@@ -630,10 +642,10 @@ void reset_to_new(const fs::path& folder) {
     const fs::path file = folder / "settings.toml";
     SettingsFile settings(file);
     const auto& sway = option("disruptor.camera_sway");
-    require(sway.choices.size() == 3 && std::string_view(sway.choices[0]) == "Normal" &&
+    require(sway.choices.size() == 3 && std::string_view(sway.choices[0]) == "Original" &&
                 std::string_view(sway.choices[1]) == "Light" && std::string_view(sway.choices[2]) == "Off" &&
                 settings.shown(sway) == 1,
-            "Camera sway shows Normal, Light and Off, starting at Light");
+            "Camera sway shows Original, Light and Off, starting at Light");
     Settings old_normal;
     old_normal.has_camera_sway = true;
     old_normal.camera_sway = PSXRecompV4::kDisruptorSwayNormal;
@@ -665,9 +677,10 @@ void reset_to_new(const fs::path& folder) {
     for (const auto& row : layout())
         require(settings.reset(row.page), "every page can be reset");
     for (const auto& one : options())
-        require(settings.shown(one) == (std::string_view(one.key) == "video.frame_interpolation_fps" ? settings.highest(one) : one.initial),
+        require(settings.shown(one) == one.initial,
                 "every page reset shows what a new installation has");
-    require(has(file, "mouse_aim = true") && has(file, "master_volume = 100") && has(file, "frame_interpolation_fps = 0") &&
+    require(has(file, "mouse_aim = true") && has(file, "master_volume = 100") && has(file, "frame_interpolation = true") &&
+            has(file, "frame_interpolation_fps = 60") && has(file, "ambient_occlusion = true") &&
             settings.language_disc() == french, "a reset writes the page's rows and leaves the language");
 
     write(file, "[disruptor]\nfield_of_view = 125\ndynamic_shadows = true\nshot_lights = true\n"
@@ -751,18 +764,50 @@ void aspects(const fs::path& folder) {
 void rates(const fs::path& folder) {
     const fs::path file = folder / "settings.toml";
     const Option& rate = option("video.frame_interpolation_fps");
-    write(file, "[video]\nframe_interpolation_fps = 400\n");
+    const auto choices = interpolation_rate_choices(320, 118);
+    const auto retained = std::ranges::find(choices, 118);
+    require(choices.front() == 30 && choices.back() == 0 && retained != choices.end() &&
+                std::next(retained) != choices.end() && *std::next(retained) == 120 &&
+                std::ranges::find(choices, 144) != choices.end() && std::ranges::find(choices, 165) != choices.end(),
+            "the sparse slider retains a custom rate and makes common refresh rates adjacent, with Display last");
+    const auto fast = interpolation_rate_choices(320, 777);
+    require(fast[fast.size() - 2] == 320 && fast.back() == 0 &&
+                std::ranges::find(fast, 777) == fast.end(),
+            "a previous excessive rate cannot extend the slider range");
+    write(file, "[video]\nframe_interpolation = true\nframe_interpolation_fps = 1000\n");
     SettingsFile settings(file);
     settings.set_display_rate(144.0);
     require(settings.load() && settings.shown(rate) == 320, "a rate over the control's top is shown as the top");
     settings.set_display_rate(480.0);
-    require(settings.shown(rate) == 400 && settings.highest(rate) == 480, "a rate the display reaches is shown as it is");
+    require(settings.shown(rate) == 320 && settings.highest(rate) == 320 &&
+                settings.interpolation_target() == 320 && settings.interpolation_rate() == 320,
+            "a faster display still clamps an old excessive rate to 320");
     write(file, "[video]\nframe_interpolation_fps = 300\n");
     settings.set_display_rate(144.0);
     require(settings.load() && settings.shown(rate) == 300, "a rate over the display's and under 320 is shown as it is");
     write(file, "[video]\nframe_interpolation_fps = 0\n");
     settings.set_display_rate(60.0);
     require(settings.load() && settings.shown(rate) == 320, "the display's own rate is shown as the top of the control");
+    write(file, "[video]\nframe_interpolation = true\nframe_interpolation_fps = 120\n");
+    require(settings.load() && settings.interpolation_rate() == 120, "the merged control preserves a previously chosen explicit rate");
+    require(settings.set_interpolation_rate(-1) && settings.interpolation_rate() == -1 && has(file, "frame_interpolation = false") &&
+                settings.interpolation_target() == 120 && has(file, "frame_interpolation_fps = 120"),
+            "Off disables interpolation without losing the displayed explicit rate");
+    require(settings.set_interpolation_rate(settings.interpolation_target()) && settings.interpolation_rate() == 120,
+            "enabling with the stored target restores the previous rate directly");
+    require(settings.set_interpolation_rate(0) && settings.interpolation_rate() == 0 && has(file, "frame_interpolation = true") &&
+                has(file, "frame_interpolation_fps = 0"), "Display enables interpolation and preserves the automatic rate sentinel");
+    require(settings.set_interpolation_rate(144) && settings.interpolation_rate() == 144 && has(file, "frame_interpolation_fps = 144"),
+            "selecting explicit FPS updates both fields together");
+    require(settings.set_interpolation_rate(320) && settings.interpolation_rate() == 320 && has(file, "frame_interpolation_fps = 320"),
+            "the maximum explicit rate can be saved");
+    const std::string before = read(file);
+    require(!settings.set_interpolation_rate(29) && !settings.set_interpolation_rate(321) &&
+                !settings.set_interpolation_rate(1000) && !settings.set(rate, 1000) && read(file) == before,
+            "invalid targets do not write either field");
+    require(settings.reset(Page::enhancements) && settings.interpolation_rate() == 60 && has(file, "frame_interpolation = true") &&
+                has(file, "frame_interpolation_fps = 60"),
+            "resetting Enhancements resets the hidden rate together with the merged control");
     fs::remove(file);
 }
 
@@ -853,6 +898,7 @@ void log(const fs::path& folder) {
 void defaults_filled(const fs::path& folder) {
     const Settings empty;
     const Settings filled = disruptor::settings::with_defaults(empty);
+    require(filled.has_ambient_occlusion && filled.ambient_occlusion, "ambient occlusion starts enabled in the game");
     require(!filled.probe_lighting && !filled.dynamic_shadows && !filled.shot_lights && !filled.sun_lighting && !filled.air_light,
             "experimental lighting starts disabled");
     require(filled.probe_strength == 100 && filled.shadow_strength == 180 && filled.shadow_fill == 50 &&
@@ -868,9 +914,21 @@ void defaults_filled(const fs::path& folder) {
     Settings chosen;
     option("disruptor.smooth_fade").set(chosen, 0);
     option("disruptor.horizontal_sensitivity").set(chosen, 300);
+    option("disruptor.ambient_occlusion").set(chosen, 0);
+    option("video.frame_interpolation").set(chosen, 0);
     const Settings kept = disruptor::settings::with_defaults(chosen);
     require(stored(kept, option("disruptor.smooth_fade")) == 0 && stored(kept, option("disruptor.horizontal_sensitivity")) == 300,
             "what the file names stays as it was");
+    require(kept.has_ambient_occlusion && !kept.ambient_occlusion &&
+                kept.has_frame_interpolation && !kept.frame_interpolation,
+            "saved disabled effects remain disabled");
+    const Option& rate = option("video.frame_interpolation_fps");
+    for (const auto& [saved_rate, expected] : std::array{std::pair{0, 0}, std::pair{120, 120}, std::pair{1000, 320}}) {
+        rate.set(chosen, saved_rate);
+        const Settings normalized = disruptor::settings::with_defaults(chosen);
+        require(rate.saved(normalized) && rate.get(normalized) == expected,
+                "game defaults enforce the player maximum while preserving Display and valid rates");
+    }
 
     const fs::path file = folder / "defaults.toml";
     fs::remove(file);
@@ -886,6 +944,27 @@ void defaults_filled(const fs::path& folder) {
     const Settings half = disruptor::settings::with_defaults(shading);
     require(!half.has_multisampling && half.multisampling == 0 && half.sample_shading,
             "a file naming one half of anti-aliasing keeps it, the other half is off as the list starts");
+}
+
+void sky_lighting_switches() {
+    PSXRecompV4::UserSettings preferences;
+    const auto apply = [&](bool shadows, bool replay, bool expected_sun) {
+        renderer_shadows = renderer_sun = -1;
+        disruptor::render::apply_shadow_lighting(preferences, shadows, replay);
+        require(renderer_shadows == shadows && renderer_sun == expected_sun, "both renderer switches match the profile");
+    };
+    apply(false, false, false);
+    apply(true, false, true);
+    apply(true, true, false);
+    preferences.has_sun_lighting = true;
+    apply(true, false, false);
+    apply(false, false, false);
+    apply(true, false, false);
+    preferences.sun_lighting = true;
+    apply(false, false, false);
+    apply(true, false, true);
+    apply(false, true, true);
+    apply(true, true, true);
 }
 
 void fixed_lighting_amounts(const fs::path& folder) {
@@ -910,13 +989,18 @@ void fixed_lighting_amounts(const fs::path& folder) {
     const std::pair<const char*, const char*> dependencies[] = {{"disruptor.shot_lights", "disruptor.probe_lighting"},
                                                                 {"disruptor.dynamic_shadows", "disruptor.sun_lighting"}};
     for (const auto& [parent, child] : dependencies) {
-        require(settings.applies(option(child)) && settings.shown(option(child)) && !settings.set(option(child), 0),
-                "an enabled parent enables its hidden lighting effect despite an older value");
+        const bool follows_parent = std::string_view(child) == "disruptor.probe_lighting";
+        require(settings.applies(option(child)) && settings.shown(option(child)) == follows_parent && !settings.set(option(child), 0),
+                "bounced light follows shots and a saved sky-light opt-out survives enabled shadows");
         require(settings.set(option(parent), 0) && !settings.applies(option(child)) && !settings.shown(option(child)),
                 "switching the parent off disables the dependent effect");
-        require(settings.set(option(parent), 1) && settings.applies(option(child)) && settings.shown(option(child)),
-                "the dependent effect comes on with the parent");
+        require(settings.set(option(parent), 1) && settings.applies(option(child)) && settings.shown(option(child)) == follows_parent,
+                "toggling the parent preserves the sky-light opt-out");
     }
+    write(file, "[disruptor]\ndynamic_shadows = true\n");
+    require(settings.load() && settings.shown(option("disruptor.sun_lighting")) &&
+                !disruptor::settings::sky_lighting_enabled(PSXRecompV4::load_user_settings(file), true, true),
+            "a missing sky setting follows shadows in play and stays off in an older capsule");
     fs::remove(file);
 }
 
@@ -937,15 +1021,21 @@ void saves_beside_game(const fs::path& folder) {
 // The runtime's own keys are not filled in: game.toml must give the game the values the table starts from.
 void runtime_defaults() {
     const fs::path source = DISRUPTOR_SOURCE_DIR;
-    const auto game = PSXRecompV4::load_game_config(source / "game.toml");
-    Settings as_game;
-    as_game.has_supersampling = as_game.has_aspect_ratio = as_game.has_frame_interpolation = true;
-    as_game.supersampling = game.runtime.video_supersampling;
-    as_game.aspect_num = game.runtime.video_aspect_num;
-    as_game.aspect_den = game.runtime.video_aspect_den;
-    as_game.frame_interpolation = game.runtime.video_frame_interpolation;
-    for (const char* key : {"video.supersampling", "video.aspect_ratio", "video.frame_interpolation"})
-        require(option(key).get(as_game) == option(key).initial, "a row starts from another value than game.toml gives the game");
+    for (const char* profile : {"game.toml", "game-widescreen.toml"}) {
+        const auto game = PSXRecompV4::load_game_config(source / profile);
+        Settings as_game;
+        as_game.has_supersampling = as_game.has_aspect_ratio = as_game.has_frame_interpolation = as_game.has_frame_interpolation_fps = true;
+        as_game.supersampling = game.runtime.video_supersampling;
+        as_game.aspect_num = game.runtime.video_aspect_num;
+        as_game.aspect_den = game.runtime.video_aspect_den;
+        as_game.frame_interpolation = game.runtime.video_frame_interpolation;
+        as_game.frame_interpolation_fps = game.runtime.video_frame_interpolation_fps;
+        for (const char* key : {"video.supersampling", "video.frame_interpolation", "video.frame_interpolation_fps"})
+            require(option(key).get(as_game) == option(key).initial, "a row starts from another value than the runtime config gives the game");
+        if (std::string_view(profile) == "game.toml")
+            require(option("video.aspect_ratio").get(as_game) == option("video.aspect_ratio").initial,
+                    "the default aspect ratio matches the launcher");
+    }
 }
 } // namespace
 
@@ -1008,6 +1098,7 @@ int main() {
         log(folder);
         defaults_filled(folder);
         fixed_lighting_amounts(folder);
+        sky_lighting_switches();
         runtime_defaults();
         std::cout << "Launcher settings, reset, language discs and log tail tests passed\n";
     } catch (const std::exception& error) {

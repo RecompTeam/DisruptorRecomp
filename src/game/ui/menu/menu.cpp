@@ -145,12 +145,22 @@ void set_menu_open(bool open) {
         g_menu.open = true;
     } else {
         g_menu.open = false;
+        g_menu.options_hint = false;
+        g_menu.options_hint_button = -1;
         (void)flush_preferences();
         if (g_menu.record_shown) start_shown_recording();
         if (g_menu.restore_mouse_capture)
             (void)disruptor_mouse_set_captured(1);
         g_menu.restore_mouse_capture = false;
     }
+}
+
+extern "C" void disruptor_options_hint_open(void) {
+    gl_renderer_render_thread_sync("options hint");
+    if (!g_menu.imgui_ready || g_menu.open) return;
+    g_menu.options_hint = true;
+    g_menu.options_hint_button = -1;
+    set_menu_open(true);
 }
 
 namespace {
@@ -272,6 +282,38 @@ void draw_menu() {
     if (!keep_open && g_menu.open) set_menu_open(false);
 }
 
+void open_settings_from_options_hint() {
+    g_menu.options_hint = false;
+    g_menu.options_hint_button = -1;
+}
+
+void draw_options_hint() {
+    const ImVec2 room = ImGui::GetIO().DisplaySize;
+    const float scale = std::clamp(room.y / 720.0f, 1.0f, 3.0f);
+    const float wide = std::min(420.0f * scale, room.x - 24.0f * scale);
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), room, IM_COL32(0, 0, 0, 125));
+    ImGui::SetNextWindowPos(ImVec2(room.x * 0.5f, room.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(wide, 0), ImVec2(wide, room.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * scale, 14.0f * scale));
+    ImGui::Begin("OPTIONS", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::SetWindowFontScale(scale);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted("Options are not ready yet");
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Press ` (below Esc) on your keyboard to open settings");
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f), "Gamepad navigation in Settings is not supported yet");
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    if (ImGui::Button("Back")) set_menu_open(false);
+    ImGui::SetItemDefaultFocus();
+    ImGui::SameLine();
+    if (ImGui::Button("Open settings")) open_settings_from_options_hint();
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
 void on_runtime_ready(void *, SDL_Window *window, int backend) {
     disruptor_cheats_reset_session();
     disruptor_far_rendering_reset_session();
@@ -325,6 +367,29 @@ int on_sdl_event(void *, const SDL_Event *event) {
     }
 #endif
     if (!g_menu.open && state_browser_event(event)) return 1;
+    if (event && g_menu.options_hint) {
+#if defined(PSX_SDL3)
+        const bool down = event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, up = event->type == SDL_EVENT_GAMEPAD_BUTTON_UP;
+        if (down || up) {
+            const int button = event->gbutton.button;
+            const int64_t controller = event->gbutton.which;
+            const bool back = button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_EAST || button == SDL_GAMEPAD_BUTTON_START;
+#else
+        const bool down = event->type == SDL_CONTROLLERBUTTONDOWN, up = event->type == SDL_CONTROLLERBUTTONUP;
+        if (down || up) {
+            const int button = event->cbutton.button;
+            const int64_t controller = event->cbutton.which;
+            const bool back = button == SDL_CONTROLLER_BUTTON_A || button == SDL_CONTROLLER_BUTTON_B || button == SDL_CONTROLLER_BUTTON_START;
+#endif
+            if (down && back) {
+                g_menu.options_hint_button = button;
+                g_menu.options_hint_controller = controller;
+            } else if (up && button == g_menu.options_hint_button && controller == g_menu.options_hint_controller) {
+                set_menu_open(false);
+            }
+            return 1;
+        }
+    }
     if (event && event->type == SDL_CONTROLLERAXISMOTION) {
 #if defined(PSX_SDL3)
         disruptor_selection_wheel_controller_axis(event->gaxis.axis, event->gaxis.value);
@@ -333,11 +398,16 @@ int on_sdl_event(void *, const SDL_Event *event) {
 #endif
     }
     if (event && event->type == SDL_CONTROLLERDEVICEREMOVED) {
+        g_menu.options_hint_button = -1;
         disruptor_selection_wheel_cancel();
         disruptor_selection_wheel_controller_axis(0, 0);
         disruptor_selection_wheel_controller_axis(1, 0);
     }
     const bool toggle = scancode_event(event, SDL_SCANCODE_GRAVE);
+    if (toggle && g_menu.options_hint) {
+        open_settings_from_options_hint();
+        return 1;
+    }
     const bool close =
         g_menu.open && scancode_event(event, SDL_SCANCODE_ESCAPE);
     if (toggle || close) {
@@ -516,7 +586,10 @@ void render_gl(void *, int width, int height) {
         return;
     }
 #if DISRUPTOR_DEV_TOOLS
-    if (g_asked_tab) set_menu_open(true);
+    if (g_asked_tab && std::strcmp(g_asked_tab, "OptionsHint") == 0) {
+        g_asked_tab = nullptr;
+        disruptor_options_hint_open();
+    } else if (g_asked_tab) set_menu_open(true);
 #endif
     if (disruptor_selection_wheel_open()) {
         if (!initialize_imgui()) return;
@@ -535,7 +608,9 @@ void render_gl(void *, int width, int height) {
     ImGui_ImplOpenGL3_NewFrame();
     imgui_sdl_new_frame();
     ImGui::NewFrame();
-    draw_menu();
+    draw_pause_row_behind_menu(width, height);
+    if (g_menu.options_hint) draw_options_hint();
+    else draw_menu();
     draw_achievements_overlay(width, height);
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());

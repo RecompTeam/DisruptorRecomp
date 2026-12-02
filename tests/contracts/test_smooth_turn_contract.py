@@ -170,13 +170,14 @@ require(
 require(
     """    const double shown = g_mouse.shown_yaw_fraction;
     g_mouse.shown_yaw_fraction = g_mouse.fractional_yaw;
-    const bool stick_turns = pad && g_mouse.sticks.layout != disruptor::sticks::Layout::classic;
+    const bool stick_turns = pad_in_focus && g_mouse.sticks.layout != disruptor::sticks::Layout::classic;
     set_residual(
         g_mouse.high_precision_camera && ((g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) || stick_turns)
             ? shown
             : 0.0);
 """
     in mouse
+    and "const bool pad_in_focus = pad && focused;" in mouse
     and mouse.count("    g_mouse.fractional_yaw = 0.0;\n    g_mouse.shown_yaw_fraction = 0.0;\n") == 2
     and mouse.count("g_mouse.shown_yaw_fraction = 0.0;") == 2
     and "    double shown_yaw_fraction = 0.0;  // what fractional_yaw was a frame ago\n" in mouse

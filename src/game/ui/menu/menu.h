@@ -51,9 +51,11 @@
 #endif
 #include "game/settings/options.h"
 #include "game/ui/hint.h"
+#include "game/ui/options_hint.h"
 #include "config_loader.h"
 #include "gpu.h"
 #include "gpu_ddgi.h"
+#include "game/render/sky_lighting.h"
 #include "host_ui.h"
 #include "psx_keybinds.h"
 #include "psx_netplay.h"
@@ -144,6 +146,9 @@ struct DevMenuState {
     int backend = PSX_HOST_UI_BACKEND_NONE;
     bool imgui_ready = false;
     bool open = false;
+    bool options_hint = false;
+    int options_hint_button = -1;
+    int64_t options_hint_controller = 0;
     ImVec2 menu_size{}, menu_display{};
     bool restore_mouse_capture = false;
     bool aspect_apply_failed = false;
@@ -248,6 +253,7 @@ void mark_fog_shape(int shape);
 void mark_detailed_logging(bool value);
 void mark_occlusion_shape(int reach, int strength);
 void mark_facing_sprites(bool value);
+void set_dynamic_shadows(int enabled);
 void mark_lighting();
 void mark_sun(int mission, const int amounts[2]);
 void apply_diagnostic_view(int view);
@@ -280,6 +286,7 @@ bool state_browser_captures();
 bool state_browser_shown();
 bool state_browser_event(const SDL_Event *event);
 void draw_state_browser(int width, int height);
+void draw_pause_row_behind_menu(int width, int height);
 void release_achievement_pictures();
 // A badge's picture for ImGui, 0 until it is fetched or when it cannot be read. The render thread.
 unsigned achievement_picture(const std::string &url);

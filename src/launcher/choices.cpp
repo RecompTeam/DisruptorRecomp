@@ -1,4 +1,5 @@
 #include "choices.h"
+#include "atomic_file_write.h"
 
 #include <fstream>
 #include <sstream>
@@ -43,14 +44,13 @@ LauncherChoices read_choices(const std::filesystem::path& file) {
 }
 
 bool write_choices(const std::filesystem::path& file, const LauncherChoices& choices) {
-    std::ofstream output(file, std::ios::binary | std::ios::trunc);
+    std::ostringstream output;
     output << check_key << (choices.check_for_updates ? "true" : "false") << "\n";
     output << close_key << (choices.close_after_start ? "true" : "false") << "\n";
     if (const auto& place = choices.window)
         output << window_key << place->x << " " << place->y << " " << place->width << " " << place->height << " "
                << (place->maximized ? 1 : 0) << "\n";
-    output.close();
-    return !output.fail();
+    return psx::atomic_write_file(file, output.str());
 }
 
 } // namespace disruptor::launcher

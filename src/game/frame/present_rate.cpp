@@ -13,13 +13,20 @@
 #include <cstdint>
 #include <cstdlib>
 
-extern "C" void gl_renderer_interpolation_diag(int *enabled, int *suspended, int *history_frames,
-                                               double *host_hz, double *target_hz, uint64_t *swaps);
+namespace {
+bool runtime_rate_override_active() {
+    const char *value = std::getenv("PSX_FRAME_INTERPOLATION_FPS");
+    if (!value) return false;
+    const int rate = std::atoi(value);
+    // The framework retains a wider range for developer overrides.
+    return rate == 0 || (rate >= kDisruptorPresentRateLowest && rate <= 1000);
+}
+}
 
 int disruptor_present_rate_enable(int enabled) {
     int target = 0, blend = 0;
     psx_host_video_get_interpolation(nullptr, &target, &blend);
-    return psx_host_video_set_interpolation(enabled ? 1 : 0, target, blend) != 0;
+    return psx_host_video_set_interpolation(enabled ? 1 : 0, disruptor_present_rate_normalized(target), blend) != 0;
 }
 
 int disruptor_present_rate_switch(const char *label, const char *hint, int available, int *enabled) {
@@ -43,15 +50,13 @@ int disruptor_present_rate_apply(int frames_per_second) {
     int enabled = 0, blend = 0;
     psx_host_video_get_interpolation(&enabled, nullptr, &blend);
     /* The rate never switches in-between frames on: that is the switch's business. */
-    return enabled && psx_host_video_set_interpolation(1, frames_per_second, blend) != 0;
+    return enabled && disruptor_present_rate_accepted(frames_per_second) && psx_host_video_set_interpolation(1, frames_per_second, blend) != 0;
 }
 
 int disruptor_present_rate_control(const char *label, const char *hint, int *accepted) {
     int enabled = 0, target = 0, changed = 0;
-    double display_hz = 0.0;
     psx_host_video_get_interpolation(&enabled, &target, nullptr);
-    gl_renderer_interpolation_diag(nullptr, nullptr, nullptr, &display_hz, nullptr, nullptr);
-    const int top = disruptor_present_rate_top(display_hz);
+    const int top = kDisruptorPresentRateHighest;
     int shown = disruptor_present_rate_shown(target, top);
     if (!enabled) ImGui::BeginDisabled();
     ImGui::SetNextItemWidth(260.0f);
@@ -65,14 +70,12 @@ int disruptor_present_rate_control(const char *label, const char *hint, int *acc
     if (!enabled) ImGui::EndDisabled();
     if (!enabled)
         ImGui::TextDisabled("In-between frames are off");
-    else if (const char *launcher = std::getenv("PSX_FRAME_INTERPOLATION_FPS");
-             launcher && disruptor_present_rate_accepted(std::atoi(launcher)))
+    else if (runtime_rate_override_active())
         ImGui::TextDisabled(
             "Pictures shown per second\nApplied now and saved, but "
             "PSX_FRAME_INTERPOLATION_FPS of the launcher replaces it at the next start");
     else
         ImGui::TextDisabled(
-            "Pictures shown per second\nThe top is the display's refresh rate, rounded, or 320 when "
-            "that rate is lower, not known or outside the host's range\nApplied now and saved");
+            "Pictures shown per second\nMaximum 320 FPS\nApplied now and saved");
     return changed;
 }

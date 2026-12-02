@@ -226,11 +226,12 @@ for present_name in (
     body = function_body(gl, present_name)
     helper_call = f"{host_ui_helper}("
     require(
-        helper_call in body and "psx_host_ui_render_gl" not in body and "SDL_GL_SwapWindow" in body,
+        helper_call in body and "psx_host_ui_render_gl" not in body and "gl_window_swap(&s_game_clock, NULL)" in body,
         f"{present_name} must use the state-restoring host UI helper",
     )
     require(
-        body.index(helper_call) < body.index("SDL_GL_SwapWindow"), f"{present_name} renders the menu after SwapWindow"
+        body.index(helper_call) < body.index("gl_window_swap(&s_game_clock, NULL)"),
+        f"{present_name} renders the menu after SwapWindow",
     )
 
 require(
@@ -311,7 +312,7 @@ require(
     presenter.index("interp_draw_quad(")
     < presenter.index("interp_submit_picture(image, shown < 1.0f, ww, wh);")
     < presenter.index("shown_capture(1, shown);")
-    < presenter.index("SDL_GL_SwapWindow")
+    < presenter.index("gl_window_swap(&s_present_clock, &swapped)")
     and submission.index("interp_layer_draw(ww, wh);") < submission.index("s_interp_draw_fence = p_glFenceSync("),
     "the presenter lays the layer over its picture before the fence the main thread waits on, the read-back and the swap",
 )
@@ -507,9 +508,34 @@ for flag in (
 ):
     require(flag in flags_body, f"visible menu must request {flag}")
 
+options_hint = function_body(menu, "draw_options_hint")
+require(
+    'ImGui::Begin("OPTIONS"' in options_hint
+    and "Options are not ready yet" in options_hint
+    and "Press ` (below Esc) on your keyboard to open settings" in options_hint
+    and "Gamepad navigation in Settings is not supported yet" in options_hint
+    and 'ImGui::Button("Back")' in options_hint
+    and 'ImGui::SameLine();\n    if (ImGui::Button("Open settings")) open_settings_from_options_hint();' in options_hint
+    and "if (toggle && g_menu.options_hint) {\n        open_settings_from_options_hint();" in menu
+    and "up && button == g_menu.options_hint_button && controller == g_menu.options_hint_controller" in menu,
+    "OPTIONS explains the fixed settings key and unsupported gamepad navigation, with a safe return from a gamepad release",
+)
+options_transition = function_body(menu, "open_settings_from_options_hint")
+require(
+    "g_menu.options_hint = false;" in options_transition
+    and "g_menu.options_hint_button = -1;" in options_transition
+    and "set_menu_open(" not in options_transition,
+    "the button and shortcut must open settings without closing the overlay or briefly recapturing the mouse",
+)
+
 require(
     "psx_host_ui_game_input_captured()" in function_body(mouse, "mouse_aim_frame"),
     "mouse mod must cooperate with host menu input capture",
+)
+require(
+    "draw_pause_row_behind_menu(width, height);" in function_body(menu, "render_gl")
+    and "draw_pause_row(width, height, ImGui::GetBackgroundDrawList());" in read("src/game/ui/menu/state_browser.cpp"),
+    "the host SAVE STATES line is drawn behind the modern settings, not lost or placed over the settings window",
 )
 
 for token in (
@@ -990,7 +1016,12 @@ fixed_light_amounts = {
 require(
     len(shared_keys) == 87
     and staged_keys
-    == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls - launcher_only
+    == shared_keys
+    - legacy_light_offsets
+    - fixed_light_amounts
+    - automatic_render_controls
+    - launcher_only
+    - {"disruptor.sun_lighting"}
     and applied_keys
     == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls - launcher_only
     and all(f'option_slider("{key}"' not in function_body(menu, "draw_lighting") for key in fixed_light_amounts)

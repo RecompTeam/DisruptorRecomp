@@ -145,10 +145,13 @@ void test_match() {
 
     Guest paused;
     const rows::Row *resume = rows::match(0x80042DE0u, rows::kPause, 0u, 0u, paused);
-    const rows::Row *volume_line = rows::match(0x80042EB0u, rows::kPause, 0u, 0u, paused);
+    const rows::Row *abort = rows::match(rows::kAbortDrawn, rows::kPause, 0u, 0u, paused);
     expect(resume && resume->left == rows::kCross && resume->writes[0].address == rows::kPauseCursor && resume->writes[0].value == 0 &&
-               volume_line && volume_line->left == rows::kRight && volume_line->right == rows::kLeft,
-           "the pause menu's lines: RESUME MISSION chosen with Cross, a volume stepped");
+               abort && abort->left == rows::kCross && abort->writes[0].value == 1,
+           "the pause menu's remaining native rows are RESUME MISSION and ABORT MISSION");
+    const rows::Row* options = rows::match(rows::kSoundDrawn, rows::kPause, 0u, 0u, paused);
+    expect(options && options->left == rows::kCross && options->right == 0u && options->writes[0].value == 2 &&
+               !rows::match(rows::kMusicDrawn, rows::kPause, 0u, 0u, paused), "the old SOUND row selects OPTIONS rather than stepping a volume, and MUSIC is hidden");
     expect(!rows::match(0x80042C70u, rows::kPause, 0u, 0u, paused), "YES is no row while ABORT does not ask");
     paused.words[rows::kPauseAsks] = 1u;
     const rows::Row *no = rows::match(0x80042CA0u, rows::kPause, 0u, 0u, paused);

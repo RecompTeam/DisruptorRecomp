@@ -300,6 +300,7 @@ if(BUILD_TESTING)
     add_test(NAME disruptor_disc_import COMMAND disruptor-disc-import-test)
 
     add_executable(disruptor-launcher-settings-test "${PROJECT_SOURCE_DIR}/tests/unit/launcher_settings_test.cpp")
+    target_include_directories(disruptor-launcher-settings-test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
     target_link_libraries(disruptor-launcher-settings-test PRIVATE disruptor-launcher-model)
     target_compile_definitions(disruptor-launcher-settings-test PRIVATE "DISRUPTOR_SOURCE_DIR=LR\"(${PROJECT_SOURCE_DIR})\"")
     add_test(NAME disruptor_launcher_settings COMMAND disruptor-launcher-settings-test)

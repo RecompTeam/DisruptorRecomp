@@ -149,7 +149,7 @@ require(
     '        disruptor_diagnostics_note("setting %s = %d", option->key, option->get(g_preferences.pending));\n'
     "    g_preferences.clean();\n"
     in menu
-    and '    std::printf("disruptor: settings at start: %s\\n", disruptor::settings::describe(settings).c_str());\n'
+    and '    std::printf("disruptor: settings at start: %s\\n", disruptor::settings::describe(settings, lighting_replay()).c_str());\n'
     in menu,
     "every session's log says its settings, or that their file is invalid, and when its first frame came, and the detailed "
     "one times its lines, says each setting the menu saved and takes no more driver messages a frame than the queue holds",

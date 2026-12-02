@@ -108,11 +108,60 @@ def check(launcher: Path, folder: Path) -> None:
         "Tab reaches the page's own controls, one after another",
     )
     require(
-        walk[2].in_sidebar and "page 1" in walk[2].view, "Escape takes the cursor from the page back to the side bar"
+        walk[2].in_sidebar and "page 1" in walk[2].view,
+        "Escape takes the cursor from the page back to the side bar",
     )
     require(walk[3].in_sidebar and "page 1" in walk[3].view, "Down moves along the side bar without opening a page")
     require(
         "page 2" in walk[4].view and not walk[4].in_sidebar, "Space on a side bar entry opens its page and goes into it"
+    )
+
+    rate_data = folder / "exact-rate"
+    rate_data.mkdir()
+    rate_file = rate_data / "settings.toml"
+    rate_file.write_text("[video]\nframe_interpolation = true\nframe_interpolation_fps = 118\n", encoding="utf-8")
+    drive(launcher, folder, "rate-step", "Tab Tab Space Right Space", page=1, data="exact-rate")
+    require(
+        re.search(r"frame_interpolation_fps\s*=\s*120\b", rate_file.read_text()) is not None,
+        "one keyboard step moves from the retained custom 118 FPS to 120 FPS",
+    )
+    exact = drive(launcher, folder, "rate-exact", "Tab Tab Tab Space Text:137 Enter", page=1, data="exact-rate")
+    require(
+        exact[3].popup != "-" and exact[-1].popup == "-", "the value button opens exact FPS input and Enter closes it"
+    )
+    require(
+        re.search(r"frame_interpolation_fps\s*=\s*137\b", rate_file.read_text()) is not None,
+        "the exact FPS field accepts a rate outside the slider's regular steps",
+    )
+    rate_file.write_text("[video]\nframe_interpolation = true\nframe_interpolation_fps = 120\n", encoding="utf-8")
+    applied = drive(launcher, folder, "rate-apply", "Tab Tab Tab Space Text:137 Tab Space", page=1, data="exact-rate")
+    require(applied[-1].popup == "-", "Apply closes the exact FPS editor without first pressing Enter in the field")
+    require(
+        re.search(r"frame_interpolation_fps\s*=\s*137\b", rate_file.read_text()) is not None,
+        "Apply writes the edited number, not the previous FPS",
+    )
+    drive(launcher, folder, "rate-invalid", "Tab Tab Tab Space Text:20 Tab Space Escape", page=1, data="exact-rate")
+    require(
+        re.search(r"frame_interpolation_fps\s*=\s*137\b", rate_file.read_text()) is not None,
+        "an invalid draft cannot replace the retained rate via Apply",
+    )
+    for excessive in (321, 1000):
+        drive(
+            launcher,
+            folder,
+            f"rate-excessive-{excessive}",
+            f"Tab Tab Tab Space Text:{excessive} Enter Escape",
+            page=1,
+            data="exact-rate",
+        )
+        require(
+            re.search(r"frame_interpolation_fps\s*=\s*137\b", rate_file.read_text()) is not None,
+            "the exact rate editor rejects values above 320 FPS",
+        )
+    drive(launcher, folder, "rate-maximum", "Tab Tab Tab Space Text:320 Enter", page=1, data="exact-rate")
+    require(
+        re.search(r"frame_interpolation_fps\s*=\s*320\b", rate_file.read_text()) is not None,
+        "the fixed maximum of 320 FPS remains selectable",
     )
 
     # From Enhancements down the side bar: Controls, Movies, Audio, Experimental, Troubleshooting, Saves folder, Bring saves, Help.

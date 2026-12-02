@@ -57,27 +57,27 @@ void test_kept() {
 }
 
 void test_hidden() {
-    expect(hidden(4u) && hidden(5u) && hidden(6u) && !hidden(3u) && !hidden(7u), "all three original options rows are hidden");
-    expect(placed(4u) == 7u && placed(5u) == 7u, "Down onto the hidden rows goes on to CREDITS");
-    expect(placed(6u) == 3u, "Up onto GENERAL OPTIONS goes on to PASSWORD");
+    expect(hidden(4u) && hidden(5u) && !hidden(kOptions) && !hidden(3u) && !hidden(7u), "only the two obsolete original options rows are hidden");
+    expect(placed(4u) == kOptions, "Down onto the hidden rows goes on to OPTIONS");
+    expect(placed(5u) == 3u, "Up onto the hidden rows goes back to PASSWORD");
     for (uint32_t item = 0u; item < kItems; ++item) {
         if (hidden(item)) continue;
         expect(placed(item) == item, "a shown item keeps the cursor");
         expect(!hidden(placed(chosen(item, kDown))) && !hidden(placed(chosen(item, kUp))),
                "every move ends on a shown item once placed");
     }
-    expect(placed(chosen(3u, kDown)) == 7u && placed(chosen(7u, kUp)) == 3u, "the cursor steps over the gap both ways");
-    expect(raised(3u) == 0u && raised(7u) == 3u * kRowStep && raised(kExit) == 3u * kRowStep,
-           "the items under the gap move up three rows");
+    expect(placed(chosen(3u, kDown)) == kOptions && placed(chosen(kOptions, kUp)) == 3u, "the cursor steps over the gap both ways");
+    expect(raised(3u) == 0u && raised(kOptions) == 2u * kRowStep && raised(kExit) == 2u * kRowStep,
+           "the items under the gap move up two rows");
 }
 
 void test_handed() {
-    expect(handed(4u, 0u).cursor == 7u && handed(5u, 0u).cursor == 7u && handed(6u, 0u).cursor == 3u,
+    expect(handed(4u, 0u).cursor == kOptions && handed(5u, 0u).cursor == 3u && handed(kOptions, 0u).cursor == kOptions,
            "a cursor left on any hidden item is moved off");
     const Handed down = handed(3u, kDown | kCross);
-    expect(down.cursor == 7u && down.pressed == kCross, "Down and Cross on PASSWORD choose CREDITS");
-    const Handed up = handed(7u, kUp | kCross);
-    expect(up.cursor == 3u && up.pressed == kCross, "Up and Cross on CREDITS choose PASSWORD");
+    expect(down.cursor == kOptions && down.pressed == kCross && opens_options(down.cursor, down.pressed), "Down and Cross on PASSWORD choose OPTIONS");
+    const Handed up = handed(kOptions, kUp | kCross);
+    expect(up.cursor == 3u && up.pressed == kCross, "Up and Cross on OPTIONS choose PASSWORD");
     expect(handed(3u, kDown).cursor == 3u && handed(3u, kDown).pressed == kDown, "a move alone stays the game's");
     for (uint32_t cursor = 0u; cursor < kItems; ++cursor) {
         for (const uint32_t moves : {0u, kUp, kDown, kUp | kDown}) {

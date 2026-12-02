@@ -47,6 +47,7 @@ uint32_t g_asked = 0u;
 uint8_t g_guest[64];
 uint32_t g_allocated = 0u;
 int g_allocations = 0;
+int g_options_opens = 0;
 uint32_t g_cursor = 0u;
 uint32_t g_screen = 0u;
 int g_finished = 0;
@@ -163,6 +164,7 @@ int psx_mod_finish_function(CPUState *) {
 int psx_netplay_active(void) { return g_netplay; }
 
 const char *disruptor_language_disc_name(void) { return g_language; }
+extern "C" void disruptor_options_hint_open(void) { ++g_options_opens; }
 
 bool SDL_PushEvent(SDL_Event *event) {
     ++g_pushed;
@@ -207,6 +209,10 @@ void test_draw() {
     g_language = "";
     hook_at(kItemDraw)(&cpu, kItemDraw);
     expect(guest_string(g_allocated) == "EXIT", "each draw writes the word of the disc laid over now, ended");
+    cpu.gpr[kItem] = kOptions;
+    hook_at(kItemDraw)(&cpu, kItemDraw);
+    expect(cpu.gpr[kString] == g_allocated && guest_string(g_allocated) == "OPTIONS" && g_allocations == 1,
+           "OPTIONS reuses the existing reserved guest word without changing save-state layout");
 }
 
 void test_hidden() {
@@ -223,14 +229,14 @@ void test_hidden() {
     cpu.gpr[kItem] = 7u;
     cpu.gpr[kY] = 64u + 7u * kRowStep;
     hook_at(kItemDraw)(&cpu, kItemDraw);
-    expect(g_finished == 0 && cpu.gpr[kY] == 64u + 4u * kRowStep, "CREDITS is drawn three rows up");
+    expect(g_finished == 0 && cpu.gpr[kY] == 64u + 5u * kRowStep, "CREDITS is drawn two rows up");
     cpu.gpr[kReturn] = kItemDrawn + 4u;
     cpu.gpr[kItem] = kFirstHidden;
     cpu.gpr[kY] = 100u;
     hook_at(kItemDraw)(&cpu, kItemDraw);
     expect(g_finished == 0 && cpu.gpr[kY] == 100u, "a draw from elsewhere is the game's");
-    expect(chosen_with(4u, 0u) == 0u && g_cursor == 7u, "a cursor on a hidden item moves off it before the draw");
-    expect(chosen_with(3u, kDown | kCross) == kCross && g_cursor == 7u, "Down and Cross on PASSWORD choose CREDITS");
+    expect(chosen_with(4u, 0u) == 0u && g_cursor == kOptions, "a cursor on a hidden item moves off it before the draw");
+    expect(chosen_with(3u, kDown | kCross) == 0u && g_cursor == kOptions, "Down and Cross on PASSWORD open the OPTIONS hint, not the guest options");
     expect(chosen_with(3u, kDown) == kDown && g_cursor == 3u, "a move alone is the game's");
 }
 
@@ -288,7 +294,7 @@ void test_pointer(bool replaying) {
     at_row(7u);
     chosen_with(0u, 0u);
     expect(g_cursor == (replaying ? 0u : 7u) && g_notes == (replaying ? 0 : 1),
-           replaying ? "a replay leaves the cursor to its recording" : "moved onto CREDITS, three rows up, the cursor goes there, noted");
+           replaying ? "a replay leaves the cursor to its recording" : "moved onto CREDITS, two rows up, the cursor goes there, noted");
     g_pointer_y = 30.0 * 4.0;
     chosen_with(0u, 0u);
     expect(g_cursor == 0u && disruptor_main_menu_click() == -1, "off the items the cursor stays and a press asks for none");
@@ -331,6 +337,8 @@ void test_pointer(bool replaying) {
 
 void test_menu(bool replaying) {
     const int quits = replaying ? 0 : 1;
+    g_options_opens = 0;
+    expect(chosen_with(kOptions, kCross) == 0u && g_options_opens == quits, "OPTIONS consumes the guest choice and opens only the hint");
     g_pushed = 0;
     expect(chosen_with(7u, kCross) == kCross && g_pushed == 0, "Cross on CREDITS is the game's");
     expect(chosen_with(kExit, kUp) == kUp && g_pushed == 0, "a move on EXIT is the game's");

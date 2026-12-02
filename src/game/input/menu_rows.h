@@ -42,7 +42,8 @@ inline constexpr uint8_t kPaused = 4u;
 /* The pause's SAVE STATES, the line the game does not have: a word of the host's, 1 while it is chosen, not the guest's
  * memory. The host draws it, and its row is recorded with RESUME MISSION's draw under a return the function never has. */
 inline constexpr uint32_t kStates = 0xFFFF0010u;
-inline constexpr uint32_t kResumeDrawn = 0x80042DE0u, kMusicDrawn = 0x80042F48u, kPauseStatesDrawn = 0x80042F4Cu;
+inline constexpr uint32_t kResumeDrawn = 0x80042DE0u, kAbortDrawn = 0x80042E1Cu, kSoundDrawn = 0x80042EB0u,
+                          kMusicDrawn = 0x80042F48u, kPauseStatesDrawn = 0x80042F4Cu;
 inline constexpr int32_t kPauseStatesRow = 7;
 /* LOAD GAME's calls of the item draw: the title, RETURN TO MAIN MENU, a saved game's name and its mission or EMPTY. */
 inline constexpr uint32_t kTitleDrawn = 0x8001D6B4u, kReturnDrawn = 0x8001D6F8u, kNameDrawn = 0x8001D7C8u, kSecondDrawn = 0x8001D818u;
@@ -136,14 +137,12 @@ inline constexpr std::array kRows = {
     // Start confirms RETURN without also typing a password symbol when this frame began in the field.
     Row{.returns = 0x8001E830u, .screen = kPassword, .row = 1, .left = kStart, .writes = {{{kCursor, 1}}}},
     Row{.returns = 0x8001E94Cu, .screen = kPassword, .row = 1, .left = kStart, .writes = {{{kCursor, 1}}}},
-    /* The pause menu: RESUME MISSION, ABORT MISSION, the two volumes, which Left and Right step; ABORT's YES and NO */
+    /* The pause menu: RESUME MISSION, SAVE STATES, OPTIONS, ABORT MISSION and its YES and NO. */
     Row{.returns = kResumeDrawn, .screen = kPause, .row = 0, .left = kCross, .writes = {{{kPauseCursor, 0}, {kStates, 0}}},
         .when = {{{kPauseAsks, 0, 0}}}},
-    Row{.returns = 0x80042E1Cu, .screen = kPause, .row = 1, .left = kCross, .writes = {{{kPauseCursor, 1}, {kStates, 0}}},
+    Row{.returns = kAbortDrawn, .screen = kPause, .row = 1, .left = kCross, .writes = {{{kPauseCursor, 1}, {kStates, 0}}},
         .when = {{{kPauseAsks, 0, 0}}}},
-    Row{.returns = 0x80042EB0u, .screen = kPause, .row = 2, .left = kRight, .right = kLeft, .writes = {{{kPauseCursor, 2}, {kStates, 0}}},
-        .when = {{{kPauseAsks, 0, 0}}}},
-    Row{.returns = kMusicDrawn, .screen = kPause, .row = 3, .left = kRight, .right = kLeft, .writes = {{{kPauseCursor, 3}, {kStates, 0}}},
+    Row{.returns = kSoundDrawn, .screen = kPause, .row = 2, .left = kCross, .writes = {{{kPauseCursor, 2}, {kStates, 0}}},
         .when = {{{kPauseAsks, 0, 0}}}},
     Row{.returns = kPauseStatesDrawn, .screen = kPause, .row = kPauseStatesRow, .left = kCross,
         .writes = {{{kPauseCursor, 0}, {kStates, 1}}}, .when = {{{kPauseAsks, 0, 0}}}},

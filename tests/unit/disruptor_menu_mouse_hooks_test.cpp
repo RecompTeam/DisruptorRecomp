@@ -61,6 +61,7 @@ int g_main_item = -1;
 int g_title_blocked = 0;
 /* What the screen was asked and given, and the draws the hooks finished without drawing. */
 int g_pause_opens = 0, g_fonts = 0, g_menu_fonts = 0, g_finished = 0, g_refused = 0;
+int g_options_opens = 0;
 bool g_screen_ready = false;
 std::vector<disruptor::state_screen::Run> g_runs;
 std::optional<disruptor::state_screen::GameSaves> g_saves;
@@ -142,6 +143,8 @@ uint16_t gpu_vram_peek(int, int) { return 0x7FFFu; }
 int savestate_title_blocked(void) { return g_title_blocked; }
 const char *savestate_dir(void) { return "saves"; }
 const char *disruptor_language_disc_name(void) { return ""; }
+extern "C" uint32_t disruptor_options_word(void) { return put(31, "OPTIONS"); }
+extern "C" void disruptor_options_hint_open(void) { ++g_options_opens; }
 
 int psx_mod_finish_function(CPUState *) {
     ++g_finished;
@@ -392,26 +395,28 @@ void test_pause(bool replaying) {
     tick();
     expect(disruptor_menu_pointing() == (replaying ? 0 : 1) && g_words[rows::kPauseCursor] == 0u,
            replaying ? "a replay points nowhere in the pause menu" : "the pause menu points, a pointer seen first moves nothing");
-    point_at(160.0, 143.0);
+    point_at(160.0, 153.0);
     tick();
-    expect(g_words[rows::kPauseCursor] == (replaying ? 0u : 2u) && g_notes[rows::kPauseCursor] == (replaying ? 0 : 1),
-           "moved onto SOUND VOLUME the cursor goes there at the tick, before the game reads its buttons, noted");
+    expect(g_words[rows::kPauseCursor] == (replaying ? 0u : 1u) && g_notes[rows::kPauseCursor] == (replaying ? 0 : 1),
+           "moved onto ABORT MISSION the cursor goes there at the tick, before the game reads its buttons, noted");
     tick();
     lines();
-    expect(g_words[rows::kPauseCursor] == (replaying ? 0u : 2u), "a second tick and the draw leave it");
-    expect(disruptor_menu_buttons(1, 0) == (replaying ? 0u : rows::kRight) && disruptor_menu_buttons(0, 0) == 0u &&
-               disruptor_menu_buttons(0, 1) == (replaying ? 0u : rows::kLeft),
-           "a press on a volume steps it, the right button back");
+    expect(g_words[rows::kPauseCursor] == (replaying ? 0u : 1u), "a second tick and the draw leave it");
+    expect(disruptor_menu_buttons(1, 0) == (replaying ? 0u : rows::kCross) && disruptor_menu_buttons(0, 0) == 0u &&
+               disruptor_menu_buttons(0, 1) == 0u, "only the left button selects ABORT");
     disruptor_menu_buttons(0, 0);
-    g_words[rows::kPauseCursor] = 3u;
-    point_at(160.0, 104.0);
     tick();
+    point_at(160.0, 173.0);
+    expect(disruptor_menu_buttons(1, 0) == 0u && disruptor_menu_buttons(0, 0) == 0u, "empty space below the remaining rows cannot select a volume");
     g_words[rows::kPauseCursor] = 3u;
     tick();
+    expect(g_words[rows::kPauseCursor] == 0u, "an old state selecting MUSIC is returned to RESUME");
+    g_words[rows::kPauseCursor] = 1u;
+    point_at(160.0, 111.0);
     expect(disruptor_menu_buttons(1, 0) == (replaying ? 0u : rows::kCross), "a press on RESUME MISSION holds Cross");
     disruptor_menu_buttons(0, 0);
     tick();
-    expect(g_words[rows::kPauseCursor] == (replaying ? 3u : 0u), "and the next tick puts the cursor on it first");
+    expect(g_words[rows::kPauseCursor] == (replaying ? 1u : 0u), "and the next tick puts the cursor on it first");
 
     g_words[rows::kPauseAsks] = 1u;
     g_words[rows::kPauseCursor] = 1u;
@@ -551,11 +556,16 @@ void test_load_game(bool replaying) {
 }
 
 void test_pause_row(bool replaying) {
+    g_pointer = false;
+    disruptor_states_row_reset();
     g_bytes[rows::kPauseState] = rows::kPaused;
     g_words[rows::kPauseAsks] = 0u;
     g_words[rows::kPauseCursor] = 0u;
-    const CPUState sound = pause_line_at(0x80042EB0u, 134u, "SOUND", 2);
-    expect(sound.gpr[7] == 139u, "with the row the pause's lines stand closer, SOUND VOLUME third under it at 139");
+    g_finished = 0;
+    const CPUState options = pause_line_at(rows::kSoundDrawn, 134u, "SOUND", 2);
+    pause_line_at(rows::kMusicDrawn, 148u, "MUSIC", 3);
+    expect(g_finished == 1 && options.gpr[5] == disruptor_options_word() && options.gpr[7] == 134u,
+           "SOUND is replaced by OPTIONS and MUSIC is suppressed");
     g_words[0x80071398u] = 0x80130000u;
     g_bytes[0x80130000u + 44u * 88u] = 1u;
     g_words[kPadNow] = kDown;
@@ -564,8 +574,8 @@ void test_pause_row(bool replaying) {
     expect(g_words[kPadBefore] == kDown && g_words[rows::kPauseCursor] == 0u,
            "Down from RESUME comes onto the pause's row: the press is marked down a frame before");
     const CPUState resume = pause_line_at(rows::kResumeDrawn, 106u, "RESUME", 0);
-    expect(g_words[resume.gpr[29] + 16u] == 0u && resume.gpr[7] == 100u, "RESUME is not lit while the row is, and stands at 100");
-    expect(!g_runs.empty() && g_fonts > 0 && g_runs.front().y >= 113, "the row is given to the host to draw under RESUME in the pause's font");
+    expect(g_words[resume.gpr[29] + 16u] == 0u && resume.gpr[7] == 106u, "RESUME is not lit while the row is, and stands at 106");
+    expect(!g_runs.empty() && g_fonts > 0 && g_runs.front().y >= 120, "the row is given to the host to draw under RESUME in the pause's font");
     g_words[kPadNow] = kChoice;
     g_words[kPadBefore] = 0u;
     tick();
@@ -574,11 +584,32 @@ void test_pause_row(bool replaying) {
     g_words[kPadBefore] = 0u;
     tick();
     expect(g_words[kPadBefore] == kUp, "Up from it is RESUME");
+    g_options_opens = 0;
+    g_words[rows::kPauseCursor] = 2u;
+    g_words[kPadNow] = kChoice | 0x8000u | 0x2000u;
+    g_words[kPadBefore] = 0u;
+    tick();
+    expect(g_words[kPadBefore] == (kChoice | 0x8000u | 0x2000u) && g_options_opens == (replaying ? 0 : 1),
+           "OPTIONS opens only the hint and consumes the original volume directions");
     g_words[rows::kPauseAsks] = 1u;
     g_words[kPadNow] = 0u;
     tick();
     expect(g_runs.empty(), "while ABORT asks there is no row");
     g_words[rows::kPauseAsks] = 0u;
+    g_title_blocked = 1;
+    g_finished = 0;
+    const CPUState without_states = pause_line_at(rows::kSoundDrawn, 134u, "SOUND", 2);
+    pause_line_at(rows::kMusicDrawn, 148u, "MUSIC", 3);
+    expect(g_finished == 1 && without_states.gpr[7] == 127u && pause_line_at(rows::kResumeDrawn, 106u, "RESUME", 0).gpr[7] == 113u &&
+        pause_line_at(rows::kAbortDrawn, 120u, "ABORT", 1).gpr[7] == 141u, "without SAVE STATES the three visible rows remain centred");
+    g_words[rows::kPauseCursor] = 1u;
+    g_words[kPadNow] = kDown | kChoice;
+    g_words[kPadBefore] = 0u;
+    tick();
+    expect(g_words[rows::kPauseCursor] == 0u && g_words[kPadBefore] == kDown, "wrapping cannot choose a hidden volume even with states blocked");
+    g_title_blocked = 0;
+    g_words[kPadNow] = 0u;
+    g_words[kPadBefore] = 0u;
     g_bytes[rows::kPauseState] = 0u;
     tick();
 }
@@ -709,7 +740,7 @@ void test_escape(bool replaying) {
     expect(disruptor_menu_sides(1, 0) == 0u, "in the pause the strafe keys are left alone, a screen drawn a moment before or not");
     expect(disruptor_menu_back(1, 1) == cross, "in the pause Esc holds Cross");
     tick();
-    expect(g_words[rows::kPauseCursor] == (replaying ? 2u : 0u), "for RESUME MISSION, under the cursor at the tick");
+    expect(g_words[rows::kPauseCursor] == (replaying ? 2u : 0u), "for RESUME MISSION, leaving OPTIONS when the real Escape is pressed");
     g_bytes[rows::kPauseState] = 0u;
     expect(disruptor_menu_back(1, 1) == 0u, "back in play Cross is let go: it would fire");
     disruptor_menu_back(1, 0);

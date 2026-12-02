@@ -17,6 +17,7 @@ namespace {
 constexpr const wchar_t* pages[] = {L"Display", L"Enhancements", L"Controls", L"Movies", L"Audio", L"Experimental",
                                     L"Troubleshooting", L"Achievements"};
 constexpr const char* rate_key = "video.frame_interpolation_fps";
+constexpr const char* frames_key = "video.frame_interpolation";
 
 constexpr const char* automatic_parent(std::string_view key) {
     if (key == "disruptor.high_precision_camera") return "disruptor.mouse_aim";
@@ -130,7 +131,18 @@ std::span<const Placement> layout() { return placed; }
 bool row_shown(std::string_view key) {
     return !settings::always_enabled(key) && !settings::fixed_lighting_amount(key) && !automatic_parent(key) &&
            (settings::kAirLightControlsVisible || !key.starts_with("disruptor.air_")) &&
-           key != "disruptor.sun_turn" && key != "disruptor.sun_raise";
+           key != "disruptor.sun_turn" && key != "disruptor.sun_raise" && key != rate_key;
+}
+std::vector<int> interpolation_rate_choices(int top, int retained) {
+    top = std::clamp(std::max(top, retained), kDisruptorPresentRateLowest, kDisruptorPresentRateHighest);
+    std::vector<int> rates;
+    for (int rate = kDisruptorPresentRateLowest; rate <= top; rate += 5) rates.push_back(rate);
+    for (const int rate : {48, 72, 144, retained, top})
+        if (rate >= kDisruptorPresentRateLowest && rate <= top) rates.push_back(rate);
+    std::sort(rates.begin(), rates.end());
+    rates.erase(std::unique(rates.begin(), rates.end()), rates.end());
+    rates.push_back(0);
+    return rates;
 }
 std::span<const wchar_t* const> page_labels() { return pages; }
 
@@ -245,6 +257,8 @@ int SettingsFile::highest(const Option& option) const {
 
 int SettingsFile::shown(const Option& option) const {
     if (settings::always_enabled(option.key)) return 1;
+    if (std::string_view(option.key) == "disruptor.sun_lighting")
+        return settings::sky_lighting_enabled(settings_, settings_.dynamic_shadows);
     if (const char* parent = automatic_parent(option.key)) return shown(*find_option(parent));
     const int value = stored(settings_, option);
     if (option.kind == Kind::toggle) return value != 0;
@@ -269,14 +283,33 @@ template <typename Change> bool SettingsFile::change(Change&& alter) {
 
 bool SettingsFile::set(const Option& option, int value) {
     if (settings::always_enabled(option.key) || settings::fixed_lighting_amount(option.key) || automatic_parent(option.key)) return false;
+    if (std::string_view(option.key) == rate_key && !disruptor_present_rate_accepted(value)) return false;
     return change([&](Settings& settings) { option.set(settings, value); });
+}
+
+int SettingsFile::interpolation_rate() const {
+    return shown(*find_option(frames_key)) ? interpolation_target() : -1;
+}
+
+int SettingsFile::interpolation_target() const {
+    const int rate = stored(settings_, *find_option(rate_key));
+    return disruptor_present_rate_normalized(rate);
+}
+
+bool SettingsFile::set_interpolation_rate(int rate) {
+    if (rate != -1 && !disruptor_present_rate_accepted(rate)) return false;
+    return change([rate](Settings& settings) {
+        find_option(frames_key)->set(settings, rate >= 0);
+        if (rate >= 0) find_option(rate_key)->set(settings, rate);
+    });
 }
 
 bool SettingsFile::reset(Page page) {
     return change([page](Settings& settings) {
         for (const auto& option : options()) {
             const auto row = std::ranges::find_if(placed, [&](const Placement& one) { return std::string_view(one.key) == option.key; });
-            if (row != std::end(placed) && row->page == page && row_shown(row->key)) option.set(settings, option.initial);
+            if (row != std::end(placed) && row->page == page && (row_shown(row->key) || std::string_view(row->key) == rate_key))
+                option.set(settings, option.initial);
         }
     });
 }

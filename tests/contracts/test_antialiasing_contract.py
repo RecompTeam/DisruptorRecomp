@@ -331,7 +331,7 @@ require(
     in options
     and '    choice("disruptor.multisampling", "Anti-aliasing (MSAA / SSAA)", 0,\n' in options
     and "           antialiasing_saved, antialiasing, set_antialiasing, needs_geometry, 0,\n"
-    '           "Higher counts cost the graphics card more, SSAA the most"),\n'
+    '           "Recommended: 2x\\nCost: 4x and 8x are much heavier, especially SSAA"),\n'
     in options
     and "    return samples > 0 && settings.sample_shading ? samples + sample_levels : samples;\n" in options
     and "    settings.has_multisampling = settings.has_sample_shading = true;\n"

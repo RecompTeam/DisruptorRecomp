@@ -118,7 +118,8 @@ require(
     "        mark_hud_scale(hud_scale);"
     in menu
     and 'slider("disruptor.hud_scale", "HUD size", 100,' in options
-    and '"Shrinks the health and ammunition displays toward the edges\\nThe weapon keeps its size\\nSmaller text is drawn bolder, with a dark edge\\nWidescreen only", 50, 100,'
+    and '"Health and ammo: shrink toward the screen edges\\nWeapon: keeps its size\\n"\n'
+    '           "Small HUD text: bolder, with a dark outline\\nAvailability: widescreen only", 50, 100,'
     in options,
     "the settings menu must apply the size live and stage it for saving",
 )

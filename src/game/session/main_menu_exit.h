@@ -7,7 +7,7 @@
 
 /* EXIT under CREDITS on the main menu: three words patched in game.toml give it a ninth item, which gets the word, and
  * choosing it closes the window as its close button does, where the game would open screen 9, the death screen.
- * The launcher holds the options from the three hidden rows. */
+ * OPTIONS gives access to the new settings hint, and the other original option rows stay hidden. */
 namespace disruptor::main_menu_exit {
 
 inline constexpr uint32_t kHandler = 0x8001C044u;   /* a0: the buttons pressed this frame */
@@ -18,9 +18,10 @@ inline constexpr uint32_t kUp = 0x1000u;
 inline constexpr uint32_t kDown = 0x4000u;
 inline constexpr uint32_t kChoose = 0x09E0u; /* Start, Select, Square, Cross, Circle */
 inline constexpr uint32_t kItems = 9u;
+inline constexpr uint32_t kOptions = 6u;
 inline constexpr uint32_t kExit = 8u;
 inline constexpr uint32_t kFirstHidden = 4u; /* MEMORY CARD OPTIONS */
-inline constexpr uint32_t kLastHidden = 6u;  /* GENERAL OPTIONS */
+inline constexpr uint32_t kLastHidden = 5u;  /* CONTROLLER OPTIONS */
 inline constexpr uint32_t kRowStep = 18u;    /* 0x8001C170 */
 /* The button layout, 0 the launcher's. A save carries it, and a state taken after a change under CONTROLLER OPTIONS
  * has the change mark set, which keeps a loaded save's layout off: both are put back at the menu. */
@@ -61,6 +62,7 @@ constexpr uint32_t chosen(uint32_t cursor, uint32_t pressed) {
 }
 
 constexpr bool exits(uint32_t cursor, uint32_t pressed) { return (pressed & kChoose) != 0u && chosen(cursor, pressed) == kExit; }
+constexpr bool opens_options(uint32_t cursor, uint32_t pressed) { return (pressed & kChoose) != 0u && chosen(cursor, pressed) == kOptions; }
 
 struct Handed {
     uint32_t cursor, pressed;
@@ -89,6 +91,8 @@ inline constexpr size_t kLongestWord = std::max({word("French").size(), word("Ge
 } // namespace disruptor::main_menu_exit
 
 extern "C" {
+/* The shared, reserved guest string buffer used by the two native menu draws. */
+uint32_t disruptor_options_word(void);
 /* The main menu ran a moment ago and the pointer may choose on it: the mouse is let go and shown there. */
 int disruptor_main_menu_pointing(void);
 /* A left press: the shown item under the pointer now, chosen at the menu's next entry, -1 for none, which presses

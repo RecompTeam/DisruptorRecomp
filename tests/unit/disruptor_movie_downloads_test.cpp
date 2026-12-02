@@ -50,7 +50,7 @@ bool send_bytes(Socket socket, std::string_view data) {
     return true;
 }
 
-enum class Rule { normal, slow, stall_headers, trickle, drop_then_full, drop_then_416, drop_then_wrong_range, drop_then_encoded_range, corrupt };
+enum class Rule { normal, slow, stall_headers, trickle, two_files_gap, stall_catalog, catalog_missing, late_header, drop_then_full, drop_then_416, drop_then_wrong_range, drop_then_encoded_range, corrupt };
 
 class Server {
 public:
@@ -104,8 +104,17 @@ public:
         manifest_ = "schema = 1\nversion = \"" + version + "\"\n[[asset]]\nkind = \"movie\"\nid = 1\n"
             "language = \"English\"\nwidth = 640\nheight = 360\nfps = 30\nframes = 24\nfirst_frame = 2\ncodec = \"av1\"\nbytes = " +
             std::to_string(content_.size()) + "\nsha256 = \"" + hash_bytes(content_) + "\"\n";
+        second_.clear();
+        second_headers = false;
+        first_data = false;
+        if (rule == Rule::two_files_gap) {
+            second_ = std::string(content_.size(), static_cast<char>(byte + 1));
+            manifest_ += "[[asset]]\nkind = \"movie\"\nid = 2\nlanguage = \"English\"\nwidth = 640\nheight = 360\n"
+                "fps = 30\nframes = 24\nfirst_frame = 2\ncodec = \"av1\"\nbytes = " + std::to_string(second_.size()) +
+                "\nsha256 = \"" + hash_bytes(second_) + "\"\n";
+        }
         rule_ = rule;
-        requests = ranges = validators = 0;
+        requests = ranges = validators = catalog_requests = 0;
         offsets_.clear();
     }
 
@@ -114,8 +123,15 @@ public:
         return offsets_;
     }
 
+    std::string manifest() {
+        std::scoped_lock lock(mutex_);
+        return manifest_;
+    }
+
     std::string url;
     std::atomic_uint requests{0}, ranges{0}, validators{0};
+    std::atomic_uint catalog_requests{0};
+    std::atomic_bool second_headers{false}, first_data{false};
 
 private:
     void serve(Socket client) {
@@ -127,15 +143,18 @@ private:
             request.append(buffer, static_cast<size_t>(count));
         }
         const bool catalog = request.starts_with("GET /manifest.toml ");
+        const bool second = request.starts_with("GET /movie-English-2.mp4 ");
         std::string content, etag;
         Rule rule;
         unsigned attempt = 0;
         {
             std::scoped_lock lock(mutex_);
-            content = catalog ? manifest_ : content_;
+            content = catalog ? manifest_ : second ? second_ : content_;
             etag = tag_;
-            rule = catalog ? Rule::normal : rule_;
-            if (!catalog) attempt = ++requests;
+            rule = catalog ? (rule_ == Rule::stall_catalog ? Rule::stall_headers :
+                rule_ == Rule::catalog_missing ? Rule::catalog_missing : Rule::normal) : rule_;
+            if (catalog) ++catalog_requests;
+            else attempt = ++requests;
         }
         uint64_t offset = 0;
         std::string lower = request;
@@ -151,6 +170,12 @@ private:
             offsets_.push_back(offset);
         }
         if (rule == Rule::stall_headers) std::this_thread::sleep_for(1800ms);
+        if (rule == Rule::catalog_missing && catalog) {
+            send_bytes(client, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        }
+        if (rule == Rule::late_header && !catalog) std::this_thread::sleep_for(3400ms);
+        if (rule == Rule::two_files_gap && second) std::this_thread::sleep_for(400ms);
         if (offset && rule == Rule::drop_then_416 && attempt == 2) {
             send_bytes(client, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Encoding: gzip\r\nContent-Length: 11\r\nConnection: close\r\n\r\nrange error");
             return;
@@ -168,8 +193,19 @@ private:
         if (encoded_range) headers += "Content-Encoding: gzip\r\nContent-Encoding: identity\r\n";
         else if (!catalog && rule == Rule::normal) headers += "Content-Encoding: identity\r\n";
         if (!send_bytes(client, headers + "\r\n")) return;
+        if (rule == Rule::two_files_gap && second) {
+            second_headers = true;
+            std::this_thread::sleep_for(3600ms);
+        }
         if (rule == Rule::corrupt) content.front() = 'X';
         std::string_view body(content.data() + offset, static_cast<size_t>(length));
+        if (rule == Rule::late_header && !catalog) {
+            const auto part = body.substr(0, 64 * 1024);
+            if (!send_bytes(client, part)) return;
+            body.remove_prefix(part.size());
+            first_data = true;
+            std::this_thread::sleep_for(500ms);
+        }
         if (attempt == 1 && (rule == Rule::drop_then_full || rule == Rule::drop_then_416 || rule == Rule::drop_then_wrong_range ||
                             rule == Rule::drop_then_encoded_range)) {
             send_bytes(client, body.substr(0, 64 * 1024));
@@ -179,7 +215,7 @@ private:
             const auto part = body.substr(0, 16 * 1024);
             if (!send_bytes(client, part)) return;
             body.remove_prefix(part.size());
-            if (rule == Rule::slow) std::this_thread::sleep_for(8ms);
+            if (rule == Rule::slow || (rule == Rule::two_files_gap && !second)) std::this_thread::sleep_for(8ms);
             if (rule == Rule::trickle) std::this_thread::sleep_for(40ms);
         }
     }
@@ -188,7 +224,7 @@ private:
     std::thread worker_;
     std::atomic_bool stopped_{false};
     std::mutex mutex_;
-    std::string manifest_, content_, tag_;
+    std::string manifest_, content_, second_, tag_;
     std::vector<uint64_t> offsets_;
     Rule rule_ = Rule::normal;
 };
@@ -225,6 +261,16 @@ struct Temporary {
 } // namespace
 
 int main() {
+    for (auto phase : {DownloadPhase::downloading, DownloadPhase::verifying, DownloadPhase::removing}) {
+        MoviePackStatus state;
+        state.phase = phase;
+        expect(state.blocks_play(), "active media mutations block game startup");
+    }
+    for (auto phase : {DownloadPhase::idle, DownloadPhase::checking, DownloadPhase::paused, DownloadPhase::failed}) {
+        MoviePackStatus state;
+        state.phase = phase;
+        expect(!state.blocks_play(), "paused optional downloads and availability checks leave Play available");
+    }
     expect(configured_movie_catalog() == kProjectMovieCatalog, "the default media catalog is independent of the game's Latest release");
     expect(trusted_catalog(kProjectMovieCatalog) &&
         asset_url(kProjectMovieCatalog, "1.2.3", "movie-English-1.mp4") ==
@@ -290,6 +336,84 @@ int main() {
         }
         expect(completed, "closed request contexts are retired rather than exhausting the bounded registry");
     }
+    {
+        Temporary profile;
+        Server delayed;
+        delayed.offer("1.0.0", 'A', Rule::stall_catalog);
+        MovieDownloads downloads(profile.path, delayed.url);
+        downloads.visit();
+        expect(wait_for([&] { return delayed.catalog_requests > 0; }), "the automatic catalogue check starts");
+        downloads.pause();
+        if (!idle(downloads)) return 1;
+        delayed.offer("1.0.0", 'A', Rule::normal);
+        downloads.visit();
+        if (!idle(downloads)) return 1;
+        expect(downloads.status().offered && delayed.catalog_requests > 0,
+            "revisiting Movies retries an interrupted automatic check");
+    }
+    {
+        Temporary profile;
+        Server delayed;
+        delayed.offer("1.0.0", 'A', Rule::late_header);
+        MovieDownloads downloads(profile.path, delayed.url);
+        downloads.check();
+        if (!idle(downloads)) return 1;
+        downloads.download();
+        expect(wait_for([&] { return downloads.status().waiting_for_data; }), "slow response headers expose the waiting state");
+        expect(wait_for([&] { return delayed.first_data.load(); }), "the server delivers the first block");
+        const auto deadline = std::chrono::steady_clock::now() + 150ms;
+        bool updated = false;
+        do {
+            const auto state = downloads.status();
+            updated = !state.waiting_for_data && state.received > 0;
+            if (!updated) std::this_thread::sleep_for(5ms);
+        } while (!updated && std::chrono::steady_clock::now() < deadline);
+        expect(updated, "the first bytes after a stall remove the waiting state immediately");
+        if (!idle(downloads)) return 1;
+    }
+    {
+        Temporary profile;
+        Server pair;
+        pair.offer("1.0.0", 'A', Rule::two_files_gap);
+        const auto root = profile.path / "hd-movies";
+        const auto manifest = parse_manifest(pair.manifest());
+        constexpr uint64_t partial_bytes = 256 * 1024;
+        {
+            MovieDownloads seed(profile.path, pair.url);
+            seed.check();
+            if (!idle(seed)) return 1;
+            require_directory(root / "downloads");
+            const auto staged = root / "downloads" / manifest.digest;
+            require_directory(staged);
+            write_atomic(staged / "movie-English-2.mp4.part", std::string(partial_bytes, 'B'));
+        }
+        MovieDownloads downloads(profile.path, pair.url);
+        expect(downloads.status().received == partial_bytes, "resume counts a partial from a later file");
+        downloads.download();
+        bool decreased = false;
+        expect(wait_for([&] {
+            const auto state = downloads.status();
+            if (state.phase == DownloadPhase::downloading && state.received < partial_bytes) decreased = true;
+            return pair.second_headers.load();
+        }), "the downloader reaches the next file");
+        std::this_thread::sleep_for(100ms);
+        const auto between = downloads.status();
+        const uint64_t expected = manifest.assets.front().bytes + partial_bytes;
+        expect(!decreased && between.received == expected, "pack progress includes already stored files throughout resume");
+        expect(between.bytes_per_second > 0.0 && !between.waiting_for_data,
+            "opening the next file does not discard the most recent speed estimate");
+        expect(between.blocks_play(), "a real transfer blocks game startup even between files");
+        expect(wait_for([&] {
+            const auto state = downloads.status();
+            return state.waiting_for_data && state.bytes_per_second == 0 && state.received == expected;
+        }), "a real transfer stall is reported without dropping pack progress");
+        if (!idle(downloads)) return 1;
+        const auto active = installed(root);
+        expect(active && active->complete && active->manifest.assets.size() == 2 &&
+            std::ranges::all_of(active->manifest.assets, [&](const Asset& asset) {
+                return matches(active->directory / asset.filename(), asset, true);
+            }), "both files are still installed and verified after the stall");
+    }
     Temporary temporary;
     Server server;
     const auto root = temporary.path / "hd-movies";
@@ -306,6 +430,7 @@ int main() {
         const auto paused = downloads.status();
         expect(paused.phase == DownloadPhase::paused && paused.received > 0 && paused.received < paused.total,
             "pause retains an incomplete file");
+        expect(!paused.blocks_play(), "pausing a real download re-enables game startup");
         expect(!installed(root), "an incomplete download never becomes active");
     }
     server.offer("1.0.0", 'A', Rule::normal);
@@ -315,6 +440,32 @@ int main() {
     if (!idle(downloads)) return 1;
     expect_installed(root, "1.0.0");
     expect(server.ranges > 0 && server.validators > 0, "resume sends Range and the stored strong If-Range validator");
+    {
+        const auto active = installed(root);
+        if (!active) return 1;
+        const auto& asset = active->manifest.assets.front();
+        expect(downloads.status().complete, "a verified installed pack needs no repair");
+        write_atomic(active->directory / asset.filename(), std::string(static_cast<size_t>(asset.bytes), 'X'));
+        {
+            Server unavailable;
+            unavailable.offer("1.0.0", 'A', Rule::catalog_missing);
+            MovieDownloads offline(temporary.path, unavailable.url);
+            expect(!offline.status().offered, "the other source has no matching cached catalogue");
+            offline.check();
+            if (!idle(offline)) return 1;
+            const auto damaged = offline.status();
+            expect(damaged.installed && !damaged.complete && !damaged.offered && !damaged.has_partial && damaged.received == 0,
+                "offline same-size damage needs repair rather than appearing as a paused complete download");
+        }
+        downloads.check();
+        if (!idle(downloads)) return 1;
+        expect(downloads.status().installed && !downloads.status().complete,
+            "checking updates detects same-size damage and makes repair necessary");
+        downloads.download();
+        if (!idle(downloads)) return 1;
+        expect_installed(root, "1.0.0");
+        expect(downloads.status().complete, "successful repair restores the healthy state");
+    }
     for (const auto& scenario : {std::pair{Rule::drop_then_full, "2.0.0"}, {Rule::drop_then_416, "3.0.0"},
                                  {Rule::drop_then_wrong_range, "4.0.0"}, {Rule::drop_then_encoded_range, "4.1.0"}}) {
         server.offer(scenario.second, scenario.first == Rule::drop_then_encoded_range ? 'R' : scenario.second[0], scenario.first);

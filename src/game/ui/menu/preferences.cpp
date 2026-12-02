@@ -188,7 +188,6 @@ void mark_lighting() {
 #if DISRUPTOR_DEV_TOOLS
     const auto percent = [](float amount) { return static_cast<int>(std::lround(amount * 100.0f)); };
     mark("disruptor.probe_lighting", gl_renderer_ddgi() != 0);
-    mark("disruptor.sun_lighting", gl_renderer_ddgi_sun() != 0);
     mark("disruptor.air_light", gl_renderer_ddgi_air() != 0);
     mark("disruptor.air_open", gl_renderer_ddgi_air_open() != 0);
     mark("disruptor.air_haze", percent(gl_renderer_ddgi_air_haze()));
@@ -211,6 +210,10 @@ constexpr bool kDeveloperBuild = true;
 constexpr bool kDeveloperBuild = false;
 #endif
 
+bool lighting_replay() {
+    return kDeveloperBuild && env_override_present("PSX_DISRUPTOR_CAPSULE_REPLAY");
+}
+
 void apply_lighting(const PSXRecompV4::UserSettings &settings) {
     const auto value = [&](const char *key) { return stored(settings, *find_option(key)); };
     gl_renderer_set_ddgi_environment(kDeveloperBuild);
@@ -220,11 +223,10 @@ void apply_lighting(const PSXRecompV4::UserSettings &settings) {
     gl_renderer_set_ddgi_contact(value("disruptor.shadow_underneath") / 100.0f);
     gl_renderer_set_ddgi_lamp_strength(value("disruptor.shot_light_strength") / 100.0f);
     const int shadows = value("disruptor.dynamic_shadows"), shots = value("disruptor.shot_lights");
-    const bool replay = kDeveloperBuild && env_override_present("PSX_DISRUPTOR_CAPSULE_REPLAY");
-    gl_renderer_set_ddgi_shadows(shadows);
+    const bool replay = lighting_replay();
+    set_dynamic_shadows(shadows);
     gl_renderer_set_ddgi_lamps(shots);
     gl_renderer_set_ddgi(replay ? value("disruptor.probe_lighting") : shots);
-    gl_renderer_set_ddgi_sun(replay ? value("disruptor.sun_lighting") : shadows);
     if (kDeveloperBuild) {
         gl_renderer_set_ddgi_air_open(value("disruptor.air_open"));
         gl_renderer_set_ddgi_air_haze(value("disruptor.air_haze") / 100.0f);
@@ -257,6 +259,10 @@ void apply_sun(const PSXRecompV4::UserSettings &settings) {
 }
 
 }  // namespace
+
+void set_dynamic_shadows(int enabled) {
+    render::apply_shadow_lighting(g_preferences.pending, enabled != 0, lighting_replay());
+}
 
 // Views 1 to 4 are layers of the occlusion pass, 5 is the mesh drawn over in-between frames, 7 the depth layer of a pure z-buffer.
 void apply_diagnostic_view(int view) {
@@ -629,8 +635,12 @@ void load_preferences_for_session() {
         std::printf("disruptor: settings at start: the settings file is invalid and was not applied\n");
         return;
     }
-    g_preferences.pending.settings_menu_size = settings.settings_menu_size;
-    std::printf("disruptor: settings at start: %s\n", disruptor::settings::describe(settings).c_str());
+    auto menu_settings = settings;
+    merge_dirty_preferences(menu_settings);
+    // This map is also the list of mission offsets that still need writing.
+    menu_settings.sky_light_offsets = std::move(g_preferences.pending.sky_light_offsets);
+    g_preferences.pending = std::move(menu_settings);
+    std::printf("disruptor: settings at start: %s\n", disruptor::settings::describe(settings, lighting_replay()).c_str());
     apply_saved_preferences(disruptor::settings::with_defaults(settings));
     apply_pending_preferences();
 #ifndef PSX_DISABLE_FRAME_INTERPOLATION

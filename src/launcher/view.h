@@ -21,6 +21,7 @@ struct SDL_Gamepad;
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -124,7 +125,10 @@ private:
     // The Troubleshooting page's steps to a bug report, what a report holds and the button that makes one.
     void report_steps(bool first = false);
     void rows();
+    void setting_info(const char* id, const char* title, std::string_view hint, float available_width, bool enabled = true,
+                      const char* notice = nullptr, const char* link_label = nullptr, const char* url = nullptr);
     void movie_pack_row(const Option& option);
+    void interpolation_control(const Option& option, float control);
     // One setting: its name, hints and control on the right, one of depth 1 or 2 indented under the row it needs.
     void setting_row(const Option& option, float control, int depth);
     void key_table();
@@ -152,7 +156,12 @@ private:
     void ask_to_replace(Replacing what);
     void replace_popup();
     void take_pick_key(const std::string& field, const std::string& name);
-    void hint_lines(std::string_view text, float width);
+    struct Hint;
+    const Hint& hint_for(std::string_view text);
+    float hint_line_width(const Line& line) const;
+    float hint_column_width(const Hint& hint, bool aligned) const;
+    float hint_required_width(std::string_view text, bool aligned);
+    void hint_lines(std::string_view text, float width, bool aligned = false);
     void pad_status();
     void pad_buttons();
     void finish_pad(const std::string& source);
@@ -201,6 +210,15 @@ private:
     Screen screen_ = Screen::home;
     int page_ = 0;
     int held_page_ = -1;
+    struct HoverInfo {
+        std::uint32_t id = 0;
+        double until = 0.0;
+        std::array<float, 4> bounds{};
+        bool has_bounds = false;
+        int frame = -1;
+    } info_hover_;
+    std::uint32_t info_click_ = 0, info_suppressed_ = 0;
+    int info_page_ = -1, info_click_frame_ = -1, info_suppressed_frame_ = -1;
     std::vector<RowPlace> row_places_;
     float rows_scroll_ = 0.0f;
     float rows_at_ = 0.0f;
@@ -258,6 +276,9 @@ private:
     int caption_hovered_ = -1;
     double caption_hovered_since_ = 0.0;
     std::map<const Option*, int> held_; // a slider's position while it is dragged, written when it is let go
+    std::vector<int> interpolation_choices_;
+    int interpolation_choices_top_ = -1, interpolation_choices_target_ = -1;
+    std::array<char, 16> exact_interpolation_text_{};
     const Option* active_slider_ = nullptr;
     bool rows_scroll_bar_ = false; // the settings rows scrolled at the last frame
     float value_width_ = 0.0f; // the widest slider value of the page shown

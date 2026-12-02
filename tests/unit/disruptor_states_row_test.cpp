@@ -17,22 +17,28 @@ void expect(bool condition, const char *message) {
 constexpr uint32_t kCross = 0x40u;
 
 void test_places() {
-    expect(row::pause_line_y(0u) == 100 && row::kPauseY == 113 && row::pause_line_y(1u) == 126 && row::pause_line_y(3u) == 152,
-           "RESUME, the row, ABORT, SOUND and MUSIC 13 apart from 100");
-    expect(row::pause_line_y(3u) + 11 <= 166 && row::pause_line_y(0u) > 89, "the five fit the pause's box under PAUSED");
+    expect(row::pause_line_y(row::kResume, true) == 106 && row::kPauseY == 120 &&
+               row::pause_line_y(row::kOptions, true) == 134 && row::pause_line_y(row::kAbort, true) == 148,
+           "RESUME, SAVE STATES, OPTIONS and ABORT are centred in the original pause box");
+    expect(row::pause_line_y(row::kResume, false) == 113 && row::pause_line_y(row::kOptions, false) == 127 &&
+               row::pause_line_y(row::kAbort, false) == 141, "the three rows are centred when SAVE STATES is unavailable");
 }
 
 void test_steps() {
     row::Step step = row::pause(row::kResume, false, row::kDown, false);
     expect(step.on && step.pressed == 0u && step.cursor == row::kResume, "Down from RESUME comes onto the row");
     step = row::pause(row::kAbort, false, row::kUp, false);
-    expect(step.on && step.cursor == row::kResume && step.pressed == 0u, "Up from ABORT comes back onto it");
+    expect(!step.on && step.cursor == row::kOptions && step.pressed == 0u, "Up from ABORT comes back to OPTIONS");
     step = row::pause(row::kResume, true, row::kDown, false);
-    expect(!step.on && step.pressed == row::kDown, "Down from the row lets the game go on to ABORT");
+    expect(!step.on && step.cursor == row::kOptions && step.pressed == 0u, "Down from SAVE STATES moves to OPTIONS");
     step = row::pause(row::kResume, true, row::kUp, false);
     expect(!step.on && step.pressed == 0u, "Up from the row is RESUME");
     step = row::pause(row::kResume, false, row::kUp, false);
-    expect(!step.on && step.pressed == row::kUp, "Up from RESUME goes round to MUSIC, as the game does");
+    expect(!step.on && step.pressed == 0u && step.cursor == row::kAbort, "Up from RESUME wraps to ABORT");
+    step = row::pause(row::kAbort, false, row::kDown, false);
+    expect(!step.on && step.pressed == 0u && step.cursor == row::kResume, "Down from ABORT wraps to RESUME");
+    step = row::pause(row::kAbort, false, row::kDown | kCross, false);
+    expect(!step.on && step.pressed == kCross && step.cursor == row::kResume, "the simultaneous choice is on the visible destination");
     step = row::pause(row::kResume, true, row::kLeft | row::kRight, false);
     expect(step.on && step.pressed == 0u, "Left and Right do nothing on the row");
     step = row::pause(row::kResume, true, kCross, false);
@@ -47,8 +53,20 @@ void test_steps() {
     expect(step.on && step.pressed == 0u, "Up with Down on the row steps nowhere");
     step = row::pause(row::kResume, false, row::kDown | kCross, false);
     expect(step.on && step.open && step.pressed == 0u, "a choice with the step onto the row is the row's, not RESUME's");
-    step = row::pause(2u, false, row::kDown, false);
-    expect(!step.on && step.pressed == row::kDown, "Down elsewhere is the game's");
+    step = row::pause(row::kOptions, false, row::kDown, false);
+    expect(!step.on && step.cursor == row::kAbort && step.pressed == 0u, "Down from OPTIONS moves to ABORT");
+    step = row::pause(row::kOptions, false, row::kLeft | row::kRight | kCross, false);
+    expect(step.open_options && !step.open && step.pressed == 0u, "OPTIONS takes its choice and both old volume buttons from the game");
+    step = row::pause(row::kResume, true, row::kDown | row::kLeft | kCross, false);
+    expect(step.cursor == row::kOptions && step.open_options && step.pressed == 0u, "a simultaneous move and choice cannot change the old volume");
+    step = row::pause(3u, false, row::kLeft | row::kRight, false);
+    expect(!step.on && step.cursor == row::kResume, "an old MUSIC selection cannot change either volume");
+    step = row::pause(row::kResume, false, row::kDown, false, false);
+    expect(!step.on && step.cursor == row::kOptions && step.pressed == 0u, "with states blocked, Down moves directly to OPTIONS");
+    step = row::pause(row::kAbort, false, row::kUp, false, false);
+    expect(!step.on && step.cursor == row::kOptions && step.pressed == 0u, "with states blocked, Up moves directly to OPTIONS");
+    step = row::pause(row::kAbort, false, row::kDown, false, false);
+    expect(!step.on && step.cursor == row::kResume && step.pressed == 0u, "the volumes remain skipped when states are blocked");
 }
 
 }  // namespace

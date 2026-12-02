@@ -7,6 +7,7 @@
 #include "game/language/language.h"
 #include "game/session/capsule.h"
 #include "game/session/menu_pointing.h"
+#include "game/ui/options_hint.h"
 #include "lockstep.h"
 #include "mod_plugins.h"
 #include "psx_netplay.h"
@@ -81,6 +82,14 @@ void reserve_word() {
     if (g_word == 0u) g_word = psx_mod_alloc_guest_memory(static_cast<uint32_t>(menu_exit::kLongestWord) + 1u, 4u);
 }
 
+uint32_t write_menu_word(std::string_view word) {
+    if (g_word == 0u || word.size() > menu_exit::kLongestWord) return 0u;
+    for (size_t index = 0; index < word.size(); ++index)
+        psx_mod_write_byte(g_word + static_cast<uint32_t>(index), static_cast<uint8_t>(word[index]));
+    psx_mod_write_byte(g_word + static_cast<uint32_t>(word.size()), 0u);
+    return g_word;
+}
+
 void draw_entry(CPUState *cpu, uint32_t) {
     if (cpu->gpr[menu_exit::kReturn] != menu_exit::kItemDrawn) return;
     const uint32_t item = cpu->gpr[menu_exit::kItem];
@@ -90,12 +99,10 @@ void draw_entry(CPUState *cpu, uint32_t) {
         return;
     }
     cpu->gpr[menu_exit::kY] -= menu_exit::raised(item);
-    if (g_word != 0u && menu_exit::draws_exit(cpu->gpr[menu_exit::kReturn], item)) {
-        const std::string_view word = menu_exit::word(disruptor_language_disc_name());
-        for (size_t index = 0; index < word.size(); ++index)
-            psx_mod_write_byte(g_word + static_cast<uint32_t>(index), static_cast<uint8_t>(word[index]));
-        psx_mod_write_byte(g_word + static_cast<uint32_t>(word.size()), 0u);
-        cpu->gpr[menu_exit::kString] = g_word;
+    if (item == menu_exit::kOptions) {
+        if (const uint32_t word = disruptor_options_word()) cpu->gpr[menu_exit::kString] = word;
+    } else if (menu_exit::draws_exit(cpu->gpr[menu_exit::kReturn], item)) {
+        if (const uint32_t word = write_menu_word(menu_exit::word(disruptor_language_disc_name()))) cpu->gpr[menu_exit::kString] = word;
     }
     if (item < menu_exit::kItems)
         g_boxes[item] = pointer::centred(pointer::guest_text_width(cpu->gpr[menu_exit::kString], psx_mod_read_byte),
@@ -125,9 +132,14 @@ void menu_entry(CPUState *cpu, uint32_t) {
     const menu_exit::Handed hand = menu_exit::handed(cursor, cpu->gpr[menu_exit::kButtons]);
     if (hand.cursor != cursor) psx_mod_write_word(menu_exit::kCursor, hand.cursor);
     const uint32_t pressed = cpu->gpr[menu_exit::kButtons] = hand.pressed;
-    if (!menu_exit::exits(hand.cursor, pressed)) return;
+    const bool options = menu_exit::opens_options(hand.cursor, pressed);
+    if (!options && !menu_exit::exits(hand.cursor, pressed)) return;
     cpu->gpr[menu_exit::kButtons] = menu_exit::kept(pressed);
     if (pointing::replaying() || psx_netplay_active() || g_ls_mode != 0 || g_ls_replay_active != 0) return;
+    if (options) {
+        disruptor_options_hint_open();
+        return;
+    }
     SDL_Event quit{};
     quit.type = SDL_QUIT;
     SDL_PushEvent(&quit);
@@ -138,6 +150,8 @@ extern "C" int disruptor_main_menu_pointing(void) {
     const std::chrono::steady_clock::duration shown{g_shown.load(std::memory_order_relaxed)};
     return std::chrono::steady_clock::now().time_since_epoch() - shown < kStillShown ? 1 : 0;
 }
+
+extern "C" uint32_t disruptor_options_word(void) { return write_menu_word("OPTIONS"); }
 
 extern "C" int disruptor_main_menu_shown(void) {
     const std::chrono::steady_clock::duration shown{g_shown.load(std::memory_order_relaxed)};

@@ -2120,6 +2120,12 @@ void test_gamepad_sticks() {
     expect(psx_read_byte(kTestYawAddress) == 98 && g_noted_at == kTestYawAddress && g_noted == 98,
            "a full push of the right stick turns two steps a VBlank, as the D-pad, and a recording is told");
 
+    g_window_flags = 0;
+    g_pad_buttons = 0xFFFFu;
+    mouse_aim_frame();
+    expect(g_pad_buttons == 0xFFFFu && psx_read_byte(kTestYawAddress) == 98,
+           "the same sticks neither turn the player nor press buttons while another window has focus");
+    g_window_flags = SDL_WINDOW_INPUT_FOCUS;
     g_pad_buttons = 0xFFFFu;
     psx_write_byte(kSceneModeAddress, 4u);
     mouse_aim_frame();

@@ -562,7 +562,7 @@ int run_window(const Arguments& arguments, Updater& updater, Activity& activity,
             << static_cast<int>(at.Min.y) << ' ' << static_cast<int>(at.GetWidth()) << ' ' << static_cast<int>(at.GetHeight()) << '\t'
             << (g.NavCursorVisible ? "cursor" : "no-cursor") << '\t' << popup << '\t' << view.describe() << '\n';
     };
-    // --input steps: a key ("Shift+Tab"), "Pad:A", "Hover:x,y", "Click:x,y", "Wheel:x,y,lines", "Sleep:ms" or "@name" for a picture on the way.
+    // --input steps: a key ("Shift+Tab"), "Pad:A", "Text:value", "Hover:x,y", "Click:x,y", "Wheel:x,y,lines", "Sleep:ms" or "@name" for a picture on the way.
     const auto drive = [&] {
         std::ofstream log;
         if (arguments.nav_log) log.open(*arguments.nav_log, std::ios::binary);
@@ -597,6 +597,10 @@ int run_window(const Arguments& arguments, Updater& updater, Activity& activity,
                     io.AddMouseWheelEvent(0.0f, number_after(word, word.rfind(',') + 1));
                     frame();
                 }
+                frame();
+            } else if (word.starts_with("Text:")) {
+                const std::string text(word.substr(5));
+                io.AddInputCharactersUTF8(text.c_str());
                 frame();
             } else if (word.starts_with("Pad:")) {
                 const auto button = std::ranges::find(kNamedButtons, word.substr(4), &NamedButton::name);

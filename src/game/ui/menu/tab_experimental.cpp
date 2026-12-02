@@ -31,10 +31,7 @@ void draw_lighting() {
     bool shadows = gl_renderer_ddgi_shadows() != 0;
     const bool shadows_apply = applies("disruptor.dynamic_shadows");
     if (!shadows_apply) ImGui::BeginDisabled();
-    if (option_toggle("disruptor.dynamic_shadows", &shadows)) set_switch([](int enabled) {
-        gl_renderer_set_ddgi_shadows(enabled);
-        gl_renderer_set_ddgi_sun(enabled);
-    }, shadows);
+    if (option_toggle("disruptor.dynamic_shadows", &shadows)) set_switch(set_dynamic_shadows, shadows);
     if (!shadows_apply) ImGui::EndDisabled();
     draw_status_badge("EXPERIMENTAL", kExperimental);
 

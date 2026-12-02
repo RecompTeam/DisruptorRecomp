@@ -101,6 +101,7 @@ for constant in (
     f"kCursor = 0x{GP + 0x620:08X}u;",
     "kChoose = 0x09E0u;",
     "kItems = 9u;",
+    "kOptions = 6u;",
     "kExit = 8u;",
 ):
     require(constant in header, f"the module's {constant.split(' ')[0]} must name what the retail handler uses")
@@ -119,6 +120,12 @@ require(
     )
     < module.index("    SDL_PushEvent(&quit);\n"),
     "the choice is taken from the game in every run, a replay and netplay included: only the quit is held back",
+)
+require(
+    'return write_menu_word("OPTIONS");' in module
+    and "menu_exit::opens_options(hand.cursor, pressed)" in module
+    and choice < module.index("        disruptor_options_hint_open();\n"),
+    "OPTIONS uses the reserved guest label and its choice opens the hint instead of the original options screen",
 )
 
 image_path = ROOT / "input" / "SLUS_002.24.code"

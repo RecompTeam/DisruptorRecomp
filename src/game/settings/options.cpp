@@ -170,7 +170,7 @@ constexpr const char* crosshair_shapes[] = {"Dot", "Plus", "Ring"};
 constexpr const char* crosshair_colours[] = {"White", "Green", "Red", "Yellow", "Cyan"};
 constexpr const char* needs_separate[] = {separate_key};
 constexpr const char* needs_smooth_fade[] = {smooth_fade_key};
-constexpr const char* sway_modes[] = {"Normal", "Light", "Off"};
+constexpr const char* sway_modes[] = {"Original", "Light", "Off"};
 constexpr const char* needs_number_keys[] = {number_keys_key};
 constexpr const char* popups_key = "disruptor.achievements_popups";
 constexpr const char* needs_popups[] = {popups_key};
@@ -233,34 +233,38 @@ constexpr Option slider(const char* key, const char* label, int initial, const c
 
 constexpr Option option_list[] = {
     choice("video.fullscreen", "Display mode", 0,
-           "Exclusive fullscreen: the screen is the game's alone\n"
-           "Alt+Enter switches between a window and fullscreen in the game", display_modes,
+           "Windowed: a resizable game window\n"
+           "Borderless fullscreen: fills the desktop without borders\n"
+           "Exclusive fullscreen: uses a dedicated display mode\n"
+           "Shortcut: Alt+Enter toggles fullscreen", display_modes,
            saved<&Settings::has_fullscreen>, read<&Settings::fullscreen>,
            write<&Settings::has_fullscreen, &Settings::fullscreen>),
     choice("video.aspect_ratio", "Aspect ratio", 0,
-           "4:3: the original picture\nWider ratios show more of the world at the sides", aspects,
+           "4:3: the original picture\nWidescreen: more of the world at the sides", aspects,
            aspect_saved, aspect, set_aspect),
     choice("video.supersampling", "Internal resolution scale", 3,
-           "Higher is sharper\nDoubling the scale makes four times the graphics card's work", scales,
+           "Sharpness: higher scales sharpen the picture\nCost: double the scale, four times the pixels", scales,
            saved<&Settings::has_supersampling>, scale, set_scale),
     toggle<&Settings::has_dynamic_resolution, &Settings::dynamic_resolution>(
         "disruptor.dynamic_resolution", "Dynamic resolution", 0,
-        "Lowers the internal resolution while the graphics card cannot keep up\nReturns to the selected scale when it can\n"
-        "Meant for weaker graphics cards, integrated ones above all"),
+        "Under load: lowers rendering resolution\nRecovery: returns to the selected scale\n"
+        "Best for: weaker or integrated graphics"),
     choice("disruptor.resolution", "Resolution", 0,
-           "An exclusive fullscreen's display mode, the nearest the display has\nAn ordinary window's size\nBorderless fullscreen keeps the desktop's",
+           "Windowed: selects the window size\nExclusive fullscreen: selects a supported display mode\n"
+           "Borderless fullscreen: uses the desktop resolution",
            disruptor::resolution::kChoices, saved<&Settings::has_resolution>, resolution, set_resolution),
     toggle<&Settings::has_render_thread, &Settings::render_thread>(
         "disruptor.render_thread", "Render thread", 1,
         "Can make the game smoother on slower processors and integrated graphics\n"
         "Sends the drawing to the graphics card from a thread of its own"),
     choice("video.vsync", "VSync", 2,
-           "Synchronised: waits for the display, the picture never tears\n"
+           "Synchronised: waits for the display, prevents tearing\n"
            "Immediate: does not wait\n"
-           "Adaptive: waits only while the game keeps up with the display",
+           "Adaptive: syncs while the game keeps up",
            vsyncs, saved<&Settings::has_vsync>, vsync, set_vsync),
     slider("disruptor.hud_scale", "HUD size", 100,
-           "Shrinks the health and ammunition displays toward the edges\nThe weapon keeps its size\nSmaller text is drawn bolder, with a dark edge\nWidescreen only", 50, 100, Unit::percent,
+           "Health and ammo: shrink toward the screen edges\nWeapon: keeps its size\n"
+           "Small HUD text: bolder, with a dark outline\nAvailability: widescreen only", 50, 100, Unit::percent,
            saved<&Settings::has_hud_scale>, read<&Settings::hud_scale>,
            write<&Settings::has_hud_scale, &Settings::hud_scale>),
 
@@ -279,9 +283,9 @@ constexpr Option option_list[] = {
         "Keeps nearer world surfaces in front of farther ones", needs_geometry),
     toggle<&Settings::has_facing_sprites, &Settings::facing_sprites>(
         "disruptor.facing_sprites", "Sprites face the camera", 0,
-        "Enemies, pickups and shots turn to face you instead of the screen\n"
-        "Close by they turn less, at your feet not at all\n"
-        "Toward the screen's sides they get wider, as walls do", needs_geometry),
+        "Facing: enemies, pickups and shots turn toward you\n"
+        "Close up: less rotation, none at your feet\n"
+        "Screen edges: sprites widen like walls", needs_geometry),
     choice("disruptor.camera_sway", "Camera sway", PSXRecompV4::kDisruptorSwayLight,
            "How much the view moves while walking",
            sway_modes, saved<&Settings::has_camera_sway>, sway_choice, set_sway_choice),
@@ -300,7 +304,7 @@ constexpr Option option_list[] = {
         "disruptor.hd_movies", "HD movies", 0,
         "Use the optional high-resolution movie pack"),
     toggle<&Settings::has_ambient_occlusion, &Settings::ambient_occlusion>(
-        "disruptor.ambient_occlusion", "Ambient occlusion", 0,
+        "disruptor.ambient_occlusion", "Ambient occlusion", 1,
         "Shades corners and the floor under things", needs_geometry),
     slider("disruptor.occlusion_reach", "Occlusion reach", 160,
            "How far the shade spreads from corners and objects", 50, 160, Unit::none,
@@ -314,9 +318,9 @@ constexpr Option option_list[] = {
         "disruptor.frame_unlock", "60 FPS gameplay", 1,
         "Up to 60 frames a second instead of the original rate"),
     toggle<&Settings::has_frame_interpolation, &Settings::frame_interpolation>(
-        "video.frame_interpolation", "In-between frames", 0,
-        "Extra pictures between the game's frames, for smoother motion", needs_geometry),
-    slider("video.frame_interpolation_fps", "In-between frame rate", 0,
+        "video.frame_interpolation", "In-between frames", 1,
+        "Smoother motion between game frames", needs_geometry),
+    slider("video.frame_interpolation_fps", "In-between frame rate", 60,
            "Pictures shown per second while in-between frames are on",
            kDisruptorPresentRateLowest, kDisruptorPresentRateHighest, Unit::frames,
            saved<&Settings::has_frame_interpolation_fps>, read<&Settings::frame_interpolation_fps>,
@@ -483,13 +487,14 @@ constexpr Option option_list[] = {
            "SSAA: also smooths textures and cut-out outlines",
            antialiasing_levels,
            antialiasing_saved, antialiasing, set_antialiasing, needs_geometry, 0,
-           "Higher counts cost the graphics card more, SSAA the most"),
+           "Recommended: 2x\nCost: 4x and 8x are much heavier, especially SSAA"),
     choice("disruptor.texture_filtering", "Texture filtering", 0,
            "Nearest: sharp, visible texture pixels\n"
            "Bilinear: softens pixel edges\n"
            "Trilinear: also reduces distant shimmer\n"
            "Anisotropic: sharp pixels at a slant, costs more\n"
-           "xBR: smooths diagonals and pixel contours",
+           "xBR: smooths diagonals and pixel contours\n\n"
+           "Recommended: Nearest or xBR",
            texture_filters, saved<&Settings::has_texture_filtering>, read<&Settings::texture_filtering>,
            write<&Settings::has_texture_filtering, &Settings::texture_filtering>, needs_geometry),
     choice("disruptor.draw_distance", "Draw distance", 0,
@@ -603,18 +608,27 @@ int stored(const Settings& settings, const Option& option) {
     return (option.kind == Kind::choice || option.kind == Kind::toggle) && value > option.highest ? option.initial : value;
 }
 
+bool sky_lighting_enabled(const Settings& settings, bool shadows, bool replay) {
+    if (replay) return settings.has_sun_lighting && settings.sun_lighting;
+    return shadows && (!settings.has_sun_lighting || settings.sun_lighting);
+}
+
 Settings with_defaults(Settings settings) {
     for (const auto& option : option_list)
         if (std::string_view(option.key).starts_with("disruptor") && !option.saved(settings))
             option.set(settings, option.initial);
+    if (settings.has_frame_interpolation_fps)
+        settings.frame_interpolation_fps = disruptor_present_rate_normalized(settings.frame_interpolation_fps);
     return settings;
 }
 
-std::string describe(const Settings& settings) {
+std::string describe(const Settings& settings, bool replay) {
     std::string text;
     for (const auto& option : option_list) {
         if (!text.empty()) text += ' ';
-        text += std::string(option.key) + '=' + std::to_string(stored(settings, option));
+        const int value = std::string_view(option.key) == sun_key
+            ? sky_lighting_enabled(settings, settings.dynamic_shadows, replay) : stored(settings, option);
+        text += std::string(option.key) + '=' + std::to_string(value);
     }
     return text;
 }

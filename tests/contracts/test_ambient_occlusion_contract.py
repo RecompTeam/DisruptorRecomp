@@ -189,13 +189,13 @@ require(
             f << "ambient_occlusion = " << (s.ambient_occlusion ? "true" : "false") << "\\n";
 """
     in loader
-    and "    bool has_ambient_occlusion = false; bool ambient_occlusion = false;\n" in settings
+    and "    bool has_ambient_occlusion = false; bool ambient_occlusion = true;\n" in settings
     and "    bool has_occlusion_reach = false; int occlusion_reach = 160;" in settings
     and "    bool has_occlusion_strength = false; int occlusion_strength = 100;" in settings,
-    "the settings file keeps the switch, off until made, and a reach and a strength only inside the sliders' bounds",
+    "the switch defaults to on, while saved values and the reach and strength bounds are respected",
 )
 
-switch = between(options, '"disruptor.ambient_occlusion", "Ambient occlusion", 0,', "),\n")
+switch = between(options, '"disruptor.ambient_occlusion", "Ambient occlusion", 1,', "),\n")
 reach = between(options, 'slider("disruptor.occlusion_reach", "Occlusion reach", 160,', "),\n")
 strength = between(options, 'slider("disruptor.occlusion_strength", "Occlusion strength", 100,', "),\n")
 require(

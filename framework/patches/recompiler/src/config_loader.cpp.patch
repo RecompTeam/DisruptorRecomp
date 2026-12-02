@@ -1,5 +1,5 @@
 diff --git a/recompiler/src/config_loader.cpp b/recompiler/src/config_loader.cpp
-index 55c682d3c5a04414a595d1d3f304b04e1162309b..7cb205175e0e6e367ea19bc7d75f1d1ddd837ebb 100644
+index 55c682d3c5a04414a595d1d3f304b04e1162309b..61fc2e35a553cf80d8e68ebeb8ecffc0d36a577f 100644
 --- a/recompiler/src/config_loader.cpp
 +++ b/recompiler/src/config_loader.cpp
 @@ -4,9 +4,14 @@
@@ -105,6 +105,18 @@ index 55c682d3c5a04414a595d1d3f304b04e1162309b..7cb205175e0e6e367ea19bc7d75f1d1d
          // Optional launcher dropdown options: languages = [ {code, label}, ... ].
          if (loc.contains("languages") && toml::find(loc, "languages").is_array()) {
              for (const auto& e : toml::find(loc, "languages").as_array()) {
+@@ -1162,9 +1220,9 @@
+             rt.video_frame_interpolation_fps =
+                 toml::find<int>(video, "frame_interpolation_fps");
+             if (rt.video_frame_interpolation_fps != 0 &&
+-                rt.video_frame_interpolation_fps < 90)
++                (rt.video_frame_interpolation_fps < 30 || rt.video_frame_interpolation_fps > 1000))
+                 throw std::runtime_error(
+-                    "[video] frame_interpolation_fps must be 0 (display) or >= 90");
++                    "[video] frame_interpolation_fps must be 0 (display) or 30..1000");
+         }
+         if (video.contains("offer_frame_interpolation")) {
+             rt.video_offer_frame_interpolation =
 @@ -2219,6 +2277,41 @@
          for (const auto& a : arr)
              mod_function_entry_funcs.push_back(

@@ -4,6 +4,7 @@
 #include "game/input/menu_pointer.h"
 #include "game/input/menu_rows.h"
 #include "game/input/states_row.h"
+#include "game/ui/options_hint.h"
 #include "game/language/language.h"
 #include "game/session/capsule.h"
 #include "game/session/main_menu_exit.h"
@@ -141,7 +142,7 @@ Button g_left, g_right, g_escape;
 std::atomic<bool> g_escape_taken{false};
 /* The mouse or a key was used: the game counts only its pad's buttons as someone there. */
 std::atomic<bool> g_active{false};
-/* SAVE STATES chosen on LOAD GAME and in the pause: the game's cursor stands on RETURN or MUSIC meanwhile. */
+/* SAVE STATES chosen in the pause: the game's cursor stands on RESUME meanwhile. */
 /* Written by the hooks, and cleared from the screen's input when a state is loaded. */
 std::atomic<bool> g_pause_states{false};
 /* LOAD GAME is the screen's only with every hook it needs: the draws, the icons and the handler. */
@@ -400,22 +401,35 @@ pointer::Box pause_box(uint32_t string, int32_t x, int32_t y) {
     return {x == 0 ? pointer::kFrameWide / 2 - width / 2 : x, y, width, pointer::kSmallRowHigh};
 }
 
-/* The pause's four lines, RESUME to MUSIC, by their calls' returns. */
-constexpr std::array<uint32_t, 4> kPauseLines = {rows::kResumeDrawn, 0x80042E1Cu, 0x80042EB0u, rows::kMusicDrawn};
+constexpr std::array<uint32_t, 3> kPauseLines = {rows::kResumeDrawn, rows::kAbortDrawn, rows::kSoundDrawn};
 
 void pause_draw_entry(CPUState *cpu, uint32_t) {
     const uint32_t returns = cpu->gpr[kReturn];
     if (!rows::pause_draws(returns) || !paused()) return;
     keep_alive(g_pause, rows::kPause);
-    if (states_offered())
-        for (uint32_t line = 0; line < kPauseLines.size(); ++line)
-            if (returns == kPauseLines[line]) cpu->gpr[kPauseY] = static_cast<uint32_t>(states::pause_line_y(line));
+    if (returns == rows::kMusicDrawn) {
+        cpu->gpr[2] = 0u;
+        psx_mod_finish_function(cpu);
+        return;
+    }
+    if (returns == rows::kSoundDrawn) {
+        const uint32_t word = disruptor_options_word();
+        if (!word) {
+            cpu->gpr[2] = 0u;
+            psx_mod_finish_function(cpu);
+            return;
+        }
+        cpu->gpr[kPauseString] = word;
+    }
+    const bool offered = states_offered();
+    for (uint32_t line = 0; line < kPauseLines.size(); ++line)
+        if (returns == kPauseLines[line]) cpu->gpr[kPauseY] = static_cast<uint32_t>(states::pause_line_y(line, offered));
     const uint32_t string = cpu->gpr[kPauseString];
     const rows::Row *row = rows::match(returns, rows::kPause, 0u, string, Guest{});
     if (!row) return;
     record(g_pause, rows::kPause, returns, *row, 0u,
            pause_box(string, static_cast<int32_t>(cpu->gpr[kPauseX]), static_cast<int32_t>(cpu->gpr[kPauseY])));
-    if (returns != rows::kResumeDrawn || !states_offered()) return;
+    if (returns != rows::kResumeDrawn || !offered) return;
     /* SAVE STATES under RESUME: the host draws it, its row is kept with this pass, and RESUME is not lit while it is. */
     if (const rows::Row *states_row = rows::match(rows::kPauseStatesDrawn, rows::kPause, 0u, 0u, Guest{}); states_row) {
         const int width = pause_width(states_word());
@@ -463,20 +477,28 @@ std::vector<screen::Run> pause_row_runs(bool lit) {
 /* After the pointer's choice of a line: the presses that step onto SAVE STATES or choose it are taken from this frame's
  * by marking them down the frame before too, and the row is given to the host to draw. */
 void pause_states() {
-    if (!paused() || !states_offered()) {
+    if (!paused()) {
         g_pause_states = false;
         return;
     }
-    screen::note_context(browser::Place::pause);
-    publish_font(kPlayClutX, kPlayClutY);
+    const bool offered = states_offered();
     const bool asking = psx_mod_read_word(rows::kPauseAsks) != 0u;
     const uint32_t cursor = psx_mod_read_word(rows::kPauseCursor);
     const uint32_t now = psx_mod_read_word(kPadNow), before = psx_mod_read_word(kPadBefore);
     const uint32_t pressed = (now ^ before) & now;
-    const states::Step step = states::pause(cursor, g_pause_states, pressed, asking);
-    if (step.cursor != cursor) put_word(rows::kPauseCursor, step.cursor);
+    const states::Step step = states::pause(cursor, g_pause_states, pressed, asking, offered);
+    // These moves are deterministic from the recorded pad, unlike pointer-selected rows.
+    if (step.cursor != cursor) psx_mod_write_word(rows::kPauseCursor, step.cursor);
+    if (step.cursor != cursor || step.on != g_pause_states) psx_mod_write_word(kPauseBlink, 0u);
     g_pause_states = step.on;
     if (const uint32_t taken = pressed & ~step.pressed; taken != 0u) psx_mod_write_word(kPadBefore, before | taken);
+    if (step.open_options && pointing::allowed()) disruptor_options_hint_open();
+    if (!offered) {
+        screen::publish_pause_row({});
+        return;
+    }
+    screen::note_context(browser::Place::pause);
+    publish_font(kPlayClutX, kPlayClutY);
     if (step.open && states_open()) screen::ask_open(browser::Place::pause);
     screen::publish_pause_row(asking ? std::vector<screen::Run>{} : pause_row_runs(g_pause_states && step.cursor == states::kResume));
 }
@@ -491,7 +513,7 @@ void tick_entry(CPUState *, uint32_t) {
         std::optional<int32_t> row = moved;
         if (g_pause.asked) row = g_pause.asked->row;
         g_pause.asked.reset();
-        if (row) {
+        if (row && (*row != rows::kPauseStatesRow || states_offered())) {
             const Live live(g_pause.shown_on(rows::kPause));
             const rows::Drawn *draw = rows::live_draw(live.view(), *row, Guest{});
             if (draw) write(*draw->source, draw->counter);
@@ -520,6 +542,7 @@ uint16_t pressed_on(Surface &surface, uint32_t screen, bool right) {
         }
         return 0;
     }
+    if (screen == rows::kPause && *row == rows::kPauseStatesRow && !states_offered()) return 0;
     surface.asked = Asked{screen, *row, surface.pass};
     return rows::press_at(drawn, *row, *at, right);
 }

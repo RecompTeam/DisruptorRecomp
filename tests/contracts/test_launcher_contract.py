@@ -326,6 +326,12 @@ require(
     "the launcher must not write settings while the game runs and must read them again after it",
 )
 require(
+    "!movie_downloads_.status().blocks_play() && verified_.profile" in read("src/launcher/session.h")
+    and "void Session::launch(const std::optional<RegionDisc>& language) {\n    if (movie_downloads_.status().blocks_play())"
+    in session,
+    "active HD transfers block both the Play control and the game-process launch path",
+)
+require(
     "                        view.dropped(from_utf8(event.drop.data));" in window
     and "SDL_EVENT_DROP_FILE" in window
     and "                        view.style(SDL_GetWindowDisplayScale(window));" in window
@@ -357,7 +363,7 @@ require(
     and '"keybinds.ini", "psx_last_run_report.json", "psx_freeze_heartbeat.json"};' in report
     and "        if (present) write(folder / name, without_user_names(end_of(root / name)));\n" in report
     and '    write(folder / "system.txt", without_user_names(note));\n' in report
-    and "    if (!archive || !write_zip(folder, zip)) {\n        fs::remove(zip, failed);\n        return {folder, false};\n    }\n"
+    and "    if (!archive) return {folder, false};\n    if (!write_zip(folder, zip)) {\n        fs::remove(zip, failed);\n        return {folder, false};\n    }\n"
     "    fs::remove_all(folder, failed);\n    return {zip, true};\n"
     in report
     and '    std::string note = "Disruptor Recompiled " DISRUPTOR_BUILD_VERSION "\\r\\n";\n' in report

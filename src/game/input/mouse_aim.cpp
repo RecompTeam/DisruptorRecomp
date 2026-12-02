@@ -955,10 +955,11 @@ void mouse_aim_frame() {
 
     g_crosshair_shown.store(steering && drawn && vertical_active() && g_crosshair.load(std::memory_order_relaxed),
                             std::memory_order_relaxed);
-    const disruptor::sticks::Reading stick =
-        pad ? disruptor::sticks::read(g_mouse.sticks, {axes[0], axes[1], axes[2], axes[3]}, psx_input_deadzone(), steering, tilting)
-            : disruptor::sticks::Reading{};
-    if (pad && focused) disruptor::sticks::set_movement(stick.movement);
+    const bool pad_in_focus = pad && focused;
+    const disruptor::sticks::Reading stick = pad_in_focus
+        ? disruptor::sticks::read(g_mouse.sticks, {axes[0], axes[1], axes[2], axes[3]}, psx_input_deadzone(), steering, tilting)
+        : disruptor::sticks::Reading{};
+    if (pad_in_focus) disruptor::sticks::set_movement(stick.movement);
     apply_number_keys(keys, focused);
     apply_modern_controls(keys, g_mouse.swallow_left ? buttons & ~static_cast<uint32_t>(SDL_BUTTON_LMASK) : buttons, stick.press);
     if (demo) g_mouse.fractional_yaw = 0.0;
@@ -986,7 +987,7 @@ void mouse_aim_frame() {
     // The game draws a written yaw a frame later: handed over at once, a steady turn stepped back 3.2 and forward 5.1 pixels of 960 at every whole step.
     const double shown = g_mouse.shown_yaw_fraction;
     g_mouse.shown_yaw_fraction = g_mouse.fractional_yaw;
-    const bool stick_turns = pad && g_mouse.sticks.layout != disruptor::sticks::Layout::classic;
+    const bool stick_turns = pad_in_focus && g_mouse.sticks.layout != disruptor::sticks::Layout::classic;
     set_residual(
         g_mouse.high_precision_camera && ((g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) || stick_turns)
             ? shown

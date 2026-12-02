@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -28,6 +29,7 @@ namespace fs = std::filesystem;
 namespace {
 
 using Clock = std::chrono::steady_clock;
+constexpr auto kDownloadStall = std::chrono::seconds(3);
 
 void check_slot(const fs::path& path) {
     std::error_code error;
@@ -106,23 +108,22 @@ void copy_asset(const fs::path& from, const fs::path& to, uint64_t expected, con
     output.finish();
 }
 
+uint64_t staged_asset_bytes(const fs::path& directory, const Asset& asset) {
+    auto file = directory / asset.filename();
+    if (matches(file, asset, false)) return asset.bytes;
+    file += ".part";
+    return std::min(asset.bytes, regular_size(file));
+}
+
 uint64_t staged_bytes(const fs::path& directory, const Manifest& manifest) {
     if (!plain_directory(directory)) return 0;
     uint64_t bytes = 0;
-    for (const auto& asset : manifest.assets) {
-        const auto file = directory / asset.filename();
-        if (matches(file, asset, false)) bytes += asset.bytes;
-        else {
-            auto partial = file;
-            partial += ".part";
-            bytes += std::min(asset.bytes, regular_size(partial));
-        }
-    }
+    for (const auto& asset : manifest.assets) bytes += staged_asset_bytes(directory, asset);
     return bytes;
 }
 
 void fetch_asset(const std::string& url, const fs::path& destination, const Asset& asset,
-                 const std::atomic_bool& stopped, const std::function<void(uint64_t)>& progress) {
+                 const std::atomic_bool& stopped, const std::function<void(uint64_t, uint64_t)>& progress) {
     fs::path partial = destination, validator = destination;
     partial += ".part";
     validator += ".etag";
@@ -137,13 +138,14 @@ void fetch_asset(const std::string& url, const fs::path& destination, const Asse
             discard(destination);
             fs::rename(partial, destination);
             discard(validator);
-            progress(asset.bytes);
+            progress(asset.bytes, 0);
             return;
         }
         if (offset >= asset.bytes) {
             discard(partial);
             discard(validator);
             offset = 0;
+            progress(0, 0);
             if (++corrupt > 1) throw std::runtime_error("HD file checksum did not match");
         }
         const std::string etag = etag_of(validator);
@@ -167,14 +169,14 @@ void fetch_asset(const std::string& url, const fs::path& destination, const Asse
             output = std::make_unique<SafeOutput>(partial, received ? std::optional<uint64_t>(received) : std::nullopt);
             if (strong_etag(response.etag)) write_atomic(validator, response.etag);
             else discard(validator);
-            progress(received);
+            progress(received, 0);
             return true;
         }, [&](std::span<const char> bytes) {
             if (stopped || bytes.size() > remaining) return false;
             output->write(bytes);
             received += bytes.size();
             remaining -= bytes.size();
-            progress(received);
+            progress(received, bytes.size());
             return true;
         });
         if (output) output->finish();
@@ -182,16 +184,18 @@ void fetch_asset(const std::string& url, const fs::path& destination, const Asse
         if (restart) {
             discard(partial);
             discard(validator);
+            progress(0, 0);
         } else if (result.complete && !remaining && received == asset.bytes) {
             if (matches(partial, asset, true)) {
                 discard(destination);
                 fs::rename(partial, destination);
                 discard(validator);
-                progress(asset.bytes);
+                progress(asset.bytes, 0);
                 return;
             }
             discard(partial);
             discard(validator);
+            progress(0, 0);
             if (++corrupt > 1) throw std::runtime_error("HD file checksum did not match");
         } else if (!result.error.empty()) last_error = result.error;
         else if (result.headers.status >= 400) last_error = "Server returned HTTP " + std::to_string(result.headers.status);
@@ -225,6 +229,10 @@ bool MoviePackStatus::busy() const {
            phase == DownloadPhase::verifying || phase == DownloadPhase::removing;
 }
 
+bool MoviePackStatus::blocks_play() const {
+    return phase == DownloadPhase::downloading || phase == DownloadPhase::verifying || phase == DownloadPhase::removing;
+}
+
 MovieDownloads::MovieDownloads(fs::path user, std::string catalog)
     : root_(std::move(user) / "hd-movies"), catalog_(std::move(catalog)) {
     status_.configured = trusted_catalog(catalog_);
@@ -240,25 +248,31 @@ MovieDownloads::~MovieDownloads() {
 
 MoviePackStatus MovieDownloads::status() const {
     std::scoped_lock lock(mutex_);
-    return status_;
+    auto result = status_;
+    if (result.phase == DownloadPhase::downloading && Clock::now() - last_download_data_ >= kDownloadStall) {
+        result.bytes_per_second = 0;
+        result.waiting_for_data = true;
+    }
+    return result;
 }
 
 void MovieDownloads::refresh() {
     const auto active = installed(root_);
     const bool pending = has_staged_downloads(root_);
     std::scoped_lock lock(mutex_);
+    if (damaged_generation_ && (!active || *damaged_generation_ != active->directory)) damaged_generation_.reset();
     if (active && remote_ && (version_less(remote_->version, active->manifest.version) ||
         (remote_->version == active->manifest.version && remote_->digest != active->manifest.digest))) remote_.reset();
     status_.installed = active.has_value();
-    status_.complete = active && active->complete;
+    status_.complete = active && active->complete && !damaged_generation_;
     status_.installed_version = active ? active->manifest.version : std::string();
     status_.offered = remote_.has_value();
     status_.available_version = remote_ ? remote_->version : std::string();
     status_.update = active && remote_ && active->manifest.digest != remote_->digest;
     status_.has_partial = pending;
     status_.total = remote_ ? remote_->bytes : active ? active->manifest.bytes : 0;
-    status_.received = remote_ && (!active || status_.update || !active->complete)
-        ? staged_bytes(root_ / "downloads" / remote_->digest, *remote_) : active && active->complete ? status_.total : 0;
+    status_.received = remote_ && (!active || status_.update || !status_.complete)
+        ? staged_bytes(root_ / "downloads" / remote_->digest, *remote_) : status_.complete ? status_.total : 0;
     status_.bytes_per_second = 0;
 }
 
@@ -270,8 +284,10 @@ void MovieDownloads::begin(DownloadPhase phase, std::function<bool()> operation)
         std::scoped_lock lock(mutex_);
         status_.phase = phase;
         status_.error.clear();
+        status_.bytes_per_second = 0;
+        last_download_data_ = Clock::now();
     }
-    try { worker_ = std::thread([this, operation = std::move(operation)] {
+    try { worker_ = std::thread([this, phase, operation = std::move(operation)] {
         std::string error;
         bool completed = false;
         try { completed = operation(); }
@@ -282,6 +298,7 @@ void MovieDownloads::begin(DownloadPhase phase, std::function<bool()> operation)
         std::scoped_lock lock(mutex_);
         status_.error = std::move(error);
         status_.phase = completed ? DownloadPhase::idle : stopped_ ? DownloadPhase::paused : DownloadPhase::failed;
+        if (phase == DownloadPhase::checking && !completed && stopped_) visited_ = false;
     }); } catch (const std::exception& error) {
         std::scoped_lock lock(mutex_);
         status_.phase = DownloadPhase::failed;
@@ -291,11 +308,27 @@ void MovieDownloads::begin(DownloadPhase phase, std::function<bool()> operation)
 
 void MovieDownloads::check() {
     if (!status().configured) return;
-    begin(DownloadPhase::checking, [this] { return check_catalog(); });
+    begin(DownloadPhase::checking, [this] { verify_installed(); return check_catalog(); });
+}
+
+void MovieDownloads::verify_installed() {
+    const auto active = installed(root_);
+    if (!active || !active->complete || stopped_) return;
+    PackLock reader(root_ / ".playback.lock", false);
+    if (!reader) return;
+    bool valid = true;
+    for (const auto& asset : active->manifest.assets) {
+        if (stopped_) return;
+        if (!matches(active->directory / asset.filename(), asset, true)) { valid = false; break; }
+    }
+    if (stopped_) return;
+    std::scoped_lock lock(mutex_);
+    if (valid) damaged_generation_.reset();
+    else damaged_generation_ = active->directory;
 }
 
 void MovieDownloads::visit() {
-    if (visited_) return;
+    if (visited_ || status().busy()) return;
     visited_ = true;
     check();
 }
@@ -345,11 +378,12 @@ void MovieDownloads::remove(bool downloads_only) {
     begin(DownloadPhase::removing, [this, downloads_only] { remove_packs(root_, downloads_only); return true; });
 }
 
-void MovieDownloads::progress(uint64_t received, uint64_t total, double rate) {
+void MovieDownloads::progress(uint64_t received, uint64_t total, double rate, Clock::time_point last_data) {
     std::scoped_lock lock(mutex_);
     status_.received = received;
     status_.total = total;
     status_.bytes_per_second = rate;
+    last_download_data_ = last_data;
 }
 
 bool MovieDownloads::install(const Manifest& manifest) {
@@ -362,6 +396,10 @@ bool MovieDownloads::install(const Manifest& manifest) {
         (active->manifest.version == manifest.version && active->manifest.digest != manifest.digest)))
         throw std::runtime_error("The cached catalog does not match the installed HD pack version");
     if (activate_verified(root_, manifest, &stopped_)) {
+        {
+            std::scoped_lock lock(mutex_);
+            damaged_generation_.reset();
+        }
         prune_old_packs(root_);
         return true;
     }
@@ -370,14 +408,49 @@ bool MovieDownloads::install(const Manifest& manifest) {
     const fs::path staged = root_ / "downloads" / manifest.digest;
     require_directory(staged);
     write_atomic(staged / "manifest.toml", manifest.document);
-    const uint64_t existing = staged_bytes(staged, manifest);
-    if (fs::space(root_).available < manifest.bytes - existing) throw std::runtime_error("Not enough disk space for HD movies");
-    uint64_t completed = 0, last_received = existing;
-    progress(existing, manifest.bytes, 0);
-    auto last = Clock::now();
-    double rate = 0;
+    std::vector<uint64_t> counted;
+    uint64_t received = 0;
     for (const auto& asset : manifest.assets) {
+        counted.push_back(staged_asset_bytes(staged, asset));
+        received += counted.back();
+    }
+    if (fs::space(root_).available < manifest.bytes - received) throw std::runtime_error("Not enough disk space for HD movies");
+    auto sample_at = Clock::now(), last_publish = sample_at, last_data = sample_at;
+    uint64_t sampled_bytes = 0;
+    double rate = 0;
+    progress(received, manifest.bytes, rate, last_data);
+    for (size_t index = 0; index < manifest.assets.size(); ++index) {
+        const auto& asset = manifest.assets[index];
         if (stopped_) return false;
+        auto report = [&](uint64_t current, uint64_t transferred, bool force = false) {
+            const auto now = Clock::now();
+            const uint64_t previous = counted[index];
+            current = std::min(current, asset.bytes);
+            received = received - previous + current;
+            counted[index] = current;
+            bool resumed = false;
+            if (transferred) {
+                if (now - last_data >= kDownloadStall) {
+                    resumed = true;
+                    sample_at = now;
+                    sampled_bytes = 0;
+                    rate = 0;
+                }
+                last_data = now;
+                sampled_bytes += transferred;
+                const double elapsed = std::chrono::duration<double>(now - sample_at).count();
+                if (elapsed >= 0.2) {
+                    const double measured = sampled_bytes / elapsed;
+                    rate = rate > 0 ? rate * 0.7 + measured * 0.3 : measured;
+                    sampled_bytes = 0;
+                    sample_at = now;
+                }
+            }
+            if (force || resumed || current == asset.bytes || current < previous || now - last_publish >= std::chrono::milliseconds(200)) {
+                progress(received, manifest.bytes, rate, last_data);
+                last_publish = now;
+            }
+        };
         const fs::path file = staged / asset.filename();
         check_slot(file);
         if (!matches(file, asset, true)) {
@@ -389,20 +462,10 @@ bool MovieDownloads::install(const Manifest& manifest) {
             }
         }
         if (stopped_) return false;
+        report(staged_asset_bytes(staged, asset), 0, true);
         if (!matches(file, asset, false)) {
-            auto report = [&](uint64_t current) {
-                const auto now = Clock::now();
-                const double elapsed = std::chrono::duration<double>(now - last).count();
-                const uint64_t received = completed + current;
-                if (elapsed >= 0.2 || current == asset.bytes || received < last_received) {
-                    if (elapsed > 0 && received >= last_received) rate = (received - last_received) / elapsed;
-                    else rate = 0;
-                    last_received = received;
-                    last = now;
-                    progress(received, manifest.bytes, rate);
-                }
-            };
-            fetch_asset(asset_url(catalog_, manifest.version, asset.filename()), file, asset, stopped_, report);
+            fetch_asset(asset_url(catalog_, manifest.version, asset.filename()), file, asset, stopped_,
+                [&](uint64_t current, uint64_t transferred) { report(current, transferred); });
             if (stopped_) return false;
         }
         auto partial = file, validator = file;
@@ -410,8 +473,7 @@ bool MovieDownloads::install(const Manifest& manifest) {
         validator += ".etag";
         discard(partial);
         discard(validator);
-        completed += asset.bytes;
-        progress(completed, manifest.bytes, rate);
+        report(asset.bytes, 0, true);
     }
     if (stopped_) return false;
     {
@@ -419,6 +481,10 @@ bool MovieDownloads::install(const Manifest& manifest) {
         status_.phase = DownloadPhase::verifying;
     }
     if (!publish(root_, staged, manifest, &stopped_)) return false;
+    {
+        std::scoped_lock lock(mutex_);
+        damaged_generation_.reset();
+    }
     prune_old_packs(root_);
     return true;
 }

@@ -280,8 +280,8 @@ host = read("psxrecomp/runtime/src/main.cpp")
 require(
     "    disruptor_unit_test(disruptor_present_rate " in cmake
     and "constexpr int kDisruptorPresentRateLowest = 30;" in present_rate
-    and "constexpr int kDisruptorPresentRateLeastTop = 320;" in present_rate,
-    "the in-between frame rate control must run from 30 FPS to at least 320 and keep its unit test",
+    and "constexpr int kDisruptorPresentRateHighest = 320;" in present_rate,
+    "the explicit in-between frame rate control must run from 30 FPS to no more than 320 and keep its unit test",
 )
 require(
     "    if(DISRUPTOR_FRAME_INTERPOLATION)\n"
@@ -322,12 +322,13 @@ require(
     "        if (accepted) *accepted = shown;\n"
     "        changed = 1;\n"
     in present_control
-    and "const int top = disruptor_present_rate_top(display_hz);" in present_control
+    and "const int top = kDisruptorPresentRateHighest;" in present_control
     and "int shown = disruptor_present_rate_shown(target, top);" in present_control,
     "the control must apply the rate at once and report only a rate the host accepted",
 )
 require(
-    "    return enabled && psx_host_video_set_interpolation(1, frames_per_second, blend) != 0;\n" in present_control,
+    "    return enabled && disruptor_present_rate_accepted(frames_per_second) && "
+    "psx_host_video_set_interpolation(1, frames_per_second, blend) != 0;\n" in present_control,
     "the rate control must not switch in-between frames on by itself, and must keep their blend mode",
 )
 require(
@@ -335,9 +336,10 @@ require(
     "the in-between frames must be built unless a build opts out",
 )
 require(
-    "    return psx_host_video_set_interpolation(enabled ? 1 : 0, target, blend) != 0;\n" in present_control
-    and '"video.frame_interpolation", "In-between frames", 0,' in options
-    and 'slider("video.frame_interpolation_fps", "In-between frame rate", 0,' in options
+    "    return psx_host_video_set_interpolation(enabled ? 1 : 0, disruptor_present_rate_normalized(target), blend) != 0;\n"
+    in present_control
+    and '"video.frame_interpolation", "In-between frames", 1,' in options
+    and 'slider("video.frame_interpolation_fps", "In-between frame rate", 60,' in options
     and "int disruptor_present_rate_switch(const char *label, const char *hint, int available, int *enabled) {\n"
     in present_control
     and "int disruptor_present_rate_control(const char *label, const char *hint, int *accepted) {\n" in present_control

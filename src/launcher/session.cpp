@@ -310,6 +310,10 @@ void Session::finish_earlier(Earlier& earlier) {
 }
 
 void Session::launch(const std::optional<RegionDisc>& language) {
+    if (movie_downloads_.status().blocks_play()) {
+        say(L"Finish or pause the HD movie download before playing");
+        return;
+    }
     movie_downloads_.pause();
     try {
         game_ = std::make_unique<GameProcess>(program_, data_, verified_, language);
@@ -447,7 +451,7 @@ void Session::visit_movies() {
             movie_codec_available_ = codec.api() != nullptr;
         } catch (const std::exception&) { movie_codec_available_ = false; }
     }
-    if (movie_codec_available()) movie_downloads_.visit();
+    if (movie_codec_available() && !game_running()) movie_downloads_.visit();
 }
 
 bool Session::hd_movies_enabled() const {
@@ -468,6 +472,10 @@ void Session::set(const Option& option, int value) {
     if (next == keys_.layout()) return;
     keys_.use(next);
     save_keys();
+}
+
+void Session::set_interpolation_rate(int rate) {
+    if (editable()) saved(settings_.set_interpolation_rate(rate));
 }
 
 bool Session::set_pick_keys(const settings::PickKeys& keys) {

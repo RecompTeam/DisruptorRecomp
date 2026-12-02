@@ -226,15 +226,19 @@ require(
     "a held frame reads its own optional solar tile or falls back to ordinary shadows",
 )
 menu_lighting = read("src/game/ui/menu/tab_experimental.cpp")
-lighting_preferences = function_body(read("src/game/ui/menu/preferences.cpp"), "void apply_lighting(")
+preferences = read("src/game/ui/menu/preferences.cpp")
+lighting_preferences = function_body(preferences, "void apply_lighting(")
+shadow_settings = function_body(preferences, "void set_dynamic_shadows(")
 require(
     'option_toggle("disruptor.probe_lighting"' not in menu_lighting
     and 'option_toggle("disruptor.sun_lighting"' not in menu_lighting
     and "gl_renderer_set_ddgi_lamps(enabled);\n        gl_renderer_set_ddgi(enabled);" in menu_lighting
-    and "gl_renderer_set_ddgi_shadows(enabled);\n        gl_renderer_set_ddgi_sun(enabled);" in menu_lighting
+    and "set_switch(set_dynamic_shadows, shadows)" in menu_lighting
+    and "set_dynamic_shadows(shadows);" in lighting_preferences
     and 'gl_renderer_set_ddgi(replay ? value("disruptor.probe_lighting") : shots);' in lighting_preferences
-    and 'gl_renderer_set_ddgi_sun(replay ? value("disruptor.sun_lighting") : shadows);' in lighting_preferences,
-    "live toggles and ordinary startup enable the dependent lighting automatically, scripted capsules keep their recording",
+    and "render::apply_shadow_lighting(g_preferences.pending, enabled != 0, lighting_replay());" in shadow_settings
+    and 'mark("disruptor.sun_lighting"' not in function_body(preferences, "void mark_lighting("),
+    "loading and toggling shadows use the same sky preference and leave the stored override intact",
 )
 require(
     "before->pose == after->pose) return;" in between

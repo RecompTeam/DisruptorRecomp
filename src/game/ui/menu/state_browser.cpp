@@ -633,12 +633,11 @@ void free_textures(Ui &ui) {
 }
 
 /* The pause's SAVE STATES under RESUME, where the game's lines are drawn: they are not scaled with the HUD. */
-void draw_pause_row(int width, int height) {
+void draw_pause_row(int width, int height, ImDrawList *draw) {
     const std::vector<screen::Run> runs = screen::pause_row();
     if (runs.empty()) return;
     int numerator = 4, denominator = 3;
     psx_host_video_get_display_aspect(&numerator, &denominator);
-    ImDrawList *draw = ImGui::GetForegroundDrawList();
     for (const screen::Run &run : runs) {
         const std::optional<menu_pointer::Point> from = menu_pointer::window_point(run.x, run.y, width, height, numerator, denominator);
         const std::optional<menu_pointer::Point> to =
@@ -697,6 +696,10 @@ void draw_pause(ImDrawList *draw, Ui &ui, int width, int height, const std::opti
 }
 
 }  // namespace
+
+void draw_pause_row_behind_menu(int width, int height) {
+    if (!disruptor_state_screen_hiding()) draw_pause_row(width, height, ImGui::GetBackgroundDrawList());
+}
 
 bool state_browser_captures() {
     std::scoped_lock lock(g_mutex);
@@ -773,7 +776,7 @@ void draw_state_browser(int width, int height) {
     if (ui.phase != Phase::open && !front_shown) {
         if (ui.phase == Phase::closed) {
             free_textures(ui);
-            draw_pause_row(width, height);
+            draw_pause_row(width, height, ImGui::GetForegroundDrawList());
         }
         draw_dark();
         return;

@@ -51,6 +51,7 @@ std::string end_of(const fs::path& file) {
 void write(const fs::path& file, std::string_view text) {
     std::ofstream output(file, std::ios::binary);
     output.write(text.data(), static_cast<std::streamsize>(text.size()));
+    output.close();
     if (!output) throw std::runtime_error("Cannot write the report\nCheck that the folder of your files can be written");
 }
 
@@ -236,10 +237,21 @@ std::string without_user_names(std::string_view text) {
 }
 
 Report make_report(const fs::path& root, std::string_view system, std::string_view stamp, bool archive) {
-    const fs::path folder = root / "reports" / ("disruptor-report-" + std::string(stamp));
+    const fs::path reports = root / "reports";
+    fs::create_directories(reports);
+    const std::string base = "disruptor-report-" + std::string(stamp);
+    fs::path folder, zip;
     std::error_code failed;
-    fs::remove_all(folder, failed);  // one of the same second: what is packed is what is written here and nothing older
-    fs::create_directories(folder, failed);
+    for (unsigned copy = 1; ; ++copy) {
+        folder = reports / (copy == 1 ? base : base + "-" + std::to_string(copy));
+        if (!fs::create_directory(folder, failed)) {
+            if (failed && failed != std::errc::file_exists) throw fs::filesystem_error("Cannot create report folder", folder, failed);
+            continue;
+        }
+        zip = fs::path(folder).concat(".zip");
+        if (fs::symlink_status(zip).type() == fs::file_type::not_found) break;
+        fs::remove(folder);
+    }
     std::vector<fs::path> names(gathered.begin(), gathered.end());
     const std::optional<std::int64_t> began = run_began(root / "startup.log");
     if (began)
@@ -254,8 +266,8 @@ Report make_report(const fs::path& root, std::string_view system, std::string_vi
         if (present) write(folder / name, without_user_names(end_of(root / name)));
     }
     write(folder / "system.txt", without_user_names(note));
-    const fs::path zip = fs::path(folder).concat(".zip");
-    if (!archive || !write_zip(folder, zip)) {
+    if (!archive) return {folder, false};
+    if (!write_zip(folder, zip)) {
         fs::remove(zip, failed);
         return {folder, false};
     }

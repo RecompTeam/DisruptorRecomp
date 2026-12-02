@@ -1,22 +1,21 @@
 #ifndef DISRUPTOR_PRESENT_RATE_H
 #define DISRUPTOR_PRESENT_RATE_H
 
-/* The range of the in-between frame rate control: from the retail 30 pictures a second up to the
- * display's refresh rate. The top is 320 when that rate is lower, unknown or past the host's 1000. */
+/* Explicit in-between frame rates offered to players. Zero retains the automatic display mode. */
 constexpr int kDisruptorPresentRateLowest = 30;
-constexpr int kDisruptorPresentRateLeastTop = 320;
-constexpr int kDisruptorPresentRateHighest = 1000;
+constexpr int kDisruptorPresentRateHighest = 320;
 
-constexpr int disruptor_present_rate_top(double display_hz) {
-    const int display = display_hz >= kDisruptorPresentRateLowest && display_hz <= kDisruptorPresentRateHighest
-        ? static_cast<int>(display_hz + 0.5) : 0;
-    return display > kDisruptorPresentRateLeastTop ? display : kDisruptorPresentRateLeastTop;
-}
+constexpr int disruptor_present_rate_top(double) { return kDisruptorPresentRateHighest; }
 
-/* A rate the host takes at start: 0 for the display's rate, or one inside the host's range. */
+/* A rate the player may select: 0 for the display's rate, or an explicit supported FPS. */
 constexpr bool disruptor_present_rate_accepted(int frames_per_second) {
     return frames_per_second == 0 ||
         (frames_per_second >= kDisruptorPresentRateLowest && frames_per_second <= kDisruptorPresentRateHighest);
+}
+
+constexpr int disruptor_present_rate_normalized(int rate) {
+    return rate <= 0 ? 0 : rate < kDisruptorPresentRateLowest ? kDisruptorPresentRateLowest :
+        rate > kDisruptorPresentRateHighest ? kDisruptorPresentRateHighest : rate;
 }
 
 /* What the control shows for the host's target: 0 there means "the display's rate". */

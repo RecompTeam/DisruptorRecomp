@@ -129,6 +129,11 @@ void test_the_rate_reaches_the_host() {
     g_host = Host{};
     g_host.enabled = 0;
     expect(disruptor_present_rate_apply(45) == 0 && g_host.sets == 0, "in-between frames that are off are not switched on");
+    g_host = Host{};
+    expect(disruptor_present_rate_apply(321) == 0 && disruptor_present_rate_apply(1000) == 0 && g_host.sets == 0,
+           "the player cannot set a rate over 320");
+    expect(disruptor_present_rate_apply(320) == 1 && g_host.set_target == 320,
+           "the maximum rate is accepted");
 }
 
 void test_the_control_hands_over_what_the_user_chose() {
@@ -142,14 +147,18 @@ void test_the_control_hands_over_what_the_user_chose() {
     expect(g_slider.shown == 60 && g_slider.lowest == 30 && g_slider.highest == 320 && g_slider.disabled == 0 &&
                g_slider.disabled_when_drawn == 0,
            "it shows the host's target between 30 and 320 on a display slower than that");
-    expect(g_slider.text.find("or 320 when that rate is lower, not known or outside the host's range") != std::string::npos &&
+    expect(g_slider.text.find("Maximum 320 FPS") != std::string::npos &&
                g_slider.text.find("launcher") == std::string::npos,
-           "and says where its top comes from");
+           "and explains the fixed maximum");
     launcher_override("90");
     (void)disruptor_present_rate_control("Rate", "Rate hint", &accepted);
     expect(g_slider.text.find("PSX_FRAME_INTERPOLATION_FPS of the launcher replaces it") != std::string::npos &&
                g_slider.text.find("not known") == std::string::npos,
            "with the launcher's override set it says the override wins at the next start");
+    launcher_override("1000");
+    (void)disruptor_present_rate_control("Rate", "Rate hint", &accepted);
+    expect(g_slider.highest == 320 && g_slider.text.find("launcher replaces it") != std::string::npos,
+           "the developer override is still reported without expanding the control");
     for (const char *refused : {"29", "1001", "-5"}) {
         launcher_override(refused);
         (void)disruptor_present_rate_control("Rate", "Rate hint", &accepted);
@@ -159,11 +168,11 @@ void test_the_control_hands_over_what_the_user_chose() {
     launcher_override("");
     g_host.display_hz = 1000.6;
     (void)disruptor_present_rate_control("Rate", "Rate hint", &accepted);
-    expect(g_slider.highest == 320 && g_slider.text.find("outside the host's range") != std::string::npos,
-           "a refresh rate past the host's range gives 320, as the sentence says");
+    expect(g_slider.highest == 320 && g_slider.text.find("Maximum 320 FPS") != std::string::npos,
+           "a fast display does not extend the explicit rate range");
     g_host.display_hz = 359.6;
     (void)disruptor_present_rate_control("Rate", "Rate hint", &accepted);
-    expect(g_slider.highest == 360, "a display faster than 320 gives its own rounded rate");
+    expect(g_slider.highest == 320, "a display faster than 320 still has the fixed maximum");
     g_host.display_hz = 143.86;
 
     g_slider = Slider{};
@@ -208,6 +217,10 @@ void test_the_switch_turns_the_frames_on_and_off() {
     expect(disruptor_present_rate_enable(0) == 1 && g_host.set_enabled == 0 && g_host.set_target == 60 &&
                g_host.set_blend == 2,
            "switching off does too");
+    g_host = Host{};
+    g_host.target = 1000;
+    expect(disruptor_present_rate_enable(1) == 1 && g_host.set_target == 320,
+           "switching on clamps an old rate above the player maximum");
     g_host = Host{};
     g_host.accepts = 0;
     expect(disruptor_present_rate_enable(1) == 0 && g_host.sets == 1, "a switch the host refuses is reported as refused");
@@ -262,15 +275,15 @@ int main() {
     test_the_rate_reaches_the_host();
     test_the_control_hands_over_what_the_user_chose();
     test_the_switch_turns_the_frames_on_and_off();
-    expect(disruptor_present_rate_top(360.0) == 360 && disruptor_present_rate_top(479.86) == 480 &&
-               disruptor_present_rate_top(320.6) == 321,
-           "the control reaches the display's refresh rate, rounded");
+    expect(disruptor_present_rate_top(360.0) == 320 && disruptor_present_rate_top(479.86) == 320 &&
+               disruptor_present_rate_top(320.6) == 320,
+           "the control is capped at 320 regardless of the refresh rate");
     expect(disruptor_present_rate_top(59.94) == 320 && disruptor_present_rate_top(270.0) == 320 &&
                disruptor_present_rate_top(320.0) == 320 && disruptor_present_rate_top(320.4) == 320,
-           "and at least 320 on a slower display");
+           "a slower display has the same maximum");
     expect(disruptor_present_rate_top(0.0) == 320 && disruptor_present_rate_top(-1.0) == 320 &&
                disruptor_present_rate_top(29.9) == 320 && disruptor_present_rate_top(1000.6) == 320 &&
-               disruptor_present_rate_top(1000.0) == 1000,
+               disruptor_present_rate_top(1000.0) == 320,
            "a refresh rate that is unknown or out of the host's range gives the least top");
 
     expect(disruptor_present_rate_shown(0, 270) == 270 && disruptor_present_rate_shown(-1, 144) == 144,
@@ -283,11 +296,15 @@ int main() {
     expect(disruptor_present_rate_shown(271, 270) == 270 && disruptor_present_rate_shown(144, 120) == 120,
            "a target over the display's rate is shown at the top");
     expect(disruptor_present_rate_accepted(0) && disruptor_present_rate_accepted(30) &&
-               disruptor_present_rate_accepted(1000) && !disruptor_present_rate_accepted(-1) &&
-               !disruptor_present_rate_accepted(29) && !disruptor_present_rate_accepted(1001),
-           "the start takes 0 or a rate from 30 to 1000");
-    expect(kDisruptorPresentRateLowest == 30 && kDisruptorPresentRateLeastTop == 320,
-           "the range starts at the retail 30 and reaches at least 320");
+               disruptor_present_rate_accepted(120) && disruptor_present_rate_accepted(320) &&
+               !disruptor_present_rate_accepted(-1) && !disruptor_present_rate_accepted(29) &&
+               !disruptor_present_rate_accepted(321) && !disruptor_present_rate_accepted(1000),
+           "the player can select Display or an explicit rate from 30 to 320");
+    expect(disruptor_present_rate_normalized(0) == 0 && disruptor_present_rate_normalized(120) == 120 &&
+               disruptor_present_rate_normalized(1000) == 320,
+           "normalization preserves valid rates and caps previous excessive values");
+    expect(kDisruptorPresentRateLowest == 30 && kDisruptorPresentRateHighest == 320,
+           "the explicit range starts at the retail 30 and ends at 320");
 
     if (g_failures) return 1;
     std::cout << "Disruptor present rate tests passed\n";
