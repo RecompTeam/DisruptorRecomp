@@ -513,9 +513,9 @@ int run_window(const Arguments& arguments, Updater& updater, Activity& activity,
     }
 
     bool drawing = false;
-    const auto frame = [&] {
+    const auto frame = [&](bool poll = true) {
         drawing = true;
-        session.poll();
+        if (poll) session.poll();
         // A button pressed for the Gamepad page's capture must not also move or press in the window, held or let go.
         if (view.pad_blocked()) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
         else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -681,10 +681,14 @@ int run_window(const Arguments& arguments, Updater& updater, Activity& activity,
         // Frames go on a while after the last event, so a tooltip shows at its own delay and not at the next 250 ms wake.
         constexpr Uint64 kLively = 700;
         Uint64 lively_until = SDL_GetTicks() + kLively;
+        bool was_working = true;
+        std::uint64_t shown_activity = 0;
         while (running) {
             SDL_Event event;
             const bool working = session.busy() || session.achievements().busy() || updater.busy() || view.redraw();
-            if (SDL_WaitEventTimeout(&event, working || SDL_GetTicks() < lively_until ? 16 : 250)) {
+            const bool awake = working || was_working || SDL_GetTicks() < lively_until;
+            const bool received = SDL_WaitEventTimeout(&event, awake ? 16 : 250);
+            if (received) {
                 do {
                     const SDL_JoystickID used = view.pad_in_use().id();
                     view.note_pad(event);
@@ -730,10 +734,13 @@ int run_window(const Arguments& arguments, Updater& updater, Activity& activity,
                 lively_until = SDL_GetTicks() + kLively;
             }
             if (session.closed()) running = false;
-            if (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) {
-                session.poll();
-            } else {
-                if (frame()) running = false;
+            const bool changed = session.poll();
+            const auto activity_revision = activity.revision();
+            was_working = working;
+            if (!(SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) &&
+                (received || awake || changed || shown_activity != activity_revision || view.redraw())) {
+                shown_activity = activity_revision;
+                if (frame(false)) running = false;
                 SDL_RenderPresent(renderer);
                 // After the first frame is on screen: opening the gamepads made the start about 120 ms slower.
                 if (!std::exchange(gamepads_tried, true)) {

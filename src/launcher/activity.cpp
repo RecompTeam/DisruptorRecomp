@@ -18,6 +18,7 @@ void Activity::add(std::string text) noexcept {
         }
         std::scoped_lock lock(mutex_);
         lines_.push_back(stamp + "  " + std::move(text));
+        revision_.fetch_add(1, std::memory_order_relaxed);
     } catch (...) {
         // A line that cannot be kept is dropped: no update is worth stopping for the Activity box.
     }

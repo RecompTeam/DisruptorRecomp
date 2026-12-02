@@ -281,8 +281,8 @@ require(
 require(
     "        static const disruptor::game_mark::Mark mark(folder);\n" in read("src/game/host.cpp")
     and "    bool game_running() const { return game_ != nullptr || other_game_; }\n" in read("src/launcher/session.h")
-    and "void Session::poll() {\n    watch_other_game();\n" in window
-    and "    if (game_ || game_mark::marked(data_) == other_game_) return;\n" in window,
+    and "bool Session::poll() {\n    const bool other = other_game_;\n    watch_other_game();\n" in window
+    and "    if (game_ || game_probe_.marked() == other_game_) return;\n" in window,
     "a game marks the folder of the player's files, and a launcher opened after it holds the same things back as for "
     "a game it started itself",
 )
@@ -555,7 +555,7 @@ require(
     and 'if (first_frame_.seen(data_ / "startup.log")) game_showed_ = game_shown_ = true;' in session
     and session.index("        if (!direct_play_ && !game_showed_ && (code || now >= next_look_)) {\n")
     < session.index('if (first_frame_.seen(data_ / "startup.log"))')
-    < session.index("        if (code) game_ended(*code);\n")
+    < session.index("        if (code) { game_ended(*code); changed = true; }\n")
     and "        first_frame_ = {};\n" in session
     and "    game_end_ = code;\n" in session,
     "the launcher closes for the game on the line the game writes unbuffered into startup.log at its first picture, "

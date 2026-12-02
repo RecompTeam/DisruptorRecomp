@@ -2,6 +2,7 @@
 
 #include "achievements_account.h"
 #include "activity.h"
+#include "game/settings/game_mark.h"
 #include "key_bindings.h"
 #include "pad_bindings.h"
 #include "launcher_flow.h"
@@ -37,7 +38,7 @@ public:
     // Reads the settings and checks the installed disc, as the window opens.
     void open(double display_rate, bool play_now = false);
     // Takes what the worker and the game did since the last call: once a frame.
-    void poll();
+    bool poll();
 
     void take_image(const std::filesystem::path& image);
     void add_language_disc(const std::filesystem::path& image);
@@ -121,6 +122,7 @@ private:
 
     std::filesystem::path program_;
     std::filesystem::path data_;
+    game_mark::Probe game_probe_{data_};
     KeyBindings keys_{data_ / "keybinds.ini"};
     PadBindings pads_{data_ / "input.ini"};
     AchievementsAccount achievements_{data_};

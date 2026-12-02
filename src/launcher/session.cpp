@@ -60,23 +60,23 @@ void Session::check_installed_disc(bool launch) {
     } catch (const std::exception& error) { say(error_text(error)); }
 }
 
-void Session::poll() {
+bool Session::poll() {
+    const bool other = other_game_;
     watch_other_game();
+    bool changed = other != other_game_;
     std::unique_ptr<Outcome> outcome;
     std::unique_ptr<StateUpgrade> upgrade;
+    std::unique_ptr<Earlier> earlier;
     {
         std::scoped_lock lock(handed_mutex_);
         if (handed_update_) {
+            changed = true;
             if (!cancelled_) show(handed_update_->first);
             progress_ = handed_update_->second;
             handed_update_.reset();
         }
         outcome = std::move(handed_outcome_);
         upgrade = std::move(handed_upgrade_);
-    }
-    std::unique_ptr<Earlier> earlier;
-    {
-        std::scoped_lock lock(handed_mutex_);
         earlier = std::move(handed_earlier_);
     }
     if (outcome) finish(*outcome);
@@ -90,8 +90,9 @@ void Session::poll() {
             next_look_ = now + std::chrono::milliseconds(250);
             if (first_frame_.seen(data_ / "startup.log")) game_showed_ = game_shown_ = true;
         }
-        if (code) game_ended(*code);
+        if (code) { game_ended(*code); changed = true; }
     }
+    return changed || outcome || earlier || upgrade || game_shown_;
 }
 
 void Session::begin(Task task, fs::path source, bool launch) {
@@ -345,7 +346,7 @@ void Session::game_ended(unsigned long code) {
 }
 
 void Session::watch_other_game() {
-    if (game_ || game_mark::marked(data_) == other_game_) return;
+    if (game_ || game_probe_.marked() == other_game_) return;
     other_game_ = !other_game_;
     if (other_game_) {
         say(running_text({}));

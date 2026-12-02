@@ -84,7 +84,7 @@ public:
     void take_pad_axis(std::uint32_t pad, int axis, int value);
     void stop_pad_capture();
     // A frame laid something out from the frame before it and must be drawn again at once.
-    bool redraw() { return std::exchange(redraw_, false); }
+    bool redraw();
     // The screen, page and tab shown and what waits for a key, for the log of a check driven by --input.
     std::string describe() const;
     // A setting's row as the last frame drew it, cut to the card, for a picture's --rows-log.

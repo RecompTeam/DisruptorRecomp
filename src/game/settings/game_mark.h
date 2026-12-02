@@ -18,6 +18,15 @@ private:
     int descriptor_ = -1;
 };
 
+class Probe {
+public:
+    explicit Probe(const std::filesystem::path& user);
+    bool marked() const;
+
+private:
+    std::filesystem::path key_;
+};
+
 // True while a game holds the mark of `user`.
 bool marked(const std::filesystem::path& user);
 

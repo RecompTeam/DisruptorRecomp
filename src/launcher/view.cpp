@@ -538,6 +538,15 @@ void View::style(float scale) {
     if (!heavy_) heavy_ = bold_;
 }
 
+bool View::redraw() {
+    if (std::exchange(redraw_, false) || ImGui::IsAnyItemActive() || ImGui::IsAnyMouseDown() || gamepad_held()) return true;
+    for (ImGuiKey key : {ImGuiKey_Tab, ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_UpArrow, ImGuiKey_DownArrow,
+                         ImGuiKey_PageUp, ImGuiKey_PageDown, ImGuiKey_Home, ImGuiKey_End})
+        if (ImGui::IsKeyDown(key)) return true;
+    if (screen_ == Screen::home && !scenes_.empty() && SDL_GetTicks() >= next_scene_at_) return true;
+    return ImGui::GetIO().WantTextInput || (!copied_.empty() && ImGui::GetTime() - copied_at_ < 1.6);
+}
+
 void View::load_art() {
     const fs::path disc = session_.verified().data;
     if (disc.empty() || disc == art_disc_) return;

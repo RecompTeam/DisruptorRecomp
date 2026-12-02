@@ -39,8 +39,10 @@ Mark::~Mark() {
     if (handle_) CloseHandle(static_cast<HANDLE>(handle_));
 }
 
-bool marked(const fs::path& user) {
-    const HANDLE mark = OpenMutexW(SYNCHRONIZE, FALSE, name_of(user).c_str());
+Probe::Probe(const fs::path& user) : key_(name_of(user)) {}
+
+bool Probe::marked() const {
+    const HANDLE mark = OpenMutexW(SYNCHRONIZE, FALSE, key_.c_str());
     if (mark) CloseHandle(mark);
     return mark || GetLastError() == ERROR_ACCESS_DENIED;
 }
@@ -63,8 +65,10 @@ Mark::~Mark() {
     if (descriptor_ >= 0) close(descriptor_);
 }
 
-bool marked(const fs::path& user) {
-    const int descriptor = open((user / ".game.lock").c_str(), O_RDONLY | O_CLOEXEC);
+Probe::Probe(const fs::path& user) : key_(user / ".game.lock") {}
+
+bool Probe::marked() const {
+    const int descriptor = open(key_.c_str(), O_RDONLY | O_CLOEXEC);
     if (descriptor < 0) return false;
     const bool held = flock(descriptor, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
     close(descriptor);
@@ -72,5 +76,7 @@ bool marked(const fs::path& user) {
 }
 
 #endif
+
+bool marked(const fs::path& user) { return Probe(user).marked(); }
 
 } // namespace disruptor::game_mark
