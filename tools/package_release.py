@@ -29,6 +29,9 @@ import shutil
 import struct
 import subprocess
 import tarfile
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -690,6 +693,34 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
     subprocess.run(create_command(version, repository, commit, work / "body.md", uploads), check=True)
 
 
+@contextmanager
+def packing_directory(destination: Path) -> Iterator[Path]:
+    """Build next to the destination and retain the previous packing if building or publication fails."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+        raise ValueError(f"Expected a packing directory at {destination}")
+    with tempfile.TemporaryDirectory(prefix=f".{destination.name}-", dir=destination.parent) as scratch:
+        staging = Path(scratch) / "new"
+        staging.mkdir()
+        yield staging
+        previous = Path(scratch).with_name(Path(scratch).name + "-previous")
+        try:
+            destination.rename(previous)
+        except FileNotFoundError:
+            previous = None
+        try:
+            staging.rename(destination)
+        except OSError:
+            if previous is not None:
+                try:
+                    previous.rename(destination)
+                except OSError as error:
+                    raise RuntimeError(f"Could not restore the previous packing from {previous}") from error
+            raise
+        if previous is not None:
+            shutil.rmtree(previous)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
@@ -709,7 +740,7 @@ def main() -> None:
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?", args.version):
         parser.error("version must be a release tag such as v0.3.1")
     platform = PLATFORMS[args.platform]
-    work = (args.output / args.version / platform.name).resolve()
+    work = (args.output / args.version).resolve() / platform.name
     stamp = smoke_stamp(args.output.resolve(), args.version, platform)
     if args.publish:
         publish(work, args.version, platform, stamp, release_text(args.version), skip_smoke=args.skip_smoke)
@@ -739,8 +770,19 @@ def main() -> None:
         raise SystemExit("The build or the checkout has uncommitted changes: commit them, build again, then sign")
 
     check_release_inputs()
+    with packing_directory(work) as staging:
+        build_packing(staging, args, build, platform, notes, clean)
+    packages = work / "packages"
+    print(f"Packaged into {packages}")
+    show_next_steps(args, platform, packages, stamp)
+    if not clean:
+        print("Packed from uncommitted changes: this packing can be tested but not published")
+
+
+def build_packing(
+    work: Path, args: argparse.Namespace, build: Path, platform: Platform, notes: str, clean: bool
+) -> None:
     started = now()
-    shutil.rmtree(work, ignore_errors=True)
     stage, packages = work / "program", work / "packages"
     stage.mkdir(parents=True)
     packages.mkdir()
@@ -815,7 +857,7 @@ def main() -> None:
         if not player_file.is_file():
             raise SystemExit(f"vpk pack left no {player_file.name}")
         digests[player_file.name] = hashlib.sha256(player_file.read_bytes()).hexdigest()
-    print(f"Packaged {len(payload)} files into {packages}")
+    print(f"Packaged {len(payload)} files")
     for item in sorted(packages.iterdir()):
         print(f"{item.stat().st_size:>12,}  {item.name}")
     for name, digest in digests.items():
@@ -824,6 +866,12 @@ def main() -> None:
     record = {"version": args.version, "platform": platform.name, "commit": commit, "clean": clean}
     record |= {"started": started, "files": package_digests(packages)}
     (work / PACKED).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    if args.sign:
+        sign(work, players, args.version, commit, started, platform.channel)
+        print(f"Signed {len(players)} files as {SIGNER}")
+
+
+def show_next_steps(args: argparse.Namespace, platform: Platform, packages: Path, stamp: Path) -> None:
     if args.skip_smoke:
         print("Smoke test and update rehearsal skipped by request.")
     else:
@@ -842,11 +890,6 @@ def main() -> None:
                 f"Tarball smoke test: python tools/release_smoke.py --version {args.version} --platform linux "
                 f"--package {packages / LINUX_ARCHIVE} --disc <cue> --stamp {stamp.with_name('linux-tar.smoke.json')}"
             )
-    if args.sign:
-        sign(work, players, args.version, commit, started, platform.channel)
-        print(f"Signed {len(players)} files as {SIGNER}")
-    if not clean:
-        print("Packed from uncommitted changes: this packing can be tested but not published")
 
 
 if __name__ == "__main__":
