@@ -1,5 +1,5 @@
 diff --git a/runtime/include/render_thread.h b/runtime/include/render_thread.h
-index cf6a9978d719c93f86a0038e4b5084a9dbb12eaa..c1999e47b43abadd8db4a2541465693458a0ca04 100644
+index cf6a9978d719c93f86a0038e4b5084a9dbb12eaa..eddc2f90f67f5c7f0ebc550877629bd944da2943 100644
 --- a/runtime/include/render_thread.h
 +++ b/runtime/include/render_thread.h
 @@ -85,6 +85,8 @@
@@ -11,3 +11,12 @@ index cf6a9978d719c93f86a0038e4b5084a9dbb12eaa..c1999e47b43abadd8db4a25414656934
  
  /* Close a guest frame: enqueue a frame marker, then block while more than
   * max_frames closed frames are unconsumed. */
+@@ -122,6 +124,8 @@
+     uint64_t acquires, releases, oversize;
+     uint64_t backpressure_waits, ring_full_waits;
+     uint64_t backpressure_ns, ring_full_ns, acquire_ns;
++    /* Continuous queue service includes nonblocking inter-record bookkeeping. Timed ticks
++     * count separately once; idle waits and potentially blocking producer wakeups are excluded. */
+     uint64_t render_busy_ns, render_idle_ns;
+     uint64_t ring_high_water;
+     int      max_frames, running, held;

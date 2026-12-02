@@ -1,5 +1,5 @@
 diff --git a/runtime/src/dma.c b/runtime/src/dma.c
-index 1b20ca91462901edd4f92e4b0aa1478b8af964a4..76530043ce42573a9e562337c649149bec120c14 100644
+index 1b20ca91462901edd4f92e4b0aa1478b8af964a4..3e61953dbefe42fe6479d149b3f3acec597b724e 100644
 --- a/runtime/src/dma.c
 +++ b/runtime/src/dma.c
 @@ -20,6 +20,7 @@
@@ -10,7 +10,45 @@ index 1b20ca91462901edd4f92e4b0aa1478b8af964a4..76530043ce42573a9e562337c649149b
  #include "overlay_capture.h"
  #include "psx_cycles.h"
  #include "psx_memory.h"
-@@ -917,12 +918,13 @@
+@@ -855,18 +856,23 @@
+ #endif
+ }
+ 
++static void advance_gpu_hold(uint32_t cycles) {
++    psx_advance_cycles(cycles);
++    psx_devices_service_to_now();
++}
++
+ static void hold_cpu_for_gpu_linked_list(void) {
+     if (psx_in_device_service || g_ls_replay_active || g_psx_guest_time_frozen)
+         return;
+     const uint64_t cyc0 = psx_cycle_count;
+     const uint64_t host0 = hold_host_ticks();
+     const uint32_t words0 = gpu_linked_list.total_words;
+-    uint32_t steps = 0;
++    const uint32_t submitted = dma_gpu_ll_submit_native(&gpu_linked_list, advance_gpu_hold);
++    uint32_t steps = submitted ? 1u : 0u;
+     while (gpu_linked_list.active && ((channels[2].chcr >> 24) & 1u) &&
+            channel_enabled(2)) {
+         const uint32_t moved = gpu_linked_list.total_words;
+-        psx_advance_cycles(dma_gpu_ll_cycles_to_event(&gpu_linked_list));
+-        psx_devices_service_to_now();
++        advance_gpu_hold(dma_gpu_ll_cycles_to_event(&gpu_linked_list));
+         steps++;
+         if (gpu_linked_list.active && gpu_linked_list.total_words == moved) break;
+     }
+@@ -890,6 +896,10 @@
+     s_hold_stats.host_us += host_us;
+     s_hold_stats.words += e->words;
+     s_hold_stats.steps += steps;
++    if (submitted && steps == 1u && e->words == submitted && !e->still_active) {
++        s_hold_stats.native_lists++;
++        s_hold_stats.native_words += e->words;
++    }
+     if (in_exc) {
+         s_hold_stats.exc_count++;
+         s_hold_stats.exc_held_cycles += e->held_cycles;
+@@ -917,12 +927,13 @@
              uint32_t block_size = channels[2].bcr & 0xFFFF;
              uint32_t block_count = (channels[2].bcr >> 16) & 0xFFFF;
              uint32_t total_words = block_size * block_count;
@@ -26,7 +64,7 @@ index 1b20ca91462901edd4f92e4b0aa1478b8af964a4..76530043ce42573a9e562337c649149b
              }
              channels[2].madr = addr;
              actual_words = total_words;
-@@ -936,14 +938,15 @@
+@@ -936,14 +947,15 @@
          uint32_t block_size = channels[2].bcr & 0xFFFF;
          uint32_t block_count = (channels[2].bcr >> 16) & 0xFFFF;
          uint32_t total_words = block_size * block_count;
@@ -44,7 +82,7 @@ index 1b20ca91462901edd4f92e4b0aa1478b8af964a4..76530043ce42573a9e562337c649149b
          }
          channels[2].madr = addr;
          actual_words = total_words;
-@@ -955,14 +958,15 @@
+@@ -955,14 +967,15 @@
          /* Burst mode (sync_mode == 0) */
          uint32_t word_count = channels[2].bcr & 0xFFFF;
          if (word_count == 0) word_count = 0x10000; /* 0 means 0x10000 */
@@ -62,7 +100,7 @@ index 1b20ca91462901edd4f92e4b0aa1478b8af964a4..76530043ce42573a9e562337c649149b
          }
          channels[2].madr = addr;
          actual_words = word_count;
-@@ -1122,6 +1126,10 @@
+@@ -1122,6 +1135,10 @@
              } else {
                  schedule_delayed_complete(2, execute_ch2_gpu(),
                                            DMA_GPU_CYCLES_PER_WORD);
@@ -73,7 +111,38 @@ index 1b20ca91462901edd4f92e4b0aa1478b8af964a4..76530043ce42573a9e562337c649149b
              }
              break;
          case 3:
-@@ -1290,7 +1298,9 @@
+@@ -1192,7 +1209,7 @@
+     return best;
+ }
+ 
+-uint32_t dma_cycles_to_internal_event(void) {
++static uint32_t next_dma_internal_event(int exclude_gpu_list) {
+     uint32_t best = 0xFFFFFFFFu;
+ 
+     /* MDEC's selected publication boundary: one word in REFERENCE, a bounded
+@@ -1238,7 +1255,7 @@
+         }
+     }
+ 
+-    if (gpu_linked_list.active && ((channels[2].chcr >> 24) & 1u) &&
++    if (!exclude_gpu_list && gpu_linked_list.active && ((channels[2].chcr >> 24) & 1u) &&
+         channel_enabled(2)) {
+         uint32_t d = dma_gpu_ll_cycles_to_event(&gpu_linked_list);
+         if (d < best) best = d;
+@@ -1250,6 +1267,12 @@
+             best = delayed_complete[ch].cycles_remaining;
+     }
+     return best;
++}
++
++uint32_t dma_cycles_to_internal_event(void) { return next_dma_internal_event(0); }
++uint32_t dma_cycles_to_other_internal_event(void) {
++    if (mdec_async[0].active || mdec_async[1].active || cdrom_async.active) return 0;
++    return next_dma_internal_event(1);
+ }
+ 
+ uint32_t dma_cycles_to_deliverable_irq(uint32_t i_mask) {
+@@ -1290,7 +1313,9 @@
          g_dma_cur_madr = gpu_linked_list.current_addr;
          g_dma_cur_bcr = channels[2].bcr;
          g_dma_initiator_pc = s_dma_ch_initiator_pc[2];
@@ -84,3 +153,20 @@ index 1b20ca91462901edd4f92e4b0aa1478b8af964a4..76530043ce42573a9e562337c649149b
      }
      DMAAsyncChannel *a = &cdrom_async;
      if (dma_cdrom_transfer_active()) {
+@@ -1358,7 +1383,7 @@
+     memset(channels, 0, sizeof(channels));
+     memset(mdec_async, 0, sizeof(mdec_async));
+     memset(&cdrom_async, 0, sizeof(cdrom_async));
+-    memset(&gpu_linked_list, 0, sizeof(gpu_linked_list));
++    dma_gpu_ll_cancel(&gpu_linked_list);
+     memset(delayed_complete, 0, sizeof(delayed_complete));
+     dpcr = 0x07654321u; /* default: priorities set, no channels enabled */
+     dicr = 0;
+@@ -1611,6 +1636,7 @@
+     PstR r;
+     int gpu_ll_was_active = gpu_linked_list.active != 0;
+     if (len != DMA_SNAP_WIRE_BYTES) return 0;
++    dma_gpu_ll_forget_cpu_hold(&gpu_linked_list);
+     pst_r_init(&r, p, len);
+     for (int i = 0; i < 7; i++) {
+         if (!pst_r_u32(&r, &channels[i].madr) || !pst_r_u32(&r, &channels[i].bcr) ||

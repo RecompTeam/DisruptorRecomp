@@ -384,17 +384,13 @@ bool erase(int slot) {
 
 namespace screen = disruptor::state_screen;
 
-extern "C" void disruptor_state_screen_saving(const char *state) {
-    if (!state || !*state || disruptor_capsule_holds_states()) return;
-    const std::string beside = disruptor::state_files::beside(state, ".shown");
-    std::error_code failed;
-    if (!beside.empty()) std::filesystem::remove(std::filesystem::path(beside), failed);
-}
-
 extern "C" void disruptor_state_screen_saved(const char *state, int written) {
     using screen::Snap;
     const bool with_scene = screen::g_save_with_scene.exchange(false);
     if (!written || !state || !*state || disruptor_capsule_holds_states()) return;
+    const std::string beside = disruptor::state_files::beside(state, ".shown");
+    std::error_code failed;
+    if (!beside.empty()) std::filesystem::remove(std::filesystem::path(beside), failed);
     const disruptor::state_files::Place place =
         disruptor_front_end_shown() ? disruptor::state_files::Place::menus : disruptor::state_files::Place::play;
     /* The RAM is as the state holds it until the guest runs on: its checksum ties the picture to this state. */

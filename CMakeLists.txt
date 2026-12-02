@@ -668,8 +668,15 @@ disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     disruptor_unit_test(disruptor_gpu_dma_step tests/unit/gpu_dma_step_test.cpp RUNTIME_HEADERS)
 
     disruptor_unit_test(disruptor_gpu_dma_batch tests/unit/gpu_dma_batch_test.cpp RUNTIME_HEADERS
-        SOURCES "${PSXRECOMP_ROOT}/runtime/src/dma_gpu_ll.c" DEFINITIONS PSX_HAS_GAME_HOST=1)
-    set_tests_properties(disruptor_gpu_dma_batch PROPERTIES ENVIRONMENT "PSX_GPU_DMA_BATCH=1")
+        SOURCES "${PSXRECOMP_ROOT}/runtime/src/dma_gpu_ll.c" DEFINITIONS PSX_HAS_GAME_HOST=1 PSX_NATIVE_FRAME_SUBMISSION=1)
+    set_tests_properties(disruptor_gpu_dma_batch PROPERTIES ENVIRONMENT "PSX_GPU_DMA_BATCH=1;PSX_GPU_DMA_NATIVE_LIST=0")
+    add_test(NAME disruptor_gpu_dma_native_list COMMAND disruptor-gpu-dma-batch-test native)
+    set_tests_properties(disruptor_gpu_dma_native_list PROPERTIES ENVIRONMENT "PSX_GPU_DMA_BATCH=1;PSX_GPU_DMA_NATIVE_LIST=1")
+    disruptor_unit_test(disruptor_gl_swap_recovery tests/unit/gl_swap_recovery_test.c RUNTIME_HEADERS
+        INCLUDES "${PSXRECOMP_ROOT}/runtime/src")
+    if(MSVC)
+        target_compile_options(disruptor-gl-swap-recovery-test PRIVATE /std:c11 /experimental:c11atomics)
+    endif()
     disruptor_unit_test(disruptor_gpu_presentation tests/unit/gpu_presentation_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_ws_hud_widget tests/unit/gpu_ws_hud_widget_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_ws_tag_match tests/unit/gpu_ws_tag_match_test.cpp RUNTIME_HEADERS)

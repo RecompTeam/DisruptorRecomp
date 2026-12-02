@@ -24,7 +24,6 @@ int disruptor_achievements_hardcore(void);
 /* Any thread. Zero when a hardcore session refuses the act, which the player is then told on screen. */
 int disruptor_achievements_allows(int act);
 /* On the emulation thread, around a save state at `state`: its achievement progress is kept in a file beside it. */
-void disruptor_achievements_state_saving(const char *state);
 void disruptor_achievements_state_saved(const char *state, int written);
 void disruptor_achievements_state_loaded(const char *state);
 /* Any thread: forgets the account and ends the session at the next frame. */

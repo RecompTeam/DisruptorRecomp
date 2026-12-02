@@ -636,10 +636,6 @@ int gl_renderer_texture_banks_supported(void) {
     return 0;
 }
 
-int gl_renderer_vendor_is_nvidia(void) {
-    return 0;
-}
-
 uint64_t gl_renderer_wide_triangle_recovery_count(void) {
     return 0;
 }

@@ -1,8 +1,8 @@
 diff --git a/runtime/src/dma_gpu_ll.c b/runtime/src/dma_gpu_ll.c
-index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c52ab87cb5 100644
+index e102b03a0104c88d2e5a475da13f515d74977c93..b9c3b0be96af589f0b0d882e3aff434ef68e36c1 100644
 --- a/runtime/src/dma_gpu_ll.c
 +++ b/runtime/src/dma_gpu_ll.c
-@@ -1,6 +1,19 @@
+@@ -1,6 +1,24 @@
  #include "dma_gpu_ll.h"
  
  #include <string.h>
@@ -10,9 +10,14 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
 +#if defined(PSX_HAS_GAME_HOST) && !defined(PSX_COSIM)
 +#define DMA_GPU_BATCH 1
 +#include "dma.h"
++#include "execution_profile.h"
++#ifndef PSX_NATIVE_FRAME_SUBMISSION
++#define PSX_NATIVE_FRAME_SUBMISSION PSX_EXECUTION_ENHANCED
++#endif
 +#include "gpu.h"
 +#include "interrupts.h"
 +#include "mod_memory.h"
++#include "psx_netplay.h"
 +#include "psx_cycle_freeze.h"
 +#include "psx_cycles.h"
 +#include <stdlib.h>
@@ -22,7 +27,7 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
  
  /* Charge one guest clock for each 32-bit word read: one header per node and
   * one clock per payload word. There is no separate setup charge. Header and
-@@ -9,6 +22,105 @@
+@@ -9,6 +27,156 @@
  #define DMA_GPU_LL_HEADER_CYCLES 1u
  #define DMA_GPU_LL_SETUP_CYCLES  0u
  
@@ -34,6 +39,11 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
 +static const DMAGPULinkedList *s_held_list;
 +static uint64_t s_held_boundary;
 +static int s_batch_enabled = -1;
++static int s_native_enabled;
++static uint32_t s_native_list_words;
++/* Observable GP0 state changes still retire at their word's cycle inside a native hold. */
++static uint32_t s_native_edges[64];
++static unsigned s_native_edge_count, s_native_next_edge;
 +
 +static int batching_allowed(void) {
 +    return !g_psx_guest_time_frozen && !g_event_step_conservative &&
@@ -44,21 +54,7 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
 +    if (s_held_list != state) return;
 +    s_held_list = NULL;
 +    s_held_boundary = 0;
-+}
-+
-+static void begin_cpu_hold(const DMAGPULinkedList *state) {
-+    end_cpu_hold(state);
-+    if (s_batch_enabled < 0) {
-+        const char *batch = getenv("PSX_GPU_DMA_BATCH");
-+        s_batch_enabled = !batch || batch[0] != '0';
-+    }
-+    /* Only try_execute(2)'s outer guest store owns a synchronous CPU hold. */
-+    if (!s_batch_enabled || g_dma_exec_depth != 1 || g_dma_cur_ch != 2 ||
-+        psx_in_device_service || !batching_allowed()) return;
-+    DMADebugState dma;
-+    dma_debug_get_state(&dma);
-+    if (dma.channels[0].active || dma.channels[1].active || dma.channels[3].active) return;
-+    s_held_list = state;
++    s_native_list_words = 0;
 +}
 +
 +static int owns_cpu_hold(const DMAGPULinkedList *state) {
@@ -81,6 +77,66 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
 +
 +static uint32_t dma_read_le_word(const uint8_t *data) {
 +    return data[0] | (uint32_t)data[1] << 8 | (uint32_t)data[2] << 16 | (uint32_t)data[3] << 24;
++}
++
++/* Inspect only headers and opcodes. The parser later consumes the original addresses and live payloads. */
++static uint32_t native_list_words(const DMAGPULinkedList *state, uint64_t budget) {
++    uint32_t address = state->start_addr, total = 0, packet_left = 0;
++    int state_command = 0;
++    s_native_edge_count = s_native_next_edge = 0;
++    for (uint32_t node = 0; node < state->max_nodes; ++node) {
++        address = psx_mod_gpu_dma_resolve_address(address);
++        const uint8_t *header_bytes = dma_words_view(address, 1u);
++        if (!header_bytes) return 0;
++        const uint32_t header = dma_read_le_word(header_bytes);
++        const uint32_t count = header >> 24, next = header & 0x00FFFFFFu;
++        const uint64_t words = (uint64_t)total + count + 1u;
++        if (words > budget || words > UINT32_MAX) return 0;
++        total = (uint32_t)words;
++        if (count) {
++            const uint8_t *data = dma_words_view(address, 1u + count);
++            if (!data) return 0;
++            for (uint32_t i = 0; i < count;) {
++                if (!packet_left) {
++                    const uint8_t op = data[4u * (i + 1u) + 3u];
++                    const int drawing = op <= 2u || (op >= 0x20u && op < 0x80u) || (op >= 0xE1u && op <= 0xE6u);
++                    if (!drawing) return 0;
++                    const int length = gpu_gp0_command_word_count(op);
++                    if (length <= 0) return 0;
++                    packet_left = (uint32_t)length;
++                    state_command = op == 0x02u || op >= 0xE1u;
++                }
++                const uint32_t take = packet_left < count - i ? packet_left : count - i;
++                packet_left -= take;
++                i += take;
++                if (!packet_left && state_command) {
++                    if (s_native_edge_count == sizeof(s_native_edges) / sizeof(s_native_edges[0])) return 0;
++                    s_native_edges[s_native_edge_count++] = total - count + i;
++                }
++            }
++        }
++        if (next == 0x00FFFFFFu) return packet_left ? 0u : total;
++        if (next == address) return 0;
++        address = next;
++    }
++    return 0;
++}
++
++static void begin_cpu_hold(const DMAGPULinkedList *state) {
++    end_cpu_hold(state);
++    if (s_batch_enabled < 0) {
++        const char *batch = getenv("PSX_GPU_DMA_BATCH");
++        s_batch_enabled = !batch || batch[0] != '0';
++        const char *native = getenv("PSX_GPU_DMA_NATIVE_LIST");
++        s_native_enabled = PSX_NATIVE_FRAME_SUBMISSION && (!native || native[0] != '0');
++    }
++    /* Only try_execute(2)'s outer guest store owns a synchronous CPU hold. */
++    if (!s_batch_enabled || g_dma_exec_depth != 1 || g_dma_cur_ch != 2 ||
++        psx_in_device_service || !batching_allowed()) return;
++    DMADebugState dma;
++    dma_debug_get_state(&dma);
++    if (dma.channels[0].active || dma.channels[1].active || dma.channels[3].active) return;
++    s_held_list = state;
 +}
 +
 +static uint32_t cpu_held_batch_words(const DMAGPULinkedList *state, uint32_t scale) {
@@ -128,7 +184,7 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
  static uint32_t resolve_address(const DMAGPULinkedListOps *ops, void *opaque,
                                  uint32_t address) {
      return ops->resolve_address ? ops->resolve_address(opaque, address) : address;
-@@ -17,6 +129,9 @@
+@@ -17,6 +185,9 @@
  static void finish(DMAGPULinkedList *state,
                     const DMAGPULinkedListOps *ops, void *opaque) {
      int hit_limit = state->hit_limit != 0;
@@ -138,12 +194,20 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
      state->active = 0;
      state->phase = DMA_GPU_LL_PHASE_IDLE;
      state->cycles_remaining = 0;
-@@ -33,14 +148,36 @@
+@@ -33,15 +204,76 @@
      state->cycles_remaining = DMA_GPU_LL_HEADER_CYCLES;
      state->max_nodes = max_nodes;
      state->empty_rank = UINT32_MAX;
 +#if DMA_GPU_BATCH
 +    begin_cpu_hold(state);
++#endif
++}
++
++void dma_gpu_ll_forget_cpu_hold(const DMAGPULinkedList *state) {
++#if DMA_GPU_BATCH
++    end_cpu_hold(state);
++#else
++    (void)state;
 +#endif
  }
  
@@ -158,9 +222,16 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
      if (!state->active) return UINT32_MAX;
 +#if DMA_GPU_BATCH
 +    if (state->cycles_remaining == 1u && owns_cpu_hold(state)) {
++        const uint32_t scale = psx_guest_cycle_scale();
++        if (s_native_list_words > state->total_words) {
++            while (s_native_next_edge < s_native_edge_count &&
++                   s_native_edges[s_native_next_edge] <= state->total_words) ++s_native_next_edge;
++            const uint32_t end = s_native_next_edge < s_native_edge_count
++                ? s_native_edges[s_native_next_edge] : s_native_list_words;
++            return 1u + (end - state->total_words - 1u) / scale;
++        }
 +        if (s_held_boundary > psx_cycle_count) return (uint32_t)(s_held_boundary - psx_cycle_count);
 +        /* The device scheduler keeps its other deadlines within this GP0 span. */
-+        const uint32_t scale = psx_guest_cycle_scale();
 +        const uint32_t words = cpu_held_batch_words(state, scale);
 +        uint32_t step = scale > 1u ? 1u + (words - 1u) / scale : words;
 +        if (step > 1u) {
@@ -173,9 +244,34 @@ index e102b03a0104c88d2e5a475da13f515d74977c93..11450cb26b025332c7c04c9dd86894c5
 +    }
 +#endif
      return state->cycles_remaining ? state->cycles_remaining : 1u;
++}
++
++/* A native deadline is private to this synchronous call. The guest CPU is held, there is no
++ * other RAM DMA writer, and the complete list must finish strictly before any other device
++ * event. No estimate survives a return to a caller that can change a future tag or opcode. */
++uint32_t dma_gpu_ll_submit_native(DMAGPULinkedList *state, void (*advance)(uint32_t)) {
++#if DMA_GPU_BATCH
++    if (!s_native_enabled || !advance || !state->active || state->phase != DMA_GPU_LL_PHASE_HEADER ||
++        state->nodes_processed || !owns_cpu_hold(state) || psx_in_device_service || g_psx_render_pass_active ||
++        psx_netplay_active() || !gpu_gp0_at_command_boundary()) return 0;
++    const uint32_t quiet = psx_gpu_hold_quiet_cycles();
++    if (quiet <= 1u) return 0;
++    const uint32_t scale = psx_guest_cycle_scale();
++    const uint32_t words = native_list_words(state, (uint64_t)(quiet - 1u) * scale);
++    if (!words) return 0;
++    s_native_list_words = words;
++    advance(1u + (words - 1u) / scale);
++    s_native_list_words = 0;
++    return words;
++#else
++    (void)state;
++    (void)advance;
++    return 0;
++#endif
  }
  
-@@ -101,16 +238,24 @@
+ void dma_gpu_ll_advance(DMAGPULinkedList *state, uint32_t cycles,
+@@ -101,16 +333,24 @@
              state->phase = DMA_GPU_LL_PHASE_PAYLOAD;
              state->cycles_remaining = 1u;
          } else if (state->phase == DMA_GPU_LL_PHASE_PAYLOAD) {

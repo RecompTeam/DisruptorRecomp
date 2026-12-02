@@ -1,5 +1,5 @@
 diff --git a/runtime/include/gpu.h b/runtime/include/gpu.h
-index 12e9533d7a880b9de3d42a11187216f44b8d217c..e97b2db12f675fe09b95fa9cafa5f9da5b8a3128 100644
+index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80263b417e 100644
 --- a/runtime/include/gpu.h
 +++ b/runtime/include/gpu.h
 @@ -1,4 +1,4 @@
@@ -39,7 +39,15 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..e97b2db12f675fe09b95fa9cafa5f9da
  /* After savestate restore: clear ephemeral hold so the restored depth24
   * frame can present immediately (span/prev_h come from the GPU snap). */
  void     gpu_depth24_on_savestate_loaded(void);
-@@ -183,6 +193,128 @@
+@@ -103,6 +113,7 @@
+ /* Fixed command words; -1 denotes a terminated polyline, 0 an unknown opcode.
+  * Transfer payloads follow the returned header length. */
+ int gpu_gp0_command_word_count(uint8_t opcode);
++int gpu_gp0_at_command_boundary(void);
+ 
+ typedef struct {
+     uint32_t left, top, right, bottom;
+@@ -183,6 +194,128 @@
   * env var, if set, overrides this. Default 0 (raw) is byte-identical. */
  void gpu_set_screen_kind(int kind);
  
@@ -168,7 +176,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..e97b2db12f675fe09b95fa9cafa5f9da
  /* Widescreen proportion correction (active only when aspect != 4:3 and the
   * game's [widescreen] block opts in — see config_loader.h). Tagged
   * character/billboard prims are re-squashed around their projected anchor;
-@@ -193,6 +325,75 @@
+@@ -193,6 +326,75 @@
   * (render the wider FOV into a wider frame, present 1:1; GTE not squashed). */
  void gpu_ws_configure(int aspect_num, int aspect_den,
                        uint32_t sprite_anchor_addr, int hud_sprt_squash, int mode);
@@ -244,7 +252,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..e97b2db12f675fe09b95fa9cafa5f9da
  /* [widescreen] full_2d: opt a pure-2D sprite game into the widescreen present
   * path (treat every in-game frame as gameplay, since it never tags 3D prims). */
  void gpu_ws_set_full_2d(int on);
-@@ -315,6 +516,13 @@
+@@ -315,6 +517,13 @@
   * full-2D menu/title screen), so the squash is suppressed and content drawn
   * pixel-native. The present path uses the same predicate to pillarbox. */
  int  gpu_ws_present_native_43(void);
@@ -258,7 +266,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..e97b2db12f675fe09b95fa9cafa5f9da
  /* Per-side X cull-margin (screen/world units) emitted into the game's draw-
   * cull immediates by the recompiler ([widescreen.cull]); 0 unless stretching. */
  int  psx_ws_x_margin(void);
-@@ -428,6 +636,8 @@
+@@ -428,6 +637,8 @@
  int psx_ws_cull_packed_x_site(uint32_t pc, uint32_t instr, uint32_t x,
                                uint32_t width, uint32_t *out);
  uint32_t psx_ws_angle_widen(uint32_t vanilla);
@@ -267,7 +275,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..e97b2db12f675fe09b95fa9cafa5f9da
  int psx_ws_angle_site(uint32_t pc, uint32_t instr, uint32_t *out);
  /* bound * (half_extent + margin) / half_extent; identity at 4:3. */
  int32_t psx_ws_cull_scale(int32_t bound, int32_t half_extent);
-@@ -461,6 +671,9 @@
+@@ -461,6 +672,9 @@
   * widen for the paired `bltz maxSX` reject. Identity at 4:3. */
  int  psx_ws_cull_slti(uint32_t sx, uint32_t imm);
  int  psx_ws_cull_slti_lower(uint32_t sx, uint32_t imm);
@@ -277,7 +285,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..e97b2db12f675fe09b95fa9cafa5f9da
  int  psx_ws_cull_bltz(uint32_t v);
  /* [widescreen.cull] bgez_sites: `bgez SX, keep` keeps while SX >= -margin
   * (the exact partner of bltz_sites; see ws_cull_edge.h). Identity at 4:3. */
-@@ -625,6 +838,11 @@
+@@ -625,6 +839,11 @@
   * final screenX store to squash it around the screen centre (identity at 4:3).
   * Pulls far backdrop pieces in from past the 320px edge to cover the 16:9 FOV. */
  int  psx_ws_backdrop_x(int x);

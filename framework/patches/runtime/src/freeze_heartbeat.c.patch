@@ -1,8 +1,29 @@
 diff --git a/runtime/src/freeze_heartbeat.c b/runtime/src/freeze_heartbeat.c
-index f3fb810ed34e3c958c726877a57a9cdc02f0b162..b31966679d26ad253084191dd0c60fbb05f5a08f 100644
+index f3fb810ed34e3c958c726877a57a9cdc02f0b162..7ce254b07b6617745f280ddd27b0551c7bc52a76 100644
 --- a/runtime/src/freeze_heartbeat.c
 +++ b/runtime/src/freeze_heartbeat.c
-@@ -527,12 +527,14 @@
+@@ -3,6 +3,7 @@
+ #include "mdec.h"   /* mdec_recently_active: FMV parks the guest in BIOS MDEC code */
+ #include "psx_memory.h"
+ #include "freeze_heartbeat.h"
++#include "video_telemetry.h"
+ #include "freeze_dump_policy.h"
+ #include "guest_cycle_profile.h"
+ #include "debug_server.h"
+@@ -63,12 +64,6 @@
+ /* $ra->1 corruption tripwire (traps.c) — pins the clobber site. */
+ extern uint32_t g_ra_tw_latched, g_ra_tw_site, g_ra_tw_pc, g_ra_tw_prev_ra;
+ extern uint32_t g_ra_tw_frame, g_ra_tw_in_exc, g_ra_tw_sp;
+-
+-/* Vsync self-heal counters — defined in main.cpp. Included in the dump
+- * so a slow_frames wedge can be attributed to driver present
+- * backpressure straight from the JSON. */
+-extern uint32_t g_present_slow_count;
+-extern int      g_present_vsync_disabled;
+ 
+ /* CPU register file + scratchpad — captured into the heartbeat so a logical
+  * hang's exact wedged state survives in the small, user-uploadable file.
+@@ -527,12 +522,14 @@
          return 0;
  #endif
  
@@ -19,7 +40,18 @@ index f3fb810ed34e3c958c726877a57a9cdc02f0b162..b31966679d26ad253084191dd0c60fbb
  
      FILE *f = fopen(path, "wb");
      if (!f) { freeze_dump_unlock(); return 0; }
-@@ -1098,8 +1100,10 @@
+@@ -599,8 +596,8 @@
+         (unsigned long long)g_psx_bail_resolved,
+         (unsigned long long)g_psx_bail_flattened,
+         (unsigned long long)g_psx_bail_anomaly,
+-        g_present_slow_count,
+-        g_present_vsync_disabled,
++        psx_present_slow_count(),
++        psx_present_vsync_disabled(),
+         wedge_kind,
+         (wedge_kind == 1) ? "hard_freeze" :
+         (wedge_kind == 2) ? "reentry_storm" :
+@@ -1098,8 +1095,10 @@
      /* Atomic overwrite via .tmp + rename. Avoids a reader catching a
       * mid-write file and parsing partial JSON. Cheap on Windows
       * (MoveFileEx with REPLACE_EXISTING). */
@@ -32,7 +64,7 @@ index f3fb810ed34e3c958c726877a57a9cdc02f0b162..b31966679d26ad253084191dd0c60fbb
  
      FILE *f = fopen(tmp_path, "wb");
      if (!f) return;
-@@ -1107,10 +1111,10 @@
+@@ -1107,10 +1106,10 @@
      fclose(f);
  
  #ifdef _WIN32

@@ -362,16 +362,19 @@ int disruptor_achievements_allows(int act) {
     return 0;
 }
 
-void disruptor_achievements_state_saving(const char *state) {
-    if (state && *state) achievements::erase_progress(achievements::progress_file_for(fs::path(state)));
-}
-
 void disruptor_achievements_state_saved(const char *state, int written) {
-    if (!written || !state || !*state || !g_enabled.load() || g_stage != Stage::running) return;
+    if (!written || !state || !*state) return;
     const fs::path file = achievements::progress_file_for(fs::path(state));
-    const std::vector<std::uint8_t> progress = g_session.load()->save_progress();
-    const std::optional<std::string> digest = achievements::state_digest(fs::path(state));
-    if (!progress.empty() && digest) (void)achievements::write_progress(file, g_hash, *digest, progress);
+    if (g_enabled.load() && g_stage == Stage::running) {
+        const auto progress = g_session.load()->save_progress();
+        if (!progress.empty()) {
+            if (const auto digest = achievements::state_digest(fs::path(state))) {
+                (void)achievements::write_progress(file, g_hash, *digest, progress);
+                return;
+            }
+        }
+    }
+    achievements::erase_progress(file);
 }
 
 void disruptor_achievements_state_loaded(const char *state) {

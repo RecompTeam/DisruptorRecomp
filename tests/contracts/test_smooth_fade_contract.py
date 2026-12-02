@@ -92,7 +92,7 @@ require(
 
 require(
     "if (side == 3) index = fortress_water_index(pos, phase, index);" in water_texel
-    and "patch != 0 && (patch & 255) == index ? patch >> 8 : index" in factory
+    and "packed_entry != 0 && (packed_entry & 255) == index ? packed_entry >> 8 : index" in factory
     and "return col5(vram_at(v_clut.x + index, g_row));" in water_texel
     and "fortress_water_patch_uniforms(s_tex_prog);" in renderer
     and "fortress_water_patch_uniforms(p);" in presenter
@@ -340,5 +340,16 @@ require(
     "thread, and a background not filled this frame is not used",
 )
 require("    disruptor_contract(smooth_fade)\n" in cmake, "this contract must remain registered")
+
+night_draw = read("src/game/render/night_sky_gl.inc").partition("static void night_draw(")[2]
+require(
+    "const GLboolean depth_clamp = sky == NIGHT_TERRAIN && glIsEnabled(PSXGL_DEPTH_CLAMP);" in night_draw
+    and night_draw.count("if (depth_clamp) glDisable(PSXGL_DEPTH_CLAMP);") == 1
+    and night_draw.count("if (depth_clamp) glEnable(PSXGL_DEPTH_CLAMP);") == 1
+    and night_draw.index("glDisable(PSXGL_DEPTH_CLAMP)")
+    < night_draw.index("glDrawArrays(GL_TRIANGLES, 0, night->solid_count)")
+    < night_draw.index("glEnable(PSXGL_DEPTH_CLAMP)"),
+    "the Triton fog mesh must clip faces at the near plane and restore the guest renderer's depth clamp",
+)
 
 print("Disruptor smooth fade source contract: PASS")

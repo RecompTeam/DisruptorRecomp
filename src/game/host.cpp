@@ -69,15 +69,20 @@ extern "C" int disruptor_grown_quad_sources(uint32_t command_address, const uint
 static constexpr std::string_view frame_pipeline = "704b844b0e41685f6383304663bbe89e2c41b12ca9a78f5e86aff35eaff99b15";
 // The SPU's new group-state trailer accepts the previous native snapshot wire.
 static constexpr std::string_view drain_audio_pipeline = "198cbc4ad18127a860cb9dadc37776736f9e1de235be35eba02f4d913ed57f8e";
+// Native GPU-list planning adds no serialized state. Only these full execution identities share save slots.
+static constexpr std::string_view native_list_pipeline = "7e9a7be88aee74e4245c168bd42c1f8004de20f206f8b97c2483c7318c68c9e0";
+static bool frame_state_layout(std::string_view id) {
+    return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline;
+}
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {
-    return (execution_id == frame_pipeline || execution_id == drain_audio_pipeline) ? 0x401149ddu : cookie;
+    return frame_state_layout(execution_id) ? 0x401149ddu : cookie;
 }
 
 extern "C" uint32_t psx_game_snapshot_compatible_execution_cookie(const char *execution_id) {
     // The Blast projection tags live outside the serialized machine state.
     constexpr std::string_view blast_projection = "401149dd842dbe135e819f256e1b9ea54d21e3e199c6441ab3ce876f3764c3ec";
-    return (execution_id == blast_projection || execution_id == frame_pipeline || execution_id == drain_audio_pipeline) ? 0x0b905921u : 0u;
+    return (execution_id == blast_projection || frame_state_layout(execution_id)) ? 0x0b905921u : 0u;
 }
 
 std::filesystem::path psx_game_user_folder(const std::filesystem::path &program, std::string &problem) {
@@ -314,8 +319,6 @@ void psx_game_state_saving(void) {
     disruptor_mover_motion_state_saving();
     disruptor_stock_frames_state_saving();
     disruptor_far_rendering_state_saving();
-    disruptor_achievements_state_saving(savestate_active_path());
-    disruptor_state_screen_saving(savestate_active_path());
 }
 
 void psx_game_state_saved(int written) {

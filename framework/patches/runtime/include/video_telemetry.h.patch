@@ -1,0 +1,20 @@
+diff --git a/runtime/include/video_telemetry.h b/runtime/include/video_telemetry.h
+index 4b9e6cc41b6188c59936e42d1748ba61f573d0b6..e3f690c4357fe9ccf46979b5015701777e313ba6 100644
+--- a/runtime/include/video_telemetry.h
++++ b/runtime/include/video_telemetry.h
+@@ -26,6 +26,15 @@
+  * Counts include repeats, overlays and generated frames. */
+ /* result: 1 accepted, 0 failed, -1 returned but API supplies no status (SDL2). */
+ void psx_video_telemetry_present(int result);
++uint32_t psx_present_slow_count(void);
++uint32_t psx_present_note_slow(int renderer);
++int psx_present_vsync_disabled(void);
++int psx_present_disable_vsync(void);
++void psx_present_reset_recovery(void);
++struct SDL_Renderer;
++int psx_present_clock_uncertain(int renderer);
++void psx_present_sdl_request(struct SDL_Renderer *renderer, int requested);
++void psx_present_sdl_observed(struct SDL_Renderer *renderer, int slow);
+ /* Bounded passive read: valid=0 if a coherent composition was unavailable.
+  * Completion/error counters remain available in that case. */
+ void psx_video_telemetry_snapshot(PsxVideoTelemetry *out);

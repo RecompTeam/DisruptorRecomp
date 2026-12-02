@@ -1,5 +1,6 @@
 # Files of the pinned framework that this project changes, each with a patch under patches/.
 # '+' marks a file the project adds, kept whole under files/.
+cmake/psx_media_jobs.cmake
 recompiler/include/code_generator.h
 recompiler/src/code_generator.cpp
 recompiler/src/config_loader.cpp
@@ -10,10 +11,13 @@ recompiler/tests/recompiler_patch_test.cpp
 recompiler/tests/test_reachable_discovery_codegen.py
 runtime/CMakeLists.txt
 runtime/chd_dependency.cmake
++runtime/include/atomic_output_stream.h
 runtime/include/cdrom.h
 runtime/include/crash_trace.h
 runtime/include/dirty_ram_interp.h
 runtime/include/display_scanout.h
+runtime/include/dma.h
+runtime/include/dma_gpu_ll.h
 runtime/include/dynamic_resolution.h
 +runtime/include/game_host.h
 runtime/include/gpu.h
@@ -74,6 +78,7 @@ runtime/include/render_thread.h
 runtime/include/savestate.h
 runtime/include/text_xlate.h
 +runtime/include/user_dir.h
+runtime/include/video_telemetry.h
 runtime/include/window_fullscreen.h
 runtime/include/ws_aspect_cone_math.h
 runtime/runtime.cmake
@@ -95,6 +100,7 @@ runtime/src/gpu.c
 +runtime/src/gpu_gl_factory_water.c.inc
 +runtime/src/gpu_gl_render_thread.c.inc
 runtime/src/gpu_gl_renderer.c
++runtime/src/gpu_gl_swap_recovery.c.inc
 runtime/src/gpu_vk_renderer.c
 +runtime/src/gpu_gl_temporal.c.inc
 runtime/src/gpu_render.c

@@ -1,0 +1,14 @@
+diff --git a/runtime/include/dma_gpu_ll.h b/runtime/include/dma_gpu_ll.h
+index 7454a90e26dde80234b5e5d82a302f0799f74b1a..347484618cdc1297b9b6054f163413b2a3e82f92 100644
+--- a/runtime/include/dma_gpu_ll.h
++++ b/runtime/include/dma_gpu_ll.h
+@@ -43,6 +43,9 @@
+ void dma_gpu_ll_start(DMAGPULinkedList *state, uint32_t start_addr,
+                       uint32_t max_nodes);
+ void dma_gpu_ll_cancel(DMAGPULinkedList *state);
++/* A successful call advances through the complete list before returning its word count. */
++uint32_t dma_gpu_ll_submit_native(DMAGPULinkedList *state, void (*advance)(uint32_t));
++void dma_gpu_ll_forget_cpu_hold(const DMAGPULinkedList *state);
+ uint32_t dma_gpu_ll_cycles_to_event(const DMAGPULinkedList *state);
+ void dma_gpu_ll_advance(DMAGPULinkedList *state, uint32_t cycles,
+                         const DMAGPULinkedListOps *ops, void *opaque);

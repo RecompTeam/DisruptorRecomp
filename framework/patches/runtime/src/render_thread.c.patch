@@ -1,5 +1,5 @@
 diff --git a/runtime/src/render_thread.c b/runtime/src/render_thread.c
-index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9e6e885e7 100644
+index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..a7a7e114c7913f23ae47d00630ab7ecff482dbe7 100644
 --- a/runtime/src/render_thread.c
 +++ b/runtime/src/render_thread.c
 @@ -6,8 +6,9 @@
@@ -75,7 +75,79 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9
      _Atomic uint64_t bp_events;          /* producer writes, any thread reads */
      RtAcquireEvent acq_ring[ACQ_RING];
      uint64_t acq_n;
-@@ -265,10 +282,18 @@
+@@ -154,11 +171,23 @@
+     if (!R.tick_at || deadline_ns < R.tick_at) R.tick_at = deadline_ns;
+ }
+ 
+-/* Consumer: run tick when its deadline has passed. */
+-static void run_tick(void) {
++enum { BUSY_RECORDS = 64 };
++typedef struct {
++    uint64_t start_ns;
++    unsigned records;
++} RtBusyBurst;
++
++static void finish_busy_burst(RtBusyBurst *burst, uint64_t end_ns) {
++    atomic_fetch_add(&R.busy_ns, end_ns - burst->start_ns);
++    burst->records = 0;
++}
++
++/* A due tick is timed on its own, even when it interrupts a full ring. */
++static void run_tick(RtBusyBurst *burst) {
+     if (!R.tick || !R.tick_at) return;
+     uint64_t now = now_ns();
+     if (now < R.tick_at) return;
++    if (burst->records) finish_busy_burst(burst, now);
+     R.tick_at = 0;
+     uint64_t next = R.tick(R.user, now);
+     if (next && (!R.tick_at || next < R.tick_at)) R.tick_at = next;
+@@ -171,8 +200,9 @@
+ 
+ /* ---- consumer ------------------------------------------------------------ */
+ 
+-static void wake_emu(void) {
++static void wake_emu(RtBusyBurst *burst) {
+     if (atomic_load(&R.emu_sleeping)) {
++        if (burst->records) finish_busy_burst(burst, now_ns());
+         mtx_lock(&R.mtx);
+         cnd_bcast(&R.cv_emu);
+         mtx_unlock(&R.mtx);
+@@ -207,8 +237,9 @@
+     R.ctx(R.user, 1);
+     uint64_t r = atomic_load(&R.rpos);
+     int have_ctx = 1;
++    RtBusyBurst busy = {0};
+     for (;;) {
+-        run_tick();
++        run_tick(&busy);
+         uint64_t w = atomic_load_explicit(&R.wpos, memory_order_acquire);
+         if (r == w) {
+             int spun = 0;
+@@ -241,7 +272,7 @@
+             if (done) break;
+             continue;
+         }
+-        uint64_t t0 = now_ns();
++        if (!busy.records) busy.start_ns = now_ns();
+         const RtCmd *c = (const RtCmd *)(R.ring + (r & R.mask));
+         if (c->op == OP_PAD) {
+             if (c->flags & F_FRAME)
+@@ -249,10 +280,12 @@
+         } else {
+             R.exec(R.user, c, (const uint8_t *)c + sizeof(RtCmd));
+         }
++        const int frame_end = c->op == OP_PAD && (c->flags & F_FRAME);
+         r += c->size;
+         atomic_store(&R.rpos, r);
+-        atomic_fetch_add(&R.busy_ns, now_ns() - t0);
+-        wake_emu();
++        if (++busy.records == BUSY_RECORDS || r == w || frame_end)
++            finish_busy_burst(&busy, now_ns());
++        wake_emu(&busy);
+     }
+     if (have_ctx) R.ctx(R.user, 0);
+     t_render = 0;
+@@ -265,10 +298,18 @@
  
  /* ---- producer ------------------------------------------------------------ */
  
@@ -95,7 +167,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9
      if (atomic_load(&R.render_sleeping)) {
          mtx_lock(&R.mtx);
          cnd_bcast(&R.cv_work);
-@@ -278,18 +303,34 @@
+@@ -278,18 +319,34 @@
  
  /* Block until pred() holds; the render thread wakes us after every record. */
  typedef int (*Pred)(uint64_t arg);
@@ -133,7 +205,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9
  }
  static int pred_drained(uint64_t w) { return atomic_load(&R.rpos) == w; }
  static int pred_frames(uint64_t limit) {
-@@ -301,13 +342,13 @@
+@@ -301,13 +358,13 @@
      if (!rt_running() || R.pending || op == OP_PAD) return NULL;
      uint64_t size = align_up(sizeof(RtCmd) + (uint64_t)payload_bytes);
      if (size > R.cap / 2) { R.oversize++; return NULL; }
@@ -150,7 +222,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9
          R.full_ns += now_ns() - t0;
          atomic_fetch_add(&R.bp_events, 1);
      }
-@@ -332,25 +373,39 @@
+@@ -332,25 +389,39 @@
  void rt_cmd_commit(void) {
      if (!R.pending) return;
      R.pending = 0;
@@ -198,7 +270,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9
  }
  
  void rt_frame_end(void) {
-@@ -364,11 +419,11 @@
+@@ -364,11 +435,11 @@
      }
      atomic_fetch_add(&R.frames_produced, 1);
      commit_marker(F_FRAME);
@@ -212,7 +284,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9
          R.bp_ns += now_ns() - t0;
          atomic_fetch_add(&R.bp_events, 1);
      }
-@@ -382,8 +437,8 @@
+@@ -382,8 +453,8 @@
  
  void rt_drain(void) {
      if (!rt_running() || R.held) return;
@@ -223,7 +295,7 @@ index 0cd14fdeb626cf748bfa89a86129b1160c7bb132..54fb956f8fc8255846579f0776702cb9
  }
  
  void rt_acquire(const char *reason) {
-@@ -394,7 +449,7 @@
+@@ -394,7 +465,7 @@
      R.release_req = 1;
      cnd_bcast(&R.cv_work);
      mtx_unlock(&R.mtx);

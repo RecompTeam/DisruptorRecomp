@@ -336,7 +336,10 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
         glGetIntegerv(0x85B5, &vao);
         GLboolean depth = glIsEnabled(GL_DEPTH_TEST), stencil = glIsEnabled(GL_STENCIL_TEST);
         GLboolean blend = glIsEnabled(GL_BLEND), cull = glIsEnabled(GL_CULL_FACE);
+        const GLboolean depth_clamp = sky == NIGHT_TERRAIN && glIsEnabled(PSXGL_DEPTH_CLAMP);
         glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
+        // Unlike the guest faces, the fog mesh needs its near clip plane before perspective division.
+        if (depth_clamp) glDisable(PSXGL_DEPTH_CLAMP);
         p_glUseProgram(night->program);
         p_glBindVertexArray(night->vao);
         glBindTexture(GL_TEXTURE_2D, night->texture);
@@ -444,6 +447,7 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
         if (stencil) glEnable(GL_STENCIL_TEST);
         if (blend) glEnable(GL_BLEND);
         if (cull) glEnable(GL_CULL_FACE);
+        if (depth_clamp) glEnable(PSXGL_DEPTH_CLAMP);
     }
     glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
     p_glActiveTexture((GLenum)active_unit);

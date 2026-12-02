@@ -1,0 +1,22 @@
+diff --git a/runtime/include/dma.h b/runtime/include/dma.h
+index a552589174d457147ac3bd5f7b75dc718bf872a1..14156e1d395c7c446556482f59eac6ed608ddd41 100644
+--- a/runtime/include/dma.h
++++ b/runtime/include/dma.h
+@@ -36,6 +36,9 @@
+  * native MDEC jobs coalesce to a FIFO-sized minimum publication threshold.
+  * A late service consumes all overdue ready words rather than losing credit. */
+ uint32_t dma_cycles_to_internal_event(void);
++uint32_t dma_cycles_to_other_internal_event(void);
++/* First other device deadline at a synchronized CPU-owned GPU DMA kick. */
++uint32_t psx_gpu_hold_quiet_cycles(void);
+ /* Strict deliverability form for wait-loop elision: unlike the conservative
+  * scheduler bound, ignores channel completions whose DICR IRQ is disabled. */
+ uint32_t dma_cycles_to_deliverable_irq(uint32_t i_mask);
+@@ -188,6 +191,7 @@
+ } DMAGpuHoldEntry;
+ typedef struct {
+     uint64_t count, held_cycles, host_us, words, steps;
++    uint64_t native_lists, native_words;
+     uint64_t exc_count, exc_held_cycles, exc_host_us;
+ } DMAGpuHoldStats;
+ void dma_debug_get_gpu_hold(DMAGpuHoldStats *out_stats,

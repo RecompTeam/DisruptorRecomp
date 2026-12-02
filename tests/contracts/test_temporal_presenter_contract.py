@@ -45,27 +45,39 @@ renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
 gpu = read("psxrecomp/runtime/src/gpu.c")
 billboards = read("src/game/render/billboard_aspect.cpp")
 
-swap_mode = function_body(renderer, "static void set_context_swap_interval(")
+swap_source = read("psxrecomp/runtime/src/gpu_gl_swap_recovery.c.inc")
+swap_mode = function_body(swap_source, "static int set_context_swap_interval(")
 swap_request = function_body(renderer, "void gl_renderer_set_swap_interval(int interval) {")
 presenter_loop = function_body(renderer, "static int interp_thread_main(void *opaque) {")
 effective_interval = function_body(
     read("psxrecomp/runtime/src/main.cpp"), "static int present_effective_swap_interval(void) {"
 )
 render_worker = function_body(read("psxrecomp/runtime/src/main.cpp"), "static void render_thread_vblank(void) {")
+runtime = read("psxrecomp/runtime/src/main.cpp")
+driver_clock = function_body(runtime, "static int present_vsync_owns_cadence(void) {")
+require(
+    "psx_present_clock_uncertain(g_gl_active ? PSX_VIDEO_OPENGL : PSX_VIDEO_SOFTWARE)" in driver_clock
+    and "psx_present_sdl_observed(sdl_renderer, freq && t1 >= t0 && t1 - t0 > freq / 4u);" in runtime,
+    "an unsettled clock uses deadline pacing and normal software presents still retry its last verified interval",
+)
 require(
     "SDL_GL_SetSwapInterval(requested)" in swap_mode
-    and "if (result != 0 && requested < 0) result = SDL_GL_SetSwapInterval(1);" in swap_mode
-    and "SDL_GL_GetSwapInterval(&actual)" in swap_mode
-    and 'set_context_swap_interval(s_swap_interval, "game")' in renderer
+    and "result != 0 && requested < 0" in swap_mode
+    and "read_context_swap_interval(clock);" in swap_mode
+    and "SDL_GL_GetSwapInterval(&clock->interval)" in swap_source
+    and "return SDL_GL_SetSwapInterval(interval) ? 0 : -1;" in read("psxrecomp/runtime/include/psx_sdl.h")
+    and "#define SDL_GL_SetSwapInterval psx_sdl_gl_set_swap_interval" in read("psxrecomp/runtime/include/psx_sdl.h")
+    and "set_context_swap_interval(&s_game_clock, s_swap_interval)" in swap_source
     and swap_request.index("SDL_LockMutex(s_interp_mutex)")
     < swap_request.index("s_swap_interval = interval")
     < swap_request.index("SDL_UnlockMutex(s_interp_mutex)")
     and "const int swap_request = s_swap_interval;" in presenter_loop
-    and 'set_context_swap_interval(swap_request, "presenter")' in presenter_loop
-    and "SDL_GL_SetSwapInterval(0)" not in renderer
+    and "set_context_swap_interval(&s_present_clock, swap_request)" in presenter_loop
+    and renderer.count("gl_window_swap(&s_game_clock, NULL)") == 4
+    and "SDL_GL_SwapWindow" not in renderer
     and "g_frame_interpolation" not in effective_interval
     and "host_driver_vsync_unreliable" not in effective_interval,
-    "both display contexts honor the selected VSync interval and only rejected adaptive VSync falls back to 1",
+    "both contexts use the shared recovery policy and honor the selected interval before a stall",
 )
 require(
     "if (!g_render_thread) return;" not in render_worker
@@ -355,7 +367,7 @@ require(
     and presented.index("interp_draw_quad(")
     < presented.index("psx_host_wait_until(earliest, freq, period)")
     < presented.index("scheduled && shown < 1.0f && before_swap >= expires")
-    < presented.index("SDL_GL_SwapWindow(s_win)")
+    < presented.index("gl_window_swap(&s_present_clock, &swapped)")
     < presented.index("s_interp_swap_at = swapped;")
     < presented.index("shown_log_picture(1, shown, ww, wh, before_swap, log_session);"),
     "the minimum swap interval uses the last swap, and an expired intermediate picture is replaced before the next swap",

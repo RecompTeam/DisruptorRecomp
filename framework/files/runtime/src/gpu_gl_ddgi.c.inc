@@ -910,6 +910,20 @@ static int ddgi_init(void) {
                      DDGI_NY * (DDGI_DIST + 2), DDGI_GL_RG, 1) ||
         !ddgi_target(&s_ddgi_state_tex, &s_ddgi_state_fbo, DDGI_GL_RGBA16F, 64, 64, GL_RGBA, 0))
         return 0;
+    GLint previous_program;
+    glGetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &previous_program);
+    p_glUseProgram(t);
+    p_glUniform1i(s_ddgi_tu.nodes, 0);
+    p_glUniform1i(s_ddgi_tu.tris, 1);
+    p_glUniform1i(s_ddgi_tu.vram, 2);
+    p_glUniform1i(s_ddgi_tu.level_nodes, 6);
+    p_glUniform1i(s_ddgi_tu.level_tris, 7);
+    p_glUseProgram(u);
+    p_glUniform1i(s_ddgi_uu.rays, 0);
+    p_glUniform1i(s_ddgi_uu.fresh, 1);
+    p_glUseProgram(s_ddgi_classify_prog);
+    p_glUniform1i(s_ddgi_classify_rays, 0);
+    p_glUseProgram((GLuint)previous_program);
     s_ddgi_ready = 1;
     return 1;
 }
@@ -1867,11 +1881,6 @@ static void ddgi_probe_update(const DdgiFrame *now) {
     p_glActiveTexture(PSXGL_TEXTURE0 + 7);
     glBindTexture(GL_TEXTURE_2D, now->level >= 0 ? s_ddgi_level_tris_tex[now->level] : 0);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    p_glUniform1i(s_ddgi_tu.nodes, 0);
-    p_glUniform1i(s_ddgi_tu.tris, 1);
-    p_glUniform1i(s_ddgi_tu.vram, 2);
-    p_glUniform1i(s_ddgi_tu.level_nodes, 6);
-    p_glUniform1i(s_ddgi_tu.level_tris, 7);
     p_glUniform4f(s_ddgi_tu.level, now->level >= 0 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
     p_glUniform4f(s_ddgi_tu.origin, (float)s_ddgi_origin[0], (float)s_ddgi_origin[1], (float)s_ddgi_origin[2], DDGI_SPACING);
     p_glUniform4f(s_ddgi_tu.rot0, rot[0][0], rot[1][0], rot[2][0], 0.0f);
@@ -1886,7 +1895,6 @@ static void ddgi_probe_update(const DdgiFrame *now) {
     p_glUseProgram(s_ddgi_classify_prog);
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, s_ddgi_rays_tex);
-    p_glUniform1i(s_ddgi_classify_rays, 0);
     p_glUniform1f(s_ddgi_classify_half, (float)half);
     glEnable(GL_BLEND);
     p_glBlendEquationSeparate(DDGI_GL_FUNC_ADD, DDGI_GL_FUNC_ADD);
@@ -1899,8 +1907,6 @@ static void ddgi_probe_update(const DdgiFrame *now) {
     glBindTexture(GL_TEXTURE_2D, s_ddgi_rays_tex);
     p_glActiveTexture(PSXGL_TEXTURE0 + 1);
     glBindTexture(GL_TEXTURE_2D, s_ddgi_fresh_tex);
-    p_glUniform1i(s_ddgi_uu.rays, 0);
-    p_glUniform1i(s_ddgi_uu.fresh, 1);
     p_glUniform1f(s_ddgi_uu.half, (float)half);
     p_glUniform4f(s_ddgi_uu.rot0, rot[0][0], rot[1][0], rot[2][0], 0.0f);
     p_glUniform4f(s_ddgi_uu.rot1, rot[0][1], rot[1][1], rot[2][1], 0.0f);

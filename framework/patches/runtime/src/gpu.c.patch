@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a231a8e86 100644
+index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..53ed36022f81140f83b4ac9db576e2f437226b18 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
 @@ -11,7 +11,11 @@
@@ -3188,7 +3188,16 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
  
      /* Record for debug */
      {
-@@ -6922,7 +8524,100 @@
+@@ -6760,6 +8362,8 @@
+             return 0;  /* unknown */
+     }
+ }
++
++int gpu_gp0_at_command_boundary(void) { return gp0_state == GP0_IDLE; }
+ 
+ int gpu_gp0_command_word_count(uint8_t opcode) {
+     return gp0_command_word_count(opcode);
+@@ -6922,7 +8526,100 @@
      return gap <= WS_UI_GROUP_STACK_GAP;
  }
  
@@ -3289,7 +3298,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
      ws_ui_prepass_count = 0;
      ws_ui_prepass_nodes_reset();
      ws_ui_prepass_rank = 0xFFFFu;
-@@ -7614,8 +9309,13 @@
+@@ -7614,8 +9311,13 @@
          gr_wide_set_view(ws_view_enabled(), v.shift, v.pad_left, v.pad_right);
      }
  
@@ -3303,7 +3312,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
          int32_t cvx, cvy;
          parse_vertex(gp0_cmd_buf[1], &cvx, &cvy);
          ws_census_record(opcode, cvx, cvy);
-@@ -7715,7 +9415,7 @@
+@@ -7715,7 +9417,7 @@
              gp0_exec_mono_rect();
              break;
          case 0x64: case 0x65: case 0x66: case 0x67:
@@ -3312,7 +3321,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
              break;
          case 0x68: case 0x69: case 0x6A: case 0x6B:
              gp0_exec_mono_dot();
-@@ -7735,13 +9435,10 @@
+@@ -7735,13 +9437,10 @@
              uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
              int32_t x0, y0;
              parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -3328,7 +3337,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
              break;
          }
          case 0x7C: case 0x7D: case 0x7E: case 0x7F:
-@@ -7766,7 +9463,17 @@
+@@ -7766,7 +9465,17 @@
              int h = (gp0_cmd_buf[3] >> 16) & 0x1FF;
              if (w == 0) w = 0x400;
              if (h == 0) h = 0x200;
@@ -3346,7 +3355,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
              break;
          }
  
-@@ -8010,6 +9717,7 @@
+@@ -8010,6 +9719,7 @@
          polyline_has_prev = 0;
          gr_set_semi_transparency(polyline_semi_trans, (int)semi_transparency);
          gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
@@ -3354,7 +3363,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
          gp0_draw_count++;
          /* Record polyline header (variable-length body not captured;
           * just enough so per-frame stream shows the polyline existed). */
-@@ -8045,6 +9753,45 @@
+@@ -8045,6 +9755,45 @@
      g_exec_phase = prev_phase;
  }
  
@@ -3400,7 +3409,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
  /* ---- GP1 write (0x1F801814 write) ---- */
  
  static void gp1_reset(void) {
-@@ -8091,8 +9838,10 @@
+@@ -8091,8 +9840,10 @@
      /* GP1(05h): Start of display area in VRAM
       * bits 0-9: X (in halfwords, 0-1023)
       * bits 10-18: Y (0-511) */
@@ -3413,7 +3422,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
      ws_note_display_base(display_area_x);  /* learn the display buffer set (native-wide) */
      gpu_timeline_note(GTL_DISP_START, display_area_x, display_area_y);
  }
-@@ -8101,8 +9850,13 @@
+@@ -8101,8 +9852,13 @@
      /* GP1(06h): Horizontal display range
       * bits 0-11: X1
       * bits 12-23: X2 */
@@ -3429,7 +3438,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
  }
  
  static void gp1_v_display_range(uint32_t val) {
-@@ -8112,6 +9866,10 @@
+@@ -8112,6 +9868,10 @@
      uint32_t y1 = val & 0x3FF;
      uint32_t y2 = (val >> 10) & 0x3FF;
      uint32_t h = (y2 > y1) ? (y2 - y1) : 0u;
@@ -3440,7 +3449,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
      /* MotK intro→crawl retargets the band while staying in depth24. Stale
       * trailing RGB from the prior movie would flash for a frame or two —
       * reset the upload span and hold present (skip Swap) for 3 vblanks. */
-@@ -8134,14 +9892,22 @@
+@@ -8134,14 +9894,22 @@
       * bit 6: horizontal resolution 2 (0=normal, 1=368)
       * bit 7: "reverseflag" */
      uint32_t new_depth = (val >> 4) & 1;
@@ -3465,7 +3474,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
      display_depth = new_depth;
      vertical_interlace = (val >> 5) & 1;
      /* GPUSTAT.13 holds the legacy constant 0 in progressive (see the vblank
-@@ -8285,8 +10051,10 @@
+@@ -8285,8 +10053,10 @@
      WH(vram_write_col); WH(vram_write_row); WU(vram_write_remaining);
      WI(vram_read_active); WH(vram_read_x); WH(vram_read_y); WH(vram_read_w); WH(vram_read_h);
      WH(vram_read_col); WH(vram_read_row);
@@ -3478,7 +3487,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
      WU(s_d24_prev_disp_h);
  #undef WU
  #undef WI
-@@ -8320,14 +10088,13 @@
+@@ -8320,14 +10090,13 @@
      RH(vram_write_col); RH(vram_write_row); RU(vram_write_remaining);
      RI(vram_read_active); RH(vram_read_x); RH(vram_read_y); RH(vram_read_w); RH(vram_read_h);
      RH(vram_read_col); RH(vram_read_row);
@@ -3500,7 +3509,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
  #undef RU
  #undef RI
  #undef RH
-@@ -8341,11 +10108,16 @@
+@@ -8341,11 +10110,16 @@
  }
  void gpu_snapshot_write(uint8_t *p) {
      PstW w; uint32_t n = gpu_snapshot_bytes();
@@ -3518,7 +3527,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
  void gpu_cosim_dump(char *out, int cap) {
      if (!out || cap <= 0) return;
      char *p = out;
-@@ -8390,6 +10162,13 @@
+@@ -8390,6 +10164,13 @@
      if (len != gpu_snapshot_bytes()) return 0;
      pst_r_init(&r, p, len);
      if (!gpu_snap_parse(&r)) return 0;
@@ -3532,7 +3541,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
      (void)psx_video_timing_set_pal((int)video_mode);
      ws_reset_scene_history();
      ws_scene_hold_reset(&s_ws_scene_hold);
-@@ -8406,6 +10185,8 @@
+@@ -8406,6 +10187,8 @@
       * on a stale draw area after savestate load. */
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
@@ -3541,7 +3550,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..39a269ebd32558dc4a2217c92a993b2a
      /* GP0(E1h) bit 9 is restored with the registers; the renderer only
       * learns it from E1, so push it now (else dithering keeps the pre-load
       * setting until the game's next E1). */
-@@ -8590,5 +10371,10 @@
+@@ -8590,5 +10373,10 @@
      return h;
  }
  

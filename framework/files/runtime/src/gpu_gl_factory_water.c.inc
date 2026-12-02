@@ -256,8 +256,8 @@ static int level_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, const
     "  int across = horizontal ? pos.x : pos.y;\n" \
     "  int seam = ((horizontal ? pos.y : pos.x) + 1) % 96;\n" \
     "  int stripe = phase * 12 + (horizontal ? 0 : 6) + (seam / 32) * 2 + (seam & 31);\n" \
-    "  int patch = int(texelFetch(u_fortress_water_patch, ivec2(across,stripe), 0).r);\n" \
-    "  return patch != 0 && (patch & 255) == index ? patch >> 8 : index;\n" \
+    "  int packed_entry = int(texelFetch(u_fortress_water_patch, ivec2(across,stripe), 0).r);\n" \
+    "  return packed_entry != 0 && (packed_entry & 255) == index ? packed_entry >> 8 : index;\n" \
     "}\n" \
     "int water_clut_base(int family){\n" \
     "  return family == 1 ? 288 : (v_clut.y < 240 ? 228 : 300);\n" \

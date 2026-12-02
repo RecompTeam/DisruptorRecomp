@@ -1,8 +1,34 @@
 diff --git a/runtime/src/psx_cycles.c b/runtime/src/psx_cycles.c
-index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826eef4227bd5 100644
+index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..d2e1b89deb12c80f399bd3ee74880fc52db3dfe3 100644
 --- a/runtime/src/psx_cycles.c
 +++ b/runtime/src/psx_cycles.c
-@@ -587,7 +587,7 @@
+@@ -302,15 +302,23 @@
+  * exactly ON the nearest event so chained sequences (SIO byte -> ack -> next
+  * byte; CD sector trains) replay event-by-event, and so events armed while
+  * their IRQ is masked in I_MASK still process on time (games poll I_STAT). */
+-static uint32_t devices_cycles_to_next_internal_event(void) {
++static uint32_t next_internal_event(int exclude_gpu_list) {
+     uint32_t best = interrupts_cycles_to_vblank();   /* frame pacing always */
+     uint32_t t = timers_cycles_to_irq(0xFFFFFFFFu);  if (t < best) best = t;
+     uint32_t c = cdrom_cycles_to_irq(0xFFFFFFFFu);   if (c < best) best = c;
+-    uint32_t d = dma_cycles_to_internal_event();     if (d < best) best = d;
++    uint32_t d = exclude_gpu_list ? dma_cycles_to_other_internal_event() : dma_cycles_to_internal_event();
++    if (d < best) best = d;
+     uint32_t s = sio_cycles_to_irq(0xFFFFFFFFu);     if (s < best) best = s;
+     uint32_t a = psx_spu_sample_event_cycles_to_next(); if (a < best) best = a;
+     if (best == 0) best = 1;    /* due/overdue: process within one cycle */
+     return best;
++}
++
++static uint32_t devices_cycles_to_next_internal_event(void) { return next_internal_event(0); }
++
++uint32_t psx_gpu_hold_quiet_cycles(void) {
++    if (psx_in_device_service || s_devices_synced_cycle != psx_cycle_count) return 0;
++    return next_internal_event(1);
+ }
+ 
+ /* Wait-loop observation boundary. Device catch-up remains mask-blind and
+@@ -587,7 +595,7 @@
   * delivery still runs normally. */
  int g_idle_note_suppress = 0;
  
@@ -11,7 +37,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
  static uint32_t s_idle_quantum = 0;
  static uint32_t s_idle_streak = 0;
  static int      s_idle_have_snap = 0; /* GPR snapshot valid for s_idle_pc */
-@@ -595,9 +595,9 @@
+@@ -595,9 +603,9 @@
  static uint32_t s_idle_hi = 0, s_idle_lo = 0;
  static int      s_idle_progress_reg = -2; /* -2 unknown, -1 stable, 1..31 countdown */
  static int32_t  s_idle_progress_delta = 0;
@@ -24,7 +50,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
  
  static void idle_snapshot_regs(const CPUState *cpu) {
      for (int i = 1; i < 32; i++) s_idle_gpr[i] = cpu->gpr[i];
-@@ -654,8 +654,12 @@
+@@ -654,8 +662,12 @@
  static int            *s_track = &s_track_dummy;
  static const uint32_t *s_last_addr = &s_no_store, *s_last_val = &s_no_store;
  static void (*s_idle_host_write)(uint32_t addr, uint32_t val) = NULL;
@@ -38,7 +64,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
      s_track = gate ? gate : &s_track_dummy;
      s_last_addr = addr ? addr : &s_no_store;
      s_last_val = val ? val : &s_no_store;
-@@ -671,7 +675,12 @@
+@@ -671,7 +683,12 @@
  void psx_idle_skip_set_store_counter_sites(const uint32_t *pcs, int n) {
      if (n < 0 || !pcs) n = 0;
      if (n > IDLE_SITES_MAX) n = IDLE_SITES_MAX;
@@ -52,7 +78,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
      s_idle_site_count = n;
  }
  static int idle_site_listed(uint32_t pc) {
-@@ -720,6 +729,7 @@
+@@ -720,6 +737,7 @@
  }
  
  void psx_idle_skip_set_audited_only(int enabled) {
@@ -60,7 +86,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
      s_idle_audited_only = enabled != 0;
      s_idle_pc = 0;
      s_idle_have_snap = 0;
-@@ -728,7 +738,7 @@
+@@ -728,7 +746,7 @@
      if (s_idle_audited_only) *s_track = 0;
  }
  
@@ -69,7 +95,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
  #ifdef PSX_COSIM
      (void)cpu; (void)check_pc;
      return;
-@@ -776,6 +786,18 @@
+@@ -776,6 +794,18 @@
      if (ext && s_idle_pc != 0 && check_pc != s_idle_pc && s_idle_edges < IDLE_EDGES_MAX &&
          g_mmio_access_count == s_idle_last_mmio) {
          s_idle_edges++;
@@ -88,7 +114,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
          return;
      }
  
-@@ -864,7 +886,8 @@
+@@ -864,7 +894,8 @@
       * (v_wait). Multi-edge loops with no counter store -- OpenBIOS's
       * 0xBFC057C0 poll, kernel 0x16BC -- moved R4's boot timing when skipped
       * (frame 192, cyc +3857), so they keep running for real. */
@@ -98,7 +124,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
      uint32_t q = s_idle_quantum;
      uint32_t dist = devices_cycles_to_next_idle_event();
      /* The devices report distances from where they were last serviced
-@@ -920,6 +943,23 @@
+@@ -920,6 +951,23 @@
      s_idle_last_stores = g_guest_store_count;
      s_idle_last_mmio   = g_mmio_access_count;
  #endif
@@ -122,7 +148,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
  }
  
  /* Save-state restore: psx_cycle_count was just overwritten from the snapshot, so
-@@ -943,6 +983,7 @@
+@@ -943,6 +991,7 @@
      s_idle_progress_reg = -2;
      s_idle_edges = 0;
      idle_reset_progress();
@@ -130,7 +156,7 @@ index 86528dbea22ea54bc7d6d63e7ad70de744ed54fe..a0c1416e5f0ad13114a0e6aea7c826ee
      if (s_idle_audited_only) *s_track = 0;
      s_idle_last_cycle = psx_cycle_count;
      /* GTE/muldiv completion deadlines and load-absorb give-back are host-only
-@@ -1161,6 +1202,66 @@
+@@ -1161,6 +1210,66 @@
      }
  }
  

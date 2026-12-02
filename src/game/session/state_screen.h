@@ -131,7 +131,6 @@ bool busy();
 }  // namespace disruptor::state_screen
 
 extern "C" {
-void disruptor_state_screen_saving(const char *state);
 void disruptor_state_screen_saved(const char *state, int written);
 /* A state was loaded: a picture still to be taken would show it, not the state saved. */
 void disruptor_state_screen_loaded(void);

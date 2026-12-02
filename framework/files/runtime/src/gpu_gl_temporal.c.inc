@@ -70,6 +70,7 @@ static uint64_t s_temp_published, s_temp_replays, s_temp_fallbacks;
 static int s_temp_verify_left;
 static int s_temp_last_matched, s_temp_last_world, s_temp_last_ready;
 static GLuint s_temp_geo_prog, s_temp_tex_prog, s_temp_present_prog;
+static GLint s_temp_present_uv_rect = -1;
 static GLuint s_temp_vao[2], s_temp_vbo, s_temp_fbo, s_temp_tex, s_temp_depth;
 static GLuint s_temp_under_vao[2], s_temp_under_vbo;
 typedef struct { int first, count; } TemporalVertexRange;
@@ -878,6 +879,9 @@ static int temporal_worker_init(void) {
     free(geo_vs); free(tex_vs);
     s_temp_present_prog=build_program(PRESENT_VS,PRESENT_UI_FS);
     if (!s_temp_geo_prog || !s_temp_tex_prog || !s_temp_present_prog) return 0;
+    p_glUseProgram(s_temp_present_prog);
+    p_glUniform1i(p_glGetUniformLocation(s_temp_present_prog, "u_tex"), 0);
+    s_temp_present_uv_rect = p_glGetUniformLocation(s_temp_present_prog, "u_uv_rect");
     temporal_uniforms_init(s_temp_geo_prog,&s_temp_uniforms[0]);
     temporal_uniforms_init(s_temp_tex_prog,&s_temp_uniforms[1]);
     s_temp_uPull=p_glGetUniformLocation(s_temp_tex_prog,"u_pull");
@@ -1772,8 +1776,7 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s_interp_linear?GL_LINEAR:GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s_interp_linear?GL_LINEAR:GL_NEAREST);
     p_glUseProgram(s_temp_present_prog);
-    p_glUniform1i(p_glGetUniformLocation(s_temp_present_prog,"u_tex"),0);
-    p_glUniform4f(p_glGetUniformLocation(s_temp_present_prog,"u_uv_rect"),
+    p_glUniform4f(s_temp_present_uv_rect,
                   0.5f/s->width,0.5f/VRAM_H,
                   1-0.5f/s->width,(s->height-0.5f)/VRAM_H);
     p_glBindVertexArray(s_interp_thread_vao); glDrawArrays(GL_TRIANGLES,0,3);
