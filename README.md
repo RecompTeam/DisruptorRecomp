@@ -80,6 +80,18 @@ Bring your own disc image, with French, German and Japanese discs supported unde
       Music and sound volume, bass and muting
     </td>
   </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/images/movies.png"><img src="docs/images/movies.png" alt="The Movies page" width="400"></a><br>
+      <b>Movies</b><br>
+      Movie filtering, screen filling and optional HD movies
+    </td>
+    <td valign="top">
+      <a href="docs/images/experimental.png"><img src="docs/images/experimental.png" alt="The Experimental page" width="400"></a><br>
+      <b>Experimental</b><br>
+      Field of view, dynamic lighting and weapon wheels
+    </td>
+  </tr>
 </table>
 
 ## Settings
