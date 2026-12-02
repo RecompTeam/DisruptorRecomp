@@ -989,6 +989,28 @@ bool known_disc(DiscImage &other, KnownDisc &known) {
     return false;
 }
 
+bool read_disc_layout(DiscImage &home, DiscLayout &layout) {
+    static_assert(kWadTableBytes == kTableWords * 4 && kMovieTableRam == (kMovieTables & 0x1FFFFFu));
+    Volume volume;
+    if (!open_volume(home, volume) || !volume.files.count(kHomeBoot)) return false;
+    const File wad = volume.files["WAD.IN"], boot = volume.files[kHomeBoot];
+    constexpr uint32_t movie_offset = kMovieTables - kLoad + kExeHeader;
+    constexpr uint32_t within = movie_offset % kSectorData;
+    if (wad.bytes < kWadTableBytes || boot.bytes < movie_offset + kMovieTableBytes) return false;
+    Bytes wad_bytes, movie_bytes;
+    if (!user_data(home, wad.lba, kWadTableBytes, wad_bytes) ||
+        !user_data(home, boot.lba + movie_offset / kSectorData, within + kMovieTableBytes, movie_bytes)) return false;
+    std::copy_n(wad_bytes.begin(), kWadTableBytes, layout.wad.begin());
+    std::copy_n(movie_bytes.begin() + within, kMovieTableBytes, layout.movies.begin());
+    return true;
+}
+
+bool matches_disc_layout(const DiscLayout &layout, const uint8_t *ram, size_t size) {
+    return ram && size >= kWadTableRam + kWadTableBytes && size >= kMovieTableRam + kMovieTableBytes &&
+        std::equal(layout.wad.begin(), layout.wad.end(), ram + kWadTableRam) &&
+        std::equal(layout.movies.begin(), layout.movies.end(), ram + kMovieTableRam);
+}
+
 bool wad_piece_bytes(DiscImage &disc, uint32_t index, uint32_t at, uint32_t bytes, std::vector<uint8_t> &out) {
     Volume volume;
     if (index >= kTableWords || !open_volume(disc, volume)) return false;
@@ -1229,6 +1251,8 @@ bool LanguageDisc::build(DiscImage &home, DiscImage &other, std::string &why) {
     }
     sound_starts_ = starts;
     briefing_waits_ = waits;
+    std::copy_n(home_head.begin(), kWadTableBytes, layout_.wad.begin());
+    std::copy_n(patched_exe.begin() + (kMovieTables - kLoad + kExeHeader), kMovieTableBytes, layout_.movies.begin());
     language_ = language->name;
     tall_hints_ = language->hints == Hints::kTall && hints != 0;
     return true;

@@ -45,6 +45,8 @@ State g_state = State::kUnbuilt;
 std::unique_ptr<IsoImage> g_home;
 std::unique_ptr<IsoImage> g_other;
 disruptor::LanguageDisc g_disc;
+disruptor::DiscLayout g_native_layout;
+void *g_native_layout_game = nullptr;
 
 bool g_states_apart = false;
 
@@ -93,6 +95,7 @@ int read(void *handle, uint32_t lba, uint8_t *raw) {
 uint32_t sectors(void *handle) { return laid_out(handle) ? g_disc.sectors() : 0u; }
 
 void closed(void *handle) {
+    if (handle == g_native_layout_game) g_native_layout_game = nullptr;
     if (handle != g_game) return;
     g_game = nullptr;
     g_state = State::kUnbuilt;
@@ -128,14 +131,29 @@ extern "C" void disruptor_language_set_disc(const char *path) {
 }
 
 extern "C" int disruptor_language_settle(void) {
-    if (void *game = iso_game_disc(); game && !g_path.empty() && laid_out(game)) return 1;
-    if (g_expected_language.empty()) return 1;
+    void *game = iso_game_disc();
+    if (game && !g_path.empty() && laid_out(game)) return 1;
+    if (g_expected_language.empty()) {
+        g_native_layout_game = nullptr;
+        if (game) {
+            IsoImage image(game);
+            if (disruptor::read_disc_layout(image, g_native_layout)) g_native_layout_game = game;
+        }
+        return 1;
+    }
     std::fprintf(stderr, "disruptor: could not start with the verified %s language image: %s\n",
                  g_expected_language.c_str(), g_path.c_str());
     return 0;
 }
 
 extern "C" const char *disruptor_language_disc_name(void) { return g_state == State::kOn ? g_disc.language() : ""; }
+
+extern "C" int disruptor_language_state_matches(const uint8_t *ram, uint32_t size) {
+    const void *game = iso_game_disc();
+    if (!game) return 0;
+    if (g_state == State::kOn && game == g_game) return disruptor::matches_disc_layout(g_disc.layout(), ram, size);
+    return game == g_native_layout_game && disruptor::matches_disc_layout(g_native_layout, ram, size);
+}
 
 extern "C" int disruptor_language_disc_tall_hints(void) { return g_state == State::kOn && g_disc.tall_hints() ? 1 : 0; }
 

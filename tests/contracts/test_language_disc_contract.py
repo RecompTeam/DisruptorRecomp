@@ -339,8 +339,10 @@ require(
     and "    void* const game = g_game_disc;\n    void* handle = iso_open(path);\n    g_game_disc = game;" in reader
     and "    if (handle == g_game_disc) g_game_disc = nullptr;" in reader
     and 'extern "C" int disruptor_language_settle(void) {\n'
-    "    if (void *game = iso_game_disc(); game && !g_path.empty() && laid_out(game)) return 1;"
+    "    void *game = iso_game_disc();\n"
+    "    if (game && !g_path.empty() && laid_out(game)) return 1;"
     in source
+    and "if (disruptor::read_disc_layout(image, g_native_layout)) g_native_layout_game = game;" in source
     and "        savestate_configure(memcard_dir.string().c_str(),\n"
     "                            memory_get_bios_checksum(), game_entry_pc,\n"
     "                            bios_token, openbios_ws);\n"

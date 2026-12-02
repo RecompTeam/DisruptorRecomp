@@ -2,6 +2,7 @@
 #define DISRUPTOR_LANGUAGE_DISC_H
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -15,6 +16,17 @@ constexpr uint32_t kHintBytes = 0x5000;  /* a level's hint, 320 by 32 in 16 bits
 constexpr uint32_t kTallHintBytes = 0xA000;  /* one twice as tall, as the Japanese disc has them */
 constexpr uint32_t kMovies = 20;  /* the entries of each movie table */
 constexpr uint32_t kMissions = 16;  /* the entries of the table of briefing waits */
+
+/* The WAD directory and the first three movie tables remain in the retail game's saved RAM. */
+inline constexpr size_t kWadTableBytes = 405u * 4u, kMovieTableBytes = 3u * kMovies * 2u;
+inline constexpr uint32_t kWadTableRam = 0x75848u, kMovieTableRam = 0x5701Cu;
+
+struct DiscLayout {
+    std::array<uint8_t, kWadTableBytes> wad{};
+    std::array<uint8_t, kMovieTableBytes> movies{};
+};
+
+bool matches_disc_layout(const DiscLayout &layout, const uint8_t *ram, size_t size);
 
 class DiscImage {
   public:
@@ -30,6 +42,7 @@ struct KnownDisc {
 
 /* Which of the known discs this is, by its boot file alone: whether it fits the US disc is for LanguageDisc::build to say. */
 bool known_disc(DiscImage &other, KnownDisc &known);
+bool read_disc_layout(DiscImage &home, DiscLayout &layout);
 
 /* `bytes` bytes from `at` in the piece of WAD.IN that entry `index` of its table starts. False when the disc has no
  * such piece, when the bytes run past the piece's end, where the next piece starts, or when the disc reads short. */
@@ -52,6 +65,7 @@ class LanguageDisc {
     const std::array<int16_t, kMovies> &sound_starts() const { return sound_starts_; }
     /* The VBlanks of this build each mission's briefing plays in the other disc's player before its mission starts. */
     const std::array<int16_t, kMissions> &briefing_waits() const { return briefing_waits_; }
+    const DiscLayout &layout() const { return layout_; }
 
   private:
     struct Run {
@@ -74,6 +88,7 @@ class LanguageDisc {
     const char *language_ = "";
     std::array<int16_t, kMovies> sound_starts_{};
     std::array<int16_t, kMissions> briefing_waits_{};
+    DiscLayout layout_;
 };
 
 }  // namespace disruptor

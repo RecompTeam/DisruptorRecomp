@@ -8,6 +8,9 @@
 #include "game/input/baton_choice.h"
 #include "game/input/weapon_list.h"
 
+#define TOML11_USE_UNRELEASED_TOML_FEATURES
+#include "toml.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -16,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -23,9 +27,15 @@
 
 #ifndef DISRUPTOR_CAPSULE_NO_HOST
 #include "cdrom.h"
+#include "dma.h"
+#include "event_ring.h"
+#include "gpu_render.h"
 #include "config_loader.h"
+#include "game/language/language.h"
 #include "game/settings/retail_options.h"
+#include "game/session/state_files.h"
 #include "gpu.h"
+#include "gpu_ddgi.h"
 #include "gpu_gl_renderer.h"
 #include "gpu_presentation.h"
 #include "interrupts.h"
@@ -356,6 +366,17 @@ bool stored_aspect(std::string_view about, uint32_t &numerator, uint32_t &denomi
     return false;
 }
 
+std::optional<std::string> stored_language(std::string_view about) {
+    try {
+        std::istringstream input{std::string(about)};
+        const auto note = toml::parse(input, "capsule.toml");
+        if (!note.contains("language")) return std::nullopt;
+        const auto name = toml::find<std::string>(note, "language");
+        if (name == "English" || name == "French" || name == "German" || name == "Japanese") return name;
+    } catch (const std::exception &) {}
+    return std::string{};
+}
+
 std::vector<uint64_t> page_digests(const uint8_t *bytes, size_t size) {
     std::vector<uint64_t> pages;
     pages.reserve((size + kPageBytes - 1) / kPageBytes);
@@ -570,6 +591,8 @@ struct Capsule {
     std::vector<unsigned char> mark_pixels;
     size_t mark_waited = 0;          /* VBlanks the mark's picture has been waited for */
     bool settings_kept = false;      /* the settings were copied as the recording began */
+    std::string recorded_language;
+    bool played_language_checked = false;
     bool presented_whole = true;     /* a replay as shown presented every picture it could reach */
     bool as_shown = false;           /* the replay presents the recorded pictures instead of its own */
     fs::path pose;                   /* where a replay writes the camera at each frame */
@@ -622,6 +645,42 @@ bool turn_states_to(const fs::path &folder) {
 void turn_states_back() {
     savestate_configure(g_capsule.states_before.c_str(), g_capsule.bios, g_capsule.entry, nullptr, 0u);
     g_capsule.states_turned = false;
+}
+
+std::string_view active_capsule_language() {
+    const char *language = disruptor_language_disc_name();
+    return language && *language ? language : "English";
+}
+
+bool compatible_capsule_language(const fs::path &folder) {
+    const std::string note = disruptor::capsule::whole_file(folder / "capsule.toml", 4096);
+    if (note.empty()) return false;
+    const auto language = disruptor::capsule::stored_language(note);
+    const std::string_view active = active_capsule_language();
+    if (language) return *language == active;
+    // A legacy recording's settings can be stale; its actual WAD and movie tables are in the saved RAM.
+    char path[4096];
+    if (!savestate_slot_path(0, path, sizeof path)) return false;
+    const std::string state = disruptor::capsule::whole_file(folder / from_utf8(path).filename(), 64u << 20);
+    const auto sections = disruptor::state_files::sections(state);
+    if (!sections) return false;
+    const disruptor::state_files::Section *ram = nullptr;
+    for (const auto &section : *sections) {
+        if (section.tag != disruptor::state_files::kRamSection) continue;
+        if (ram) return false;
+        ram = &section;
+    }
+    if (!ram) return false;
+    const auto memory = disruptor::state_files::unpacked(*ram, 0u, disruptor::state_files::kRamMost);
+    return memory && memory->size() >= disruptor::state_files::kRamBytes &&
+        disruptor_language_state_matches(memory->data(), static_cast<uint32_t>(memory->size()));
+}
+
+bool accept_capsule_language(const fs::path &folder) {
+    if (compatible_capsule_language(folder)) return true;
+    std::fprintf(stderr, "disruptor: capsule: the state of %s has an incompatible disc language (active %s)\n",
+                 utf8(folder).c_str(), active_capsule_language().data());
+    return false;
 }
 
 bool write(const fs::path &path, const std::string &bytes) {
@@ -743,12 +802,18 @@ bool keep_settings() {
     const bool add_sway = !recorded.has_camera_sway;
     const bool smooth_fade = gl_renderer_smooth_fade() != 0;
     const bool update_fade = recorded.has_smooth_fade && recorded.smooth_fade != smooth_fade;
-    if (!add_sway && !update_fade) return true;
+    const bool shadows = gl_renderer_ddgi_shadows() != 0, sky_light = gl_renderer_ddgi_sun() != 0;
+    const bool update_lighting = !recorded.has_dynamic_shadows || recorded.dynamic_shadows != shadows ||
+                                 !recorded.has_sun_lighting || recorded.sun_lighting != sky_light;
+    if (!add_sway && !update_fade && !update_lighting) return true;
     if (add_sway) {
         recorded.has_camera_sway = true;
         recorded.camera_sway = disruptor::retail_options::get(disruptor::retail_options::Control::sway);
     }
     if (update_fade) recorded.smooth_fade = smooth_fade;
+    recorded.has_dynamic_shadows = recorded.has_sun_lighting = true;
+    recorded.dynamic_shadows = shadows;
+    recorded.sun_lighting = sky_light;
     return PSXRecompV4::save_user_settings(copy, recorded);
 }
 
@@ -769,6 +834,7 @@ void store_recording(const char *why) {
                   capsule.recorded.size(), static_cast<unsigned>(disruptor_state_codegen_hash(PSX_OVERLAY_CODEGEN_HASH)), static_cast<unsigned>(capsule.entry), why,
                   capsule.shown.size(), capsule.shown_lost, capsule.marks.size(), capsule.from_boot ? "true" : "false");
     std::string note = about;
+    note += "language = \"" + capsule.recorded_language + "\"\n";
     if (capsule.aspect[0] != 0u && capsule.aspect[1] != 0u)
         note += "aspect = \"" + std::to_string(capsule.aspect[0]) + ":" + std::to_string(capsule.aspect[1]) + "\"\n";
     std::error_code failed;
@@ -848,7 +914,29 @@ void write_picture(size_t number) {
     if (!write(g_capsule.pictures / name, disruptor::capsule::bitmap(rgb, display.width, display.height))) ++g_capsule.unwritten;
 }
 
+// Only an explicitly requested replay diagnostic synchronizes the full native VRAM image.
+void report_dma_replay(const char *event_path) {
+    DMAGpuHoldStats holds{};
+    dma_debug_get_gpu_hold(&holds, nullptr);
+    const int events = event_ring_dump_file(event_path);
+    std::vector<uint16_t> words(1024u * 512u);
+    gr_vram_transfer_out(0, 0, 1024, 512, words.data());
+    const size_t bytes = words.size() * sizeof(words[0]);
+    fs::path file = from_utf8(event_path);
+    file += ".vram";
+    std::ofstream output(file, std::ios::binary);
+    output.write(reinterpret_cast<const char *>(words.data()), static_cast<std::streamsize>(bytes));
+    output.close();
+    std::fprintf(stderr, "dma_replay lists=%llu native=%llu native_words=%llu words=%llu services=%llu cycles=%llu "
+                         "dicr=%08x events=%d vram_bytes=%zu\n",
+                 static_cast<unsigned long long>(holds.count), static_cast<unsigned long long>(holds.native_lists),
+                 static_cast<unsigned long long>(holds.native_words), static_cast<unsigned long long>(holds.words),
+                 static_cast<unsigned long long>(holds.steps), static_cast<unsigned long long>(holds.held_cycles),
+                 dma_get_dicr(), events, output ? bytes : 0u);
+}
+
 [[noreturn]] void finish_replay() {
+    if (const char *trace = std::getenv("PSX_DISRUPTOR_CAPSULE_DMA_TRACE"); trace && *trace) report_dma_replay(trace);
     Capsule &capsule = g_capsule;
     if (capsule.as_shown) {
         unsigned shown = 0, missed = 0, late = 0, timeouts = 0, left = 0;
@@ -957,7 +1045,15 @@ bool disruptor::capsule::load(std::string_view name) {
     const bool free_now = capsule.recording == Recording::kOff && capsule.replay == Replay::kOff && capsule.loading.empty() && !savestate_pending() &&
                           !psx_netplay_active();
     if (!free_now || !stored_name(name, began) || fs::is_symlink(folder, failed) || failed || !fs::is_directory(folder, failed) || failed ||
-        !begins(folder, pitch) || !turn_states_to(folder)) {
+        !begins(folder, pitch)) {
+        say("capsule NOT loaded");
+        return false;
+    }
+    if (!accept_capsule_language(folder)) {
+        say("Switch disc language in the launcher");
+        return false;
+    }
+    if (!turn_states_to(folder)) {
         say("capsule NOT loaded");
         return false;
     }
@@ -1119,6 +1215,7 @@ extern "C" void disruptor_capsule_before_input(void) {
         capsule.marks.clear();
         capsule.shown_lost = 0;
         capsule.settings_kept = keep_settings();
+        capsule.recorded_language = active_capsule_language();
         {
             int numerator = 0, denominator = 0;
             psx_host_video_get_applied_display_aspect(&numerator, &denominator);
@@ -1180,6 +1277,13 @@ static void apply_played_aspect() {
 
 extern "C" void disruptor_capsule_after_input(void) {
     Capsule &capsule = g_capsule;
+    if (capsule.replay == Replay::kAsked && !capsule.played_language_checked) {
+        capsule.played_language_checked = true;
+        if (!accept_capsule_language(capsule.played)) {
+            std::fflush(nullptr);
+            std::_Exit(2);
+        }
+    }
     if (capsule.replay != Replay::kOff && !capsule.aspect_applied) apply_played_aspect();
     if (!capsule.loading.empty() && !savestate_pending()) finish_load();
     if (capsule.replay == Replay::kAsked && capsule.from_boot) {

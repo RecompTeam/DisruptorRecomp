@@ -642,7 +642,8 @@ disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
             "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_test(NAME disruptor_language_overlay_tall
         COMMAND disruptor-language-overlay-test tall)
-    disruptor_unit_test(disruptor_capsule tests/unit/disruptor_capsule_test.cpp INCLUDES src)
+    disruptor_unit_test(disruptor_capsule tests/unit/disruptor_capsule_test.cpp
+        INCLUDES src "${PSXRECOMP_ROOT}/recompiler/lib/toml11")
     disruptor_unit_test(disruptor_restart tests/unit/disruptor_restart_test.cpp RUNTIME_HEADERS
         ARGUMENTS run "${CMAKE_CURRENT_BINARY_DIR}/disruptor_restart_test.txt")
     disruptor_unit_test(disruptor_present_rate tests/unit/disruptor_present_rate_test.cpp

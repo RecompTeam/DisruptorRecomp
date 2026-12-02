@@ -243,8 +243,10 @@ require(
     "    const bool free_now = capsule.recording == Recording::kOff && capsule.replay == Replay::kOff && capsule.loading.empty() && !savestate_pending() &&\n"
     "                          !psx_netplay_active();\n"
     "    if (!free_now || !stored_name(name, began) || fs::is_symlink(folder, failed) || failed || !fs::is_directory(folder, failed) || failed ||\n"
-    "        !begins(folder, pitch) || !turn_states_to(folder)) {\n"
+    "        !begins(folder, pitch)) {\n"
     in capsule
+    and capsule.index("    if (!accept_capsule_language(folder)) {\n")
+    < capsule.index("    if (!turn_states_to(folder)) {\n")
     and '    if (noted == 0 || !decode(whole_file(folder / "input.bin", kInputBytes), frames, first_cycle) || frames.size() != noted) return false;\n'
     in capsule
     and "    if (capsule.load_done) disruptor_mouse_set_vertical_pitch(capsule.load_pitch);\n" in capsule
@@ -488,7 +490,11 @@ require(
 
 require(
     'extern "C" void disruptor_capsule_after_input(void) {\n    Capsule &capsule = g_capsule;\n'
-    "    if (capsule.replay != Replay::kOff && !capsule.aspect_applied) apply_played_aspect();\n"
+    "    if (capsule.replay == Replay::kAsked && !capsule.played_language_checked) {\n"
+    in capsule
+    and capsule.index("        if (!accept_capsule_language(capsule.played)) {\n")
+    < capsule.index("        if (!turn_states_to(capsule.played) || !savestate_request_load(0)) {\n")
+    and "    if (capsule.replay != Replay::kOff && !capsule.aspect_applied) apply_played_aspect();\n"
     "    if (!capsule.loading.empty() && !savestate_pending()) finish_load();\n"
     in capsule
     and "    if (!psx_mod_set_fixed_display_aspect(numerator, denominator)) {\n" in capsule

@@ -269,6 +269,22 @@ void test_a_capsules_aspect_is_read_from_its_note() {
     expect(numerator == 7 && denominator == 7, "a note without a whole aspect set one");
 }
 
+void test_a_capsules_language_is_explicit_or_legacy() {
+    using disruptor::capsule::stored_language;
+    expect(!stored_language("frames = 15\naspect = \"16:9\"\n"), "an older capsule has no recorded language tag");
+    for (const char* language : {"English", "French", "German", "Japanese"}) {
+        const std::string note = std::string("frames = 30\n  language = \"") + language + "\"\r\n";
+        expect(stored_language(note) == std::string_view(language), "the actual disc language is read from the recording");
+    }
+    expect(stored_language("\"language\" = 'German'\n") == std::string("German"), "quoted TOML keys and literal strings are parsed normally");
+    for (const char* broken : {"language = \"Unknown\"\n", "language = German\n", "language = \"\"\n",
+                              "language = \"English\"\nlanguage = \"German\"\n", "language = \"English\"\n\"language\" = \"German\"\n",
+                              "language\n"}) {
+        const auto language = stored_language(broken);
+        expect(language && language->empty(), "an invalid language tag is refused rather than treated as legacy");
+    }
+}
+
 void test_the_first_frames_pages_survive_their_file() {
     using namespace disruptor::capsule;
     std::vector<uint8_t> ram(3 * kPageBytes + 100, 0x5A);
@@ -461,6 +477,7 @@ int main() {
     test_a_capsules_folder_is_told_by_its_name();
     test_a_capsules_length_is_read_from_its_note();
     test_a_capsules_aspect_is_read_from_its_note();
+    test_a_capsules_language_is_explicit_or_legacy();
     test_the_first_frames_pages_survive_their_file();
     test_the_capsules_on_disk_are_listed_and_one_is_removed();
     test_a_recording_keeps_pictures_for_the_list();

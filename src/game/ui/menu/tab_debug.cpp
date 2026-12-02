@@ -134,6 +134,7 @@ void draw_capsules() {
         if (kept.name != recording && kept.frames != 0) {
             if (ImGui::SmallButton("Load")) {
                 if (capsule::load(kept.name)) set_menu_open(false);
+                else if (const char *notice = disruptor_capsule_notice()) g_menu.capsule_note = notice;
                 else g_menu.capsule_note = "Could not load " + kept.name;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Puts the game where this recording began");

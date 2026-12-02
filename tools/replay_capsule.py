@@ -5,8 +5,8 @@ A capsule is a folder under `capsules/` beside the game: a save state, the input
 frame after it, the settings and the build it was made with. Ctrl+F12 in the game starts a
 recording and ends it.
 
-The game's exit code is passed on: 0 when the replay stayed in step with the recording,
-3 when it left it, 2 when the capsule could not be played.
+Returns 0 when the game confirms the replay stayed in step, 3 when it diverges and
+2 when the capsule could not be played or the game exits without a verdict. Other game errors pass through.
 """
 
 from __future__ import annotations
@@ -16,7 +16,9 @@ import os
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +39,7 @@ def find_game(build: Path) -> Path:
     raise SystemExit(f"No game executable in {build}. Build first, or pass --game.")
 
 
-def bitmap_to_png(source: Path) -> None:
+def bitmap_to_png(source: Path) -> Path:
     data = source.read_bytes()
     (start,) = struct.unpack_from("<I", data, 10)
     width, height = struct.unpack_from("<ii", data, 18)
@@ -59,8 +61,10 @@ def bitmap_to_png(source: Path) -> None:
         + chunk(b"IDAT", zlib.compress(bytes(lines)))
         + chunk(b"IEND", b"")
     )
-    source.with_suffix(".png").write_bytes(png)
+    destination = source.with_suffix(".png")
+    destination.write_bytes(png)
     source.unlink()
+    return destination
 
 
 def main() -> int:
@@ -94,27 +98,38 @@ def main() -> int:
         "PSX_DISRUPTOR_CAPSULE_AS_SHOWN",
     ):
         environment.pop(name, None)
-    if args.pictures:
-        args.pictures.mkdir(parents=True, exist_ok=True)
-        environment["PSX_DISRUPTOR_CAPSULE_FRAMES"] = str(args.pictures.resolve())
     if args.pose:
         environment["PSX_DISRUPTOR_CAPSULE_POSE"] = str(args.pose.resolve())
+    if args.pictures:
+        args.pictures.mkdir(parents=True, exist_ok=True)
     command = [str(game), "--headless", "--no-launcher", "--game", "game.toml", "--disc", str(args.disc.resolve())]
-    finished = subprocess.run(
-        command,
-        cwd=game.parent,
-        env=environment,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
-        check=False,
-    )
+    with tempfile.TemporaryDirectory(dir=args.pictures) if args.pictures else nullcontext() as temporary:
+        if temporary is not None:
+            environment["PSX_DISRUPTOR_CAPSULE_FRAMES"] = str(Path(temporary).resolve())
+        finished = subprocess.run(
+            command,
+            cwd=game.parent,
+            env=environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+        if temporary is not None:
+            captured = Path(temporary)
+            for bitmap in sorted(captured.glob("*.bmp")):
+                png = bitmap_to_png(bitmap)
+                png.replace(args.pictures / png.name)
+            memory = captured / "memory.txt"
+            if memory.is_file():
+                memory.replace(args.pictures / memory.name)
     said = [line for line in finished.stderr.splitlines() if "capsule:" in line]
     print("\n".join(said) if said else f"The game said nothing of the capsule. Its exit code is {finished.returncode}.")
-    if args.pictures:
-        for picture in sorted(args.pictures.glob("*.bmp")):
-            bitmap_to_png(picture)
+    confirmed = any("capsule: replayed " in line and "stayed in step with the recording" in line for line in said)
+    if finished.returncode == 0 and not confirmed:
+        print("The game exited before confirming replay equivalence.", file=sys.stderr)
+        return 2
     return finished.returncode
 
 

@@ -20,6 +20,8 @@ void disruptor_language_set_disc(const char *path);
 int disruptor_language_disc_pack(const uint8_t **data, uint32_t *size);
 /* That disc's language in English, as a launcher lists it: empty while none is laid over. */
 const char *disruptor_language_disc_name(void);
+/* Legacy capsules must contain the active disc's WAD and movie tables in their saved RAM. */
+int disruptor_language_state_matches(const uint8_t *ram, uint32_t size);
 /* Whether that disc's hints are twice as tall as the US ones. */
 int disruptor_language_disc_tall_hints(void);
 /* Lays the named language disc over the disc in the drive now and not at the drive's first read: its save states have a folder of their own. */

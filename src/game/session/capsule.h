@@ -7,6 +7,7 @@
 #include "game/input/sticks.h"
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -97,6 +98,8 @@ bool stored_name(std::string_view name, int64_t &began);
 uint32_t stored_frames(std::string_view about);
 /* The display aspect a capsule.toml states its recording was shown at: false, and nothing set, when it states none whole. */
 bool stored_aspect(std::string_view about, uint32_t &numerator, uint32_t &denominator);
+/* No tag denotes a legacy recording; an invalid tag is present but empty. */
+std::optional<std::string> stored_language(std::string_view about);
 /* A length in whole seconds, rounded, at sixty VBlanks a second. */
 uint32_t stored_seconds(uint32_t frames);
 /* The capsules under `all`, the newest first. */

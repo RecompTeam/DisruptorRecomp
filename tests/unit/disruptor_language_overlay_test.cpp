@@ -170,6 +170,21 @@ int main(int argc, char **argv) {
     void *first = iso_open("game");
     expect(first && iso_sector_count(first) == discs.home.sectors() && through(first, 16) == own(discs.home, 16) && data_through(first, 220) == data_of(own(discs.home, 220)),
            "with no language disc named the game disc is read as it is");
+    disruptor::DiscLayout native_layout;
+    expect(disruptor::read_disc_layout(discs.home, native_layout), "the original disc's immutable tables can be read");
+    const auto memory_of = [](const disruptor::DiscLayout &layout) {
+        Bytes ram(2u << 20);
+        std::copy(layout.wad.begin(), layout.wad.end(), ram.begin() + disruptor::kWadTableRam);
+        std::copy(layout.movies.begin(), layout.movies.end(), ram.begin() + disruptor::kMovieTableRam);
+        return ram;
+    };
+    const Bytes native_ram = memory_of(native_layout), localized_ram = memory_of(wanted.layout());
+    expect(!disruptor_language_state_matches(native_ram.data(), static_cast<uint32_t>(native_ram.size())),
+           "a state cannot use an unsettled disc layout");
+    disruptor_language_settle();
+    expect(disruptor_language_state_matches(native_ram.data(), static_cast<uint32_t>(native_ram.size())) &&
+               !disruptor_language_state_matches(localized_ram.data(), static_cast<uint32_t>(localized_ram.size())),
+           "the original disc accepts only a state containing its own tables");
 
     std::vector<uint32_t> batch_patches;
     patch_order = &batch_patches;
@@ -208,6 +223,20 @@ int main(int argc, char **argv) {
            "the disc is laid out when asked, before any read, and save states that are not set up yet are left alone");
     g_states_entry = 0x80048CE4u;
     disruptor_language_settle();
+    const int state_moves = g_states_moves, sector_patches = g_patched;
+    expect(disruptor_language_state_matches(localized_ram.data(), static_cast<uint32_t>(localized_ram.size())) &&
+               !disruptor_language_state_matches(native_ram.data(), static_cast<uint32_t>(native_ram.size())),
+           "legacy capsules are identified by the actual overlay layout, not a path or saved preferences");
+    Bytes changed = localized_ram;
+    changed[disruptor::kWadTableRam] ^= 1u;
+    expect(!disruptor_language_state_matches(changed.data(), static_cast<uint32_t>(changed.size())), "a different WAD layout is refused");
+    changed = localized_ram;
+    changed[disruptor::kMovieTableRam] ^= 1u;
+    expect(!disruptor_language_state_matches(changed.data(), static_cast<uint32_t>(changed.size())) &&
+               !disruptor_language_state_matches(changed.data(), disruptor::kWadTableRam) && !disruptor_language_state_matches(nullptr, 0u),
+           "different movie tables and incomplete RAM are refused");
+    expect(iso_game_disc() == second && g_states_moves == state_moves && g_patched == sector_patches,
+           "checking saved RAM does not read or change the live drive or its save-state scope");
     expect(g_states_moves == 1 && g_states == "saves/French" && g_states_bios == 7 && g_states_entry == 0x80048CE4u,
            "once they are, the states of the laid out disc go to a folder named by its language, under the same key, with no read of the disc");
     bool served = second && iso_sector_count(second) == wanted.sectors();
