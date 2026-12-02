@@ -28,11 +28,18 @@ struct Asset {
     std::string filename() const;
 };
 
+struct MoviePicture {
+    const Asset* asset;
+    uint32_t frame;
+};
+
 struct Manifest {
     std::string version, digest, document;
     std::vector<Asset> assets;
     uint64_t bytes = 0;
     const Asset* find(Kind kind, unsigned id, std::string_view language) const;
+    const Asset* intro_picture(unsigned id, std::string_view language) const;
+    std::optional<MoviePicture> movie_picture(unsigned id, std::string_view language, uint32_t native_frame) const;
 };
 
 struct Installed {

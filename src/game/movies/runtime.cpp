@@ -38,7 +38,7 @@ public:
             hd_intro::clear_frame();
             intro_slot_ = slot;
             intro_language_ = language();
-            intro_ = pack_.manifest.find(Kind::intro, slot, intro_language_);
+            intro_ = pack_.manifest.intro_picture(slot, intro_language_);
             if (intro_) {
                 const auto path = pack_.directory / intro_->filename();
                 if (!matches(path, *intro_, true)) intro_ = nullptr;
@@ -51,12 +51,9 @@ public:
     void movie(unsigned id, uint32_t number) {
         leave_intro();
         if (!playback_) return;
-        if (const auto* asset = pack_.manifest.find(Kind::movie, id, language())) {
-            if (number < asset->first_frame || number - asset->first_frame >= asset->video.frames) leave_movie();
-            else {
-                playback_->request(*asset, number);
-                playing_ = true;
-            }
+        if (const auto picture = pack_.manifest.movie_picture(id, language(), number)) {
+            playback_->request(*picture->asset, picture->frame);
+            playing_ = true;
         } else leave_movie();
     }
 

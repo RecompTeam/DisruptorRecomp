@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -30,6 +31,35 @@
 namespace disruptor::movies {
 namespace fs = std::filesystem;
 namespace {
+
+struct SharedMovieTimeline {
+    unsigned id;
+    uint32_t ntsc_frames, pal_frames;
+    int pal_offset = 0;
+    uint32_t pal_numerator = 1200, pal_denominator = 1001;
+};
+
+// The Japanese streams match the US streams exactly; PAL frame comparisons account for the 29.97-to-25 conversion.
+constexpr SharedMovieTimeline kSharedMovieTimelines[] = {
+    {0, 361, 361, 0, 1, 1},
+    {3, 3681, 3070},
+    {4, 1761, 1471, -1},
+    {5, 2274, 1897, -1},
+    {6, 2398, 2003, -1},
+    {7, 4304, 3587, -1},
+    {8, 2834, 2365},
+    {9, 3569, 2976, -1},
+    {10, 1501, 1249, -1},
+    {11, 2260, 1881},
+    {12, 3415, 2852, -1},
+    {13, 4409, 3679},
+    {14, 761, 635, -2, 6, 5},
+    {15, 765, 643, -1, 6, 5},
+    {16, 957, 796},
+};
+
+bool pal_language(std::string_view language) { return language == "French" || language == "German"; }
+bool shares_us_pictures(std::string_view language) { return pal_language(language) || language == "Japanese"; }
 
 bool hexadecimal(std::string_view value) {
     return value.size() == 64 && std::ranges::all_of(value, [](char ch) {
@@ -164,6 +194,30 @@ const Asset* Manifest::find(Kind kind, unsigned id, std::string_view language) c
         if (asset.language == "all") shared = &asset;
     }
     return shared;
+}
+
+const Asset* Manifest::intro_picture(unsigned id, std::string_view language) const {
+    if (const auto* asset = find(Kind::intro, id, language)) return asset;
+    // The language overlay keeps the US disc's three intro pictures.
+    return shares_us_pictures(language) ? find(Kind::intro, id, "English") : nullptr;
+}
+
+std::optional<MoviePicture> Manifest::movie_picture(unsigned id, std::string_view language, uint32_t native_frame) const {
+    if (const auto* asset = find(Kind::movie, id, language)) {
+        if (native_frame < asset->first_frame || native_frame - asset->first_frame >= asset->video.frames) return {};
+        return MoviePicture{asset, native_frame};
+    }
+    if (!shares_us_pictures(language)) return {};
+    const auto timeline = std::ranges::find(kSharedMovieTimelines, id, &SharedMovieTimeline::id);
+    if (timeline == std::end(kSharedMovieTimelines)) return {};
+    const auto* asset = find(Kind::movie, id, "English");
+    if (!asset || asset->video.fps != 30 || asset->first_frame != 1 || asset->video.frames != timeline->ntsc_frames) return {};
+    const bool pal = pal_language(language);
+    if (native_frame == 0 || native_frame > (pal ? timeline->pal_frames : timeline->ntsc_frames)) return {};
+    if (!pal) return MoviePicture{asset, native_frame};
+    const int64_t index = (int64_t(native_frame - 1) * timeline->pal_numerator + timeline->pal_denominator / 2) /
+        timeline->pal_denominator + timeline->pal_offset;
+    return MoviePicture{asset, 1 + static_cast<uint32_t>(std::clamp<int64_t>(index, 0, timeline->ntsc_frames - 1))};
 }
 
 std::string hash_bytes(std::string_view data) {

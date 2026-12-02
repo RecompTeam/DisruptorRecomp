@@ -48,6 +48,70 @@ void prepare(const fs::path& root, const Manifest& manifest, std::string_view co
     publish(root, stage, manifest);
 }
 
+bool picture_matches(const Manifest& manifest, unsigned id, std::string_view language, uint32_t native,
+                     std::string_view source, uint32_t frame) {
+    const auto picture = manifest.movie_picture(id, language, native);
+    return picture && picture->asset->language == source && picture->frame == frame;
+}
+
+void shared_timeline_test() {
+    Manifest manifest = parse_manifest(document("1.0.0", "synthetic movie bytes"));
+    expect(picture_matches(manifest, 3, "English", 2, "English", 2), "a partial exact-language asset still plays");
+    expect(!manifest.movie_picture(3, "German", 2), "a partial US asset is not assumed to match PAL");
+    auto& english = manifest.assets.front();
+    english.first_frame = 1;
+    english.video.frames = 3681;
+    expect(picture_matches(manifest, 3, "Japanese", 3681, "English", 3681), "Japanese uses the identical US frame sequence");
+    for (const char* language : {"French", "German"}) {
+        expect(picture_matches(manifest, 3, language, 1, "English", 1), "PAL starts with the shared first picture");
+        expect(picture_matches(manifest, 3, language, 2501, "English", 2998), "PAL uses source cadence without accumulating NTSC frame drift");
+        expect(picture_matches(manifest, 3, language, 3070, "English", 3680), "PAL uses its own last native frame number");
+        expect(!manifest.movie_picture(3, language, 0) && !manifest.movie_picture(3, language, 3071),
+            "PAL requests outside the verified source sequence use native pictures");
+    }
+    expect(!manifest.movie_picture(3, "Unknown", 1), "an unknown language cannot select shared pictures");
+    english.video.fps = 25;
+    expect(!manifest.movie_picture(3, "German", 1), "an incompatible frame rate cannot select shared pictures");
+    english.video.fps = 30;
+    english.id = 0;
+    english.video.frames = 361;
+    expect(picture_matches(manifest, 0, "German", 361, "English", 361), "the title movie shares its native frame numbers across regions");
+    english.id = 14;
+    english.video.frames = 761;
+    expect(picture_matches(manifest, 14, "French", 1, "English", 1) &&
+        picture_matches(manifest, 14, "French", 4, "English", 3), "a PAL clip with an earlier picture phase clamps its beginning");
+    english.id = 15;
+    english.video.frames = 765;
+    expect(picture_matches(manifest, 15, "German", 643, "English", 765), "a longer PAL fade holds the last matching US picture");
+    english.id = 3;
+    english.video.frames = 3681;
+    Asset german = english;
+    german.language = "German";
+    german.video.fps = 25;
+    german.video.frames = 3070;
+    manifest.assets.push_back(german);
+    expect(picture_matches(manifest, 3, "German", 2501, "German", 2501), "a language-specific video takes priority over the shared timeline");
+    manifest.assets.back().video.frames = 10;
+    expect(!manifest.movie_picture(3, "German", 20), "a partial localized video falls back to its native picture outside its interval");
+
+    Asset intro = german;
+    intro.kind = Kind::intro;
+    intro.id = 0;
+    intro.language = "English";
+    manifest.assets.push_back(intro);
+    for (const char* language : {"French", "German", "Japanese"}) {
+        const auto* picture = manifest.intro_picture(0, language);
+        expect(picture && picture->language == "English", "the original US intro artwork is shared by the language overlay");
+    }
+    expect(!manifest.intro_picture(0, "Unknown"), "unknown languages do not select a shared intro");
+    intro.language = "all";
+    manifest.assets.push_back(intro);
+    expect(manifest.intro_picture(0, "French") == &manifest.assets.back(), "an explicitly shared intro takes priority");
+    intro.language = "German";
+    manifest.assets.push_back(intro);
+    expect(manifest.intro_picture(0, "German") == &manifest.assets.back(), "a localized intro takes priority");
+}
+
 void pack_test() {
     Temporary temporary;
     const auto root = temporary.path;
@@ -55,6 +119,7 @@ void pack_test() {
     const Manifest first = parse_manifest(document("1.0.0", content));
     expect(first.bytes == content.size() && first.assets.size() == 1, "manifest records the exact download size");
     expect(first.find(Kind::movie, 3, "English") && !first.find(Kind::movie, 3, "French"), "locale matching is exact");
+    shared_timeline_test();
     reject(document("../escape", content), "version cannot select a path");
     reject(document("1.0.0", content, "unknown"), "unsupported codec is rejected");
     auto malformed = document("1.0.0", content);
