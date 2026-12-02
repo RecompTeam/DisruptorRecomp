@@ -172,7 +172,7 @@ require(
     g_mouse.shown_yaw_fraction = g_mouse.fractional_yaw;
     const bool stick_turns = pad && g_mouse.sticks.layout != disruptor::sticks::Layout::classic;
     set_residual(
-        g_mouse.high_precision_camera && ((g_mouse.captured && g_mouse.mouse_aim_enabled) || stick_turns)
+        g_mouse.high_precision_camera && ((g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) || stick_turns)
             ? shown
             : 0.0);
 """
@@ -195,7 +195,8 @@ require(
     'option_toggle("disruptor.high_precision_camera"' not in menu
     and "disruptor_mouse_aim_set_enabled(mouse_aim ? 1 : 0);" in controls
     and "apply_smooth_turn(true);" in menu
-    and "g_mouse.high_precision_camera && ((g_mouse.captured && g_mouse.mouse_aim_enabled) || stick_turns)" in mouse
+    and "g_mouse.high_precision_camera && ((g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) || stick_turns)"
+    in mouse
     and 'apply_smooth_turn(stored(settings, *find_option("disruptor.high_precision_camera")) != 0);' in menu
     and 'std::getenv("PSX_DISRUPTOR_HIGH_PRECISION_CAMERA")' in menu
     and '!env_override_present("PSX_GEOMETRY_FULL_YAW")' in menu

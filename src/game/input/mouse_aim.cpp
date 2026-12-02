@@ -173,6 +173,7 @@ struct MouseAimState {
     bool invert_horizontal = false;
     bool invert_vertical = false;
     bool auto_aim = false;
+    bool gameplay_drawn = false;
     uint32_t last_live_frames = 0;
     int frames_since_live = 1 << 20;
     double horizontal_sensitivity = kDefaultHorizontalSensitivity;
@@ -898,27 +899,49 @@ void mouse_aim_frame() {
     const bool middle_down = (buttons & SDL_BUTTON_MMASK) != 0;
     const bool left_down = (buttons & SDL_BUTTON_LMASK) != 0;
 
+    const bool demo = demo_playing();
+    const uint8_t scene = psx_read_byte(kSceneModeAddress);
+    const bool playing = scene == 0u && !demo && !front_end;
+    const bool map_turn = scene == kMapScreen && !demo && !front_end && !netplay && !g_mouse.replaying;
+    const bool live = disruptor_vertical_camera_input_allowed() != 0;
+    const bool tilting = vertical_active() && !vertical_netplay_blocked && live;
+    const bool steering = playing && live;
+    const uint32_t live_frames = disruptor_vertical_camera_live_frames();
+    const bool drew_world = live_frames != g_mouse.last_live_frames;
+    g_mouse.frames_since_live = drew_world ? 0 : std::min(g_mouse.frames_since_live + 1, 1 << 20);
+    g_mouse.last_live_frames = live_frames;
+    const bool drawn = g_mouse.frames_since_live < kCrosshairDrawnWithin;
+
+    // The player object is ready during Loading, before the first gameplay draw.
+    if (front_end || demo || (playing && !live)) {
+        g_mouse.gameplay_drawn = false;
+    } else if (steering && drew_world && !g_mouse.gameplay_drawn) {
+        g_mouse.gameplay_drawn = true;
+        if (g_mouse.captured) discard_relative_motion();
+    }
+    const bool mouse_turn = map_turn || (playing && (netplay || g_mouse.gameplay_drawn));
+    const bool can_capture = !in_menus && (netplay || mouse_turn);
     const bool focused =
         (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
     const bool usable = g_mouse.mouse_aim_enabled || g_mouse.modern_controls_enabled ||
                         disruptor::settings::any_mouse(second_keys());
     const bool was_captured = g_mouse.captured;
-    /* The mouse is held whenever the window has focus, with no click asked for. The player's key and clicks come before the
-     * focus branches: on the frame focus goes or comes back those would take them. */
+    /* Once gameplay is drawn, focus takes the mouse without a click. The player's key and clicks come before the focus
+     * branches: on the frame focus goes or comes back those would take them. */
     if (pointing) {
         /* the pointer chooses on a menu: the mouse waits there, free */
-    } else if (escape_down && !g_mouse.escape_was_down && (g_mouse.captured || !g_mouse.given_up)) {
+    } else if (escape_down && !g_mouse.escape_was_down && (g_mouse.captured || (can_capture && !g_mouse.given_up))) {
         g_mouse.given_up = true;
         set_capture(false, "escape-release");
-    } else if (middle_down && !g_mouse.middle_was_down) {
+    } else if (middle_down && !g_mouse.middle_was_down && (g_mouse.captured || can_capture)) {
         g_mouse.given_up = !g_mouse.given_up;
-        set_capture(!g_mouse.given_up && focused, g_mouse.given_up ? "middle-release" : "middle-capture");
-    } else if (left_down && !g_mouse.left_was_down && g_mouse.given_up && focused) {
+        set_capture(!g_mouse.given_up && focused && can_capture, g_mouse.given_up ? "middle-release" : "middle-capture");
+    } else if (left_down && !g_mouse.left_was_down && g_mouse.given_up && focused && can_capture) {
         g_mouse.given_up = false;
         set_capture(true, "click-capture");
     } else if (g_mouse.captured && !focused) {
         set_capture(false, "focus-lost-release");
-    } else if (!g_mouse.captured && !g_mouse.given_up && focused && usable && !in_menus) {
+    } else if (!g_mouse.captured && !g_mouse.given_up && focused && usable && can_capture) {
         set_capture(true, "focus-capture");
         /* Relative mode refused: asking again every frame would fill the log. A click asks again. */
         if (!g_mouse.captured) g_mouse.given_up = true;
@@ -930,17 +953,6 @@ void mouse_aim_frame() {
     g_mouse.escape_was_down = escape_down;
     g_mouse.left_was_down = left_down;
 
-    const bool demo = demo_playing();
-    const uint8_t scene = psx_read_byte(kSceneModeAddress);
-    const bool playing = scene == 0u && !demo && !front_end;
-    const bool map_turn = scene == kMapScreen && !demo && !front_end && !netplay && !g_mouse.replaying;
-    const bool live = disruptor_vertical_camera_input_allowed() != 0;
-    const bool tilting = vertical_active() && !vertical_netplay_blocked && live;
-    const bool steering = playing && live;
-    const uint32_t live_frames = disruptor_vertical_camera_live_frames();
-    g_mouse.frames_since_live = live_frames != g_mouse.last_live_frames ? 0 : std::min(g_mouse.frames_since_live + 1, 1 << 20);
-    g_mouse.last_live_frames = live_frames;
-    const bool drawn = g_mouse.frames_since_live < kCrosshairDrawnWithin;
     g_crosshair_shown.store(steering && drawn && vertical_active() && g_crosshair.load(std::memory_order_relaxed),
                             std::memory_order_relaxed);
     const disruptor::sticks::Reading stick =
@@ -951,7 +963,7 @@ void mouse_aim_frame() {
     apply_modern_controls(keys, g_mouse.swallow_left ? buttons & ~static_cast<uint32_t>(SDL_BUTTON_LMASK) : buttons, stick.press);
     if (demo) g_mouse.fractional_yaw = 0.0;
     double mouse_x = 0.0, mouse_y = 0.0;
-    if (g_mouse.captured && (playing || map_turn) && g_mouse.mouse_aim_enabled) {
+    if (g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) {
         /* SDL drains both relative axes in one call.  Keep this a single
          * coherent sample so enabling one axis can never consume the other. */
         RelativeMotion motion = take_relative_motion();
@@ -976,7 +988,7 @@ void mouse_aim_frame() {
     g_mouse.shown_yaw_fraction = g_mouse.fractional_yaw;
     const bool stick_turns = pad && g_mouse.sticks.layout != disruptor::sticks::Layout::classic;
     set_residual(
-        g_mouse.high_precision_camera && ((g_mouse.captured && g_mouse.mouse_aim_enabled) || stick_turns)
+        g_mouse.high_precision_camera && ((g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) || stick_turns)
             ? shown
             : 0.0);
 
@@ -1377,7 +1389,7 @@ extern "C" void disruptor_mouse_late_tilt(void) {
         disruptor_mouse_set_vertical_pitch(pitch);
         return;
     }
-    if (!g_mouse.enabled || !sdl_window || !g_mouse.captured || g_mouse.replaying || g_mouse.wheel_open ||
+    if (!g_mouse.enabled || !sdl_window || !g_mouse.captured || !g_mouse.gameplay_drawn || g_mouse.replaying || g_mouse.wheel_open ||
         psx_netplay_active() || psx_host_ui_game_input_captured() || demo_playing() ||
         psx_read_byte(kSceneModeAddress) != 0u || disruptor_front_end_shown())
         return;

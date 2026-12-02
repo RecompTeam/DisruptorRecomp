@@ -611,6 +611,8 @@ disruptor_unit_test(disruptor_baton_choice tests/unit/disruptor_baton_choice_tes
     disruptor_unit_test(disruptor_weapon_load tests/unit/disruptor_weapon_load_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_weapon_list tests/unit/disruptor_weapon_list_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_frame_rate tests/unit/disruptor_frame_rate_test.cpp RUNTIME_HEADERS)
+    disruptor_unit_test(disruptor_retail_options tests/unit/disruptor_retail_options_test.cpp RUNTIME_HEADERS
+        INCLUDES src SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings/retail_options.cpp")
 disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/game/audio/bass_cut.cpp")
     disruptor_unit_test(disruptor_drain_pickup tests/unit/disruptor_drain_pickup_test.c RUNTIME_HEADERS

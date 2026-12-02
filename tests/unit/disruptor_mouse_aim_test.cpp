@@ -364,6 +364,8 @@ void reset_state() {
     g_netplay_active = 0;
     g_front_end = 0;
     g_vertical_input_allowed = 1;
+    g_live_frames = 0;
+    g_mouse.gameplay_drawn = true;
     g_wheel_consuming = false;
     g_pad_open = false;
     g_sticks.fill(0);
@@ -620,6 +622,48 @@ void test_the_crosshair_waits_for_drawn_frames() {
     disruptor_mouse_set_crosshair(1);
 }
 
+void test_mouse_waits_for_the_first_gameplay_draw() {
+    reset_state();
+    g_mouse.enabled = g_mouse.mouse_aim_enabled = g_mouse.vertical_look_enabled = g_mouse.configured = true;
+    g_mouse.gameplay_drawn = false;
+    g_mouse.horizontal_sensitivity = 0.08;
+    g_mouse.vertical_sensitivity = 0.08;
+    g_mouse.log = std::tmpfile();
+    psx_write_byte(kTestYawAddress, 100u);
+
+    mouse_aim_frame();
+    expect(!g_mouse.captured, "focus leaves the mouse free on Loading");
+    g_keys[SDL_SCANCODE_ESCAPE] = 1;
+    g_relative_x = g_relative_y = 25.0f;
+    mouse_aim_frame();
+    expect(!g_mouse.captured && !g_mouse.given_up, "skipping the briefing leaves capture available for gameplay");
+    expect(psx_read_byte(kTestYawAddress) == 100u, "a ready player on Loading keeps the spawn heading");
+
+    g_keys[SDL_SCANCODE_ESCAPE] = 0;
+    ++g_live_frames;
+    mouse_aim_frame();
+    expect(g_mouse.captured && g_relative_mode, "focus captures after the first gameplay draw");
+    expect(psx_read_byte(kTestYawAddress) == 100u, "the first capture discards motion left from Loading");
+    expect_close(g_mouse.vertical_pitch, 0.0, "the first capture preserves the spawn pitch");
+
+    for (int frame = 0; frame < 5; ++frame) mouse_aim_frame();
+    g_relative_x = 25.0f;
+    mouse_aim_frame();
+    expect(psx_read_byte(kTestYawAddress) == 98u, "a slow draw in gameplay still accepts new motion");
+
+    g_vertical_input_allowed = 0;
+    mouse_aim_frame();
+    g_vertical_input_allowed = 1;
+    g_relative_x = g_relative_y = 25.0f;
+    mouse_aim_frame();
+    expect(psx_read_byte(kTestYawAddress) == 98u, "continued capture cannot steer the next mission before its first draw");
+    g_relative_x = g_relative_y = 25.0f;
+    ++g_live_frames;
+    mouse_aim_frame();
+    expect(psx_read_byte(kTestYawAddress) == 98u, "a new mission discards motion accumulated under existing capture");
+    expect_close(g_mouse.vertical_pitch, 0.0, "its first draw keeps the vertical view too");
+}
+
 void test_menu_pointer() {
     reset_state();
     g_mouse.enabled = g_mouse.mouse_aim_enabled = g_mouse.configured = true;
@@ -683,6 +727,7 @@ void test_menu_pointer() {
     mouse_aim_frame();
     expect(!g_mouse.captured, "between two screens of the menus, none pointing, the mouse stays free");
     g_front_end = 0;
+    ++g_live_frames;
     mouse_aim_frame();
     expect(g_mouse.captured, "and in play it is held");
     expect(disruptor_mouse_menu_pointer_drawn(&drawn_x, &drawn_y) == 0, "and its arrow goes");
@@ -1053,6 +1098,8 @@ void test_demo_leaves_the_camera() {
     mouse_aim_frame();
     expect_close(g_camera_yaw_residual, 0.0, "a demo is drawn without the player's part step");
     psx_write_byte(kTestGameModeAddress, 1u);
+    ++g_live_frames;
+    mouse_aim_frame();
     g_relative_x = 25.0f;
     mouse_aim_frame();
     expect(psx_read_byte(kTestYawAddress) == 97, "the campaign's mode turns again");
@@ -2194,6 +2241,7 @@ int main(int argc, char **argv) {
         test_simultaneous_relative_axes_sample();
         test_pause_holds_the_camera();
         test_the_crosshair_waits_for_drawn_frames();
+    test_mouse_waits_for_the_first_gameplay_draw();
         test_demo_leaves_the_camera();
         test_capture_release_and_frame_motion();
         test_focus_and_the_players_choice();

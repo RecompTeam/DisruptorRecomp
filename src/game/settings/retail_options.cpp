@@ -19,7 +19,9 @@ namespace {
 using namespace PSXRecompV4;
 
 constexpr uint32_t kGlobals = 0x8007114Cu;
-constexpr std::array<uint32_t, 3> kAddresses{0x8007150Cu, 0x800714F4u, 0x800717B0u};
+constexpr uint32_t kMusicVolume = 0x800714F4u; // music voices 22/23 at 0x800135B0
+constexpr uint32_t kSoundVolume = 0x8007150Cu; // sound effects at 0x80012C04 and 0x800143A8
+constexpr std::array<uint32_t, 3> kAddresses{kMusicVolume, kSoundVolume, 0x800717B0u};
 constexpr uint32_t kInit = 0x80012834u, kNativeLoad = 0x8001DBF4u;
 constexpr uint32_t kMainMenu = 0x8001C044u;
 constexpr uint32_t kDrawWorld = 0x80040E68u;
