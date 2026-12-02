@@ -56,6 +56,8 @@ set(DISRUPTOR_EXTRA_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/far_rendering.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/precision_routes.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/movie_smoothing.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/hd_intro.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/game/movies/runtime.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/frame/frame_rate.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/frame/stock_frames.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/host.cpp"
@@ -153,6 +155,7 @@ FetchContent_Declare(disruptor_imgui
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 FetchContent_MakeAvailable(disruptor_imgui)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/achievements.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/hd_movies.cmake")
 
 if(DISRUPTOR_DEV_MENU)
 
@@ -326,6 +329,9 @@ target_compile_definitions(psx-runtime PRIVATE
     PSX_HAS_GAME_HOST=1)
 disruptor_achievements_library(disruptor-achievements)
 target_link_libraries(psx-runtime PRIVATE disruptor-achievements)
+disruptor_media_library(disruptor-movies)
+target_link_libraries(psx-runtime PRIVATE disruptor-movies)
+disruptor_stage_hd_codec(psx-runtime)
 if(DISRUPTOR_DEV_TOOLS)
     target_compile_definitions(psx-runtime PRIVATE DISRUPTOR_DEV_TOOLS=1)
     add_executable(disruptor-sky-grow "${CMAKE_CURRENT_SOURCE_DIR}/tools/sky_grow/sky_grow.cpp")
@@ -682,6 +688,25 @@ disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     disruptor_unit_test(disruptor_gpu_ddgi_fit tests/unit/gpu_ddgi_fit_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_ddgi_level tests/unit/disruptor_ddgi_level_test.cpp RUNTIME_HEADERS INCLUDES src)
     disruptor_unit_test(disruptor_movie_filter tests/unit/movie_filter_test.cpp RUNTIME_HEADERS)
+    disruptor_unit_test(disruptor_hd_intro tests/unit/disruptor_hd_intro_test.cpp RUNTIME_HEADERS
+        INCLUDES src SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/hd_intro.cpp"
+        "${PSXRECOMP_ROOT}/runtime/tests/texture_install_stb.cpp"
+        ARGUMENTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/hd_intro")
+    target_link_libraries(disruptor-hd-intro-test PRIVATE psx_texture_image_decode)
+    disruptor_unit_test(disruptor_movie_pack tests/unit/disruptor_movie_pack_test.cpp INCLUDES src)
+    target_link_libraries(disruptor-movie-pack-test PRIVATE disruptor-movies)
+    get_filename_component(hd_codec_program "${DISRUPTOR_HD_CODEC_DIR}" DIRECTORY)
+    set(require_hd_codec "")
+    if(IS_DIRECTORY "${DISRUPTOR_HD_CODEC_DIR}" OR DISRUPTOR_HD_CATALOG_URL)
+        set(require_hd_codec "--require-codec")
+    endif()
+    add_test(NAME disruptor_movie_decoder COMMAND disruptor-movie-pack-test "${hd_codec_program}"
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/hd_movies" ${require_hd_codec})
+    set_tests_properties(disruptor_movie_decoder PROPERTIES SKIP_RETURN_CODE 77)
+    disruptor_unit_test(disruptor_movie_downloads tests/unit/disruptor_movie_downloads_test.cpp INCLUDES src
+        SOURCES "${PROJECT_SOURCE_DIR}/src/launcher/movie_downloads.cpp" "${PROJECT_SOURCE_DIR}/src/launcher/movie_http.cpp")
+    target_link_libraries(disruptor-movie-downloads-test PRIVATE disruptor-movies $<$<BOOL:${WIN32}>:winhttp ws2_32>)
+    set_tests_properties(disruptor_movie_downloads PROPERTIES TIMEOUT 60)
     disruptor_unit_test(disruptor_gpu_world_depth tests/unit/gpu_world_depth_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_near_face tests/unit/gpu_near_face_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_world_texel tests/unit/gpu_world_texel_test.cpp RUNTIME_HEADERS

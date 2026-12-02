@@ -140,11 +140,13 @@ void draw_enhancements_tab() {
 
     ImGui::SeparatorText("Movies");
     int movie_filter = disruptor_smooth_movies_enabled() != 0 ? 1 : 0;
+    ImGui::BeginDisabled(disruptor::movies::enabled());
     ImGui::SetNextItemWidth(260.0f);
     if (option_list("disruptor.movie_filter", &movie_filter)) {
         disruptor_smooth_movies_set_enabled(movie_filter);
         mark("disruptor.movie_filter", movie_filter);
     }
+    ImGui::EndDisabled();
     bool movie_fill = disruptor_movie_fill_enabled() != 0;
     if (option_toggle("disruptor.movie_fill", &movie_fill)) {
         disruptor_movie_fill_set_enabled(movie_fill);

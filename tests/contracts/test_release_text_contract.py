@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,16 @@ def refused(call) -> bool:
 
 
 sys.path.insert(0, str(ROOT / "tools"))
+hd_movie_manifest = importlib.import_module("hd_movie_manifest")
+require(
+    [hd_movie_manifest.frame_tick(index, 30, Fraction(1, 75)) for index in range(6)] == [0, 3, 5, 8, 10, 13],
+    "the authoring tool follows the decoder's nearest-tick, half-up CFR convention",
+)
+require(
+    hd_movie_manifest.frame_time_base_valid(30, Fraction(1, 75))
+    and not hd_movie_manifest.frame_time_base_valid(30, Fraction(1, 20)),
+    "a time base must distinguish every native frame",
+)
 package_release = importlib.import_module("package_release")
 
 with tempfile.TemporaryDirectory() as folder:
@@ -217,6 +228,36 @@ with tempfile.TemporaryDirectory() as folder:
 
 release_smoke = importlib.import_module("release_smoke")
 windows, linux = package_release.PLATFORMS["windows"], package_release.PLATFORMS["linux"]
+with tempfile.TemporaryDirectory() as folder:
+    build = Path(folder)
+    require(not package_release.hd_codec_files(build, windows), "a build without the optional decoder still packages")
+    codec = build / "hd-codec"
+    codec.mkdir()
+    require(refused(lambda: package_release.hd_codec_files(build, windows)), "the decoder needs corresponding source")
+    (build / "hd-codec-sources.tar").write_bytes(b"source archive fixture")
+    require(refused(lambda: package_release.hd_codec_files(build, windows)), "an incomplete decoder cannot be packaged")
+    binary = bytearray(70)
+    binary[:2] = b"MZ"
+    binary[60:64] = (64).to_bytes(4, "little")
+    binary[64:70] = b"PE\0\0\x64\x86"
+    names = (
+        "DisruptorMovieDecoder.dll",
+        "avcodec-63.dll",
+        "avformat-63.dll",
+        "avutil-61.dll",
+        "swscale-10.dll",
+    )
+    for name in names:
+        (codec / name).write_bytes(binary)
+    notices = ("FFmpeg-LGPL-2.1.txt", "dav1d-LICENSE.txt", "SOURCES.txt")
+    for name in notices:
+        (codec / name).write_text("license fixture", encoding="utf-8")
+    (codec / "unrelated.mp4").write_bytes(b"not part of the program")
+    require(
+        set(package_release.hd_codec_files(build, windows)) == {f"hd-codec/{name}" for name in (*names, *notices)},
+        "only the approved codec libraries and notices enter the game's archive, never movies or tools",
+    )
+
 MANIFEST = b'{"files": {}}\n'
 ZIP_DIGEST = "a" * 64
 PULSES = (

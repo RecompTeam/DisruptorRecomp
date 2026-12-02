@@ -1547,6 +1547,7 @@ void View::settings() {
     if (page_ < 0 || page_ >= static_cast<int>(labels.size())) page_ = 0;
     const bool editable = session_.editable();
     page_title(text_of(labels[static_cast<std::size_t>(page_)]).c_str());
+    if (page_ == static_cast<int>(Page::movies)) session_.visit_movies();
     if (page_ == static_cast<int>(Page::experimental)) {
         constexpr const char* summary = "These features are still in development";
         constexpr const char* issue_link = "Report an issue on GitHub";
@@ -1624,36 +1625,6 @@ void View::settings() {
     if (controls && controls_tab_ == static_cast<int>(ControlsTab::gamepad)) pad_buttons();
     if (controls && controls_tab_ == static_cast<int>(ControlsTab::keys)) key_help();
     const Page page = static_cast<Page>(page_);
-    if (page == Page::movies) {
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float row = std::min(ImGui::GetContentRegionAvail().x, kRowWidth * scale_);
-        const float left = ImGui::GetCursorPosX();
-        ImGui::GetWindowDrawList()->AddLineH(at.x, at.x + row, at.y, colour(kBorder));
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
-        ImGui::BeginGroup();
-        ImGui::PushFont(bold_, kFontSize * 1.125f);
-        ImGui::TextUnformatted("HD movies");
-        ImGui::PopFont();
-        ImGui::PushFont(nullptr, kSmallSize);
-        muted("Coming in a future update", kAmber);
-        ImGui::PopFont();
-        ImGui::EndGroup();
-
-        const auto& style = ImGui::GetStyle();
-        const std::string download = std::string(icon::download) + "  Download";
-        const float actions = ImGui::CalcTextSize(download.c_str()).x + 2.0f * style.FramePadding.x +
-                              style.ItemSpacing.x + toggle_width();
-        if (ImGui::GetItemRectSize().x + style.ItemSpacing.x + actions <= row)
-            ImGui::SameLine(left + row - actions);
-        else
-            ImGui::SetCursorPosX(left + std::max(0.0f, row - actions));
-        ImGui::BeginDisabled();
-        ImGui::Button(download.c_str());
-        ImGui::SameLine();
-        bool hd_movies = false;
-        toggle("##hd_movies", &hd_movies);
-        ImGui::EndDisabled();
-    }
     bool reset_asked = false;
     if (page == Page::troubleshooting) {
         report_steps();
@@ -2868,7 +2839,8 @@ void View::rows() {
         first = false;
         const ImVec2 start = ImGui::GetCursorScreenPos();
         const float width = std::min(ImGui::GetContentRegionAvail().x, kRowWidth * scale_);
-        setting_row(option, control, placement.depth);
+        if (std::string_view(option.key) == "disruptor.hd_movies") movie_pack_row(option);
+        else setting_row(option, control, placement.depth);
         if (std::string_view(option.key) == "disruptor.psionic_keys_use" && file.shown(*find_option("disruptor.number_keys")) == 1)
             pick_section();
         if (std::string_view(option.key) == "disruptor.achievements_sound") unlock_sound_row();
@@ -2884,9 +2856,124 @@ void View::rows() {
     }
 }
 
+void View::movie_pack_row(const Option& option) {
+    auto& downloads = session_.movie_downloads();
+    const auto state = downloads.status();
+    using movies::DownloadPhase;
+    const bool editable = session_.editable() && session_.movie_codec_available();
+    const bool transferring = state.phase == DownloadPhase::downloading;
+    const bool partial = state.received && (!state.installed || !state.complete || state.update);
+    const bool stored_partial = state.has_partial || partial;
+    const std::string percent = state.total ? " (" + std::to_string(std::min<uint64_t>(100, state.received * 100 / state.total)) + "%)" : "";
+    std::string caption;
+    unsigned tint = kMuted;
+    if (!session_.movie_codec_available()) { caption = "HD playback is unavailable in this build"; tint = kAmber; }
+    else if (transferring) caption = "Downloading " + size_text(state.received) + " of " + size_text(state.total) + percent;
+    else if (state.phase == DownloadPhase::verifying) caption = "Verifying downloaded files...";
+    else if (state.phase == DownloadPhase::checking) caption = "Checking availability...";
+    else if (state.phase == DownloadPhase::removing) caption = "Removing downloaded files...";
+    else if (partial) { caption = "Paused · " + size_text(state.received) + " of " + size_text(state.total) + percent; tint = kAmber; }
+    else if (state.installed) {
+        caption = "Installed · v" + state.installed_version;
+        if (!state.complete) { caption += " · Repair needed"; tint = kAmber; }
+        else if (state.update) caption += " · v" + state.available_version + " available";
+        else tint = kGreen;
+    } else if (state.offered) caption = size_text(state.total) + " download";
+    else { caption = "HD movies have not been published yet"; tint = kAmber; }
+
+    std::string action = "Download";
+    if (transferring) action = "Pause";
+    else if (partial) action = "Resume";
+    else if (state.installed) action = state.update ? "Update" : "Repair";
+    else if (state.phase == DownloadPhase::failed && state.offered) action = "Retry";
+    const char* glyph = transferring ? nullptr : icon::download;
+    const std::string action_text = glyph ? std::string(glyph) + "  " + action : action;
+    const float left = ImGui::GetCursorPosX();
+    const float row = std::min(ImGui::GetContentRegionAvail().x, kRowWidth * scale_);
+    const auto& style = ImGui::GetStyle();
+    const float actions = ImGui::CalcTextSize(action_text.c_str()).x + 2.0f * style.FramePadding.x +
+                          style.ItemSpacing.x + toggle_width();
+    const bool side_by_side = row - actions >= 180.0f * scale_;
+    ImGui::BeginGroup();
+    ImGui::PushFont(bold_, kFontSize * 1.125f);
+    ImGui::TextUnformatted("HD movies");
+    ImGui::PopFont();
+    ImGui::PushFont(nullptr, kSmallSize);
+    ImGui::PushTextWrapPos(left + (side_by_side ? row - actions - style.ItemSpacing.x : row));
+    muted(caption, tint);
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    ImGui::EndGroup();
+    if (side_by_side) ImGui::SameLine(left + row - actions);
+    else ImGui::SetCursorPosX(left + std::max(0.0f, row - actions));
+
+    ImGui::BeginDisabled(!editable || (!transferring && (state.busy() || !state.offered)));
+    if (button(glyph, action.c_str())) {
+        if (transferring) downloads.pause();
+        else downloads.download();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    bool checked = session_.hd_movies_enabled();
+    ImGui::BeginDisabled(!editable || !state.installed || state.busy());
+    if (toggle("##hd_movies", &checked)) session_.set(option, checked ? 1 : 0);
+    ImGui::EndDisabled();
+
+    if ((transferring || partial) && state.total) {
+        ImGui::Spacing();
+        const float fraction = std::clamp(static_cast<float>(double(state.received) / double(state.total)), 0.0f, 1.0f);
+        ImGui::ProgressBar(fraction, ImVec2(row, 6.0f * scale_), "");
+        if (transferring && state.bytes_per_second > 0.0) {
+            const uint64_t remaining = state.total > state.received ? state.total - state.received : 0;
+            const auto seconds = static_cast<uint64_t>(std::min(86400.0, double(remaining) / state.bytes_per_second));
+            const std::string eta = seconds >= 60 ? std::to_string(seconds / 60) + "m " + std::to_string(seconds % 60) + "s" : std::to_string(seconds) + "s";
+            muted(size_text(static_cast<uint64_t>(state.bytes_per_second)) + "/s · " + eta + " remaining");
+        }
+    }
+    if (!state.error.empty() && caption != state.error) {
+        ImGui::PushTextWrapPos(left + row);
+        muted(state.error, kAmber);
+        ImGui::PopTextWrapPos();
+    }
+    if (state.configured || state.installed || stored_partial) {
+        ImGui::Spacing();
+        ImGui::BeginDisabled(!session_.editable() || state.busy());
+        if (state.configured && session_.movie_codec_available()) {
+            if (ImGui::TextLink("Check for updates")) downloads.check();
+            if (state.installed || stored_partial) ImGui::SameLine();
+        }
+        if (state.installed) {
+            if (ImGui::TextLink("Remove HD movies...")) ImGui::OpenPopup("Remove HD movies?");
+            if (stored_partial) ImGui::SameLine();
+        }
+        if (stored_partial) {
+            if (ImGui::TextLink("Discard download...")) ImGui::OpenPopup("Discard download?");
+        }
+        ImGui::EndDisabled();
+    }
+    for (bool discard_only : {false, true}) {
+        const char* popup = discard_only ? "Discard download?" : "Remove HD movies?";
+        if (!ImGui::BeginPopupModal(popup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) continue;
+        ImGui::TextUnformatted(discard_only ? "Discard the downloaded parts of the HD pack?" : "Remove the downloaded HD movie pack?");
+        ImGui::TextUnformatted("Your saves and other settings stay as they are");
+        ImGui::Spacing();
+        ImGui::BeginDisabled(!session_.editable() || state.busy());
+        if (button(nullptr, discard_only ? "Discard" : "Remove", true)) {
+            if (!discard_only) session_.set(option, 0);
+            downloads.remove(discard_only);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (way_out("Keep")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
 void View::setting_row(const Option& option, float control, int depth) {
     const SettingsFile& file = session_.settings();
-    const bool on = session_.editable() && file.applies(option);
+    const bool on = session_.editable() && file.applies(option) &&
+                    !(std::string_view(option.key) == "disruptor.movie_filter" && session_.hd_movies_enabled());
     const bool hanging = depth > 0;
     const float indent = 26.0f * static_cast<float>(depth) * scale_;
     // The control stands at the row's end, and a row stops at a reading width however wide the card is.

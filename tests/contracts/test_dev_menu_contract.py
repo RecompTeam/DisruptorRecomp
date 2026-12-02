@@ -970,6 +970,7 @@ staged_keys = set(re.findall(r'\bmark\("([\w.]+)"', menu)) | set(
 )
 applied_keys = set(re.findall(r'\bchanged\("([\w.]+)"\)', function_body(menu, "apply_pending_preferences")))
 legacy_light_offsets = {"disruptor.sun_turn", "disruptor.sun_raise"}
+launcher_only = {"disruptor.hd_movies"}
 automatic_render_controls = {
     "disruptor.render_thread",
     "disruptor.geometry_correction",
@@ -987,9 +988,11 @@ fixed_light_amounts = {
     "disruptor.shot_light_strength",
 }
 require(
-    len(shared_keys) == 86
-    and staged_keys == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls
-    and applied_keys == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls
+    len(shared_keys) == 87
+    and staged_keys
+    == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls - launcher_only
+    and applied_keys
+    == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls - launcher_only
     and all(f'option_slider("{key}"' not in function_body(menu, "draw_lighting") for key in fixed_light_amounts)
     and set(re.findall(r'\bfind_option\("([\w.]+)"', menu)) <= shared_keys,
     "the menu stages editable options and keeps the fixed lighting amounts out of its controls",
@@ -1115,7 +1118,7 @@ require(
     HELPERS in menu
     and "bool option_list(const char *key, int *index, size_t skipped = 0);\n" in menu
     and len(shared_labels) == len(shared_keys)
-    and drawn_keys == shared_keys - fixed_light_amounts - automatic_lighting - automatic_render_controls
+    and drawn_keys == shared_keys - fixed_light_amounts - automatic_lighting - automatic_render_controls - launcher_only
     and not [text for text in [*shared_labels, *shared_choices] if f'"{text}"' in menu + present]
     and "    static constexpr int kScaleCount = 8;\n" in menu
     and '"1x (native)", "2x", "3x", "4x", "5x", "6x", "7x", "8x"' in options

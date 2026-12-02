@@ -38,6 +38,7 @@ std::filesystem::path own_or_shipped(const std::filesystem::path& program, const
 
 // Both return `name` alone before prepare() ran.
 std::filesystem::path in_user_folder(const std::filesystem::path& name);
+std::filesystem::path program_folder();
 std::filesystem::path own_or_shipped(const std::filesystem::path& name);
 
 } // namespace disruptor::user_folder

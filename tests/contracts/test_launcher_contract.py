@@ -92,7 +92,7 @@ rows = re.findall(ROW, options)
 keys = [key for _, key, _, _ in rows]
 constants = dict(re.findall(r"inline constexpr int (\w+) = (-?\d+);", read("src/game/settings/game_user_settings.h")))
 initial = {key: int(constants[value.split("::")[1]] if "::" in value else value) for _, key, _, value in rows}
-require(len(rows) == 86 and len(set(keys)) == 86, "the shared table must hold its 86 options, each key once")
+require(len(rows) == 87 and len(set(keys)) == 87, "the shared table must hold its 87 options, each key once")
 require(
     initial["disruptor.music_volume"] == initial["disruptor.sound_volume"] == 5,
     "the volumes start at their retail defaults",
@@ -102,6 +102,7 @@ require(
     "the launcher must show analog movement on and controller vibration off by default",
 )
 require(initial["disruptor.movie_fill"] == 1, "movie fill starts on")
+require(initial["disruptor.hd_movies"] == 0, "the optional HD pack starts off")
 bass_default = re.search(r"kDisruptorBassCutDefault = (\d+);", read("src/game/settings/game_user_settings.h"))
 require(
     bass_default is not None and initial["disruptor.bass_cut"] == int(bass_default.group(1)) == 1,
@@ -196,7 +197,8 @@ automatic_settings = {
     "disruptor.high_precision_camera",
     "disruptor.smooth_fade",
 }
-editable_keys = set(keys) - fixed_light_amounts - automatic_settings
+launcher_only = {"disruptor.hd_movies"}
+editable_keys = set(keys) - fixed_light_amounts - automatic_settings - launcher_only
 require(
     drawn == editable_keys,
     f"the in-game menu must draw the editable rows by their keys: {sorted(editable_keys ^ drawn)}",
@@ -317,7 +319,10 @@ require(
 require(
     "    settings_.load(); // the in-game menu writes the same file" in window
     and "    bool editable() const { return !busy_ && !game_running() && settings_.readable(); }" in window
-    and "    if (!editable()) return;\n    saved(settings_.set(option, value));\n" in window,
+    and "void Session::set(const Option& option, int value) {\n    if (!editable()) return;\n" in session
+    and "    saved(settings_.set(option, value));\n" in session
+    and 'if (key == "disruptor.movie_filter" && hd_movies_enabled()) return;' in session
+    and "ImGui::BeginDisabled(disruptor::movies::enabled());" in menu,
     "the launcher must not write settings while the game runs and must read them again after it",
 )
 require(

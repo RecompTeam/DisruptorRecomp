@@ -436,6 +436,36 @@ def bundled_mods(build: Path) -> dict[str, Path]:
     return found
 
 
+def hd_codec_source_name(platform: Platform) -> str:
+    return f"{PACKAGE_ID}-{platform.channel}-hd-codec-sources.tar"
+
+
+def hd_codec_files(build: Path, platform: Platform) -> dict[str, Path]:
+    """Only the separately built playback libraries and their notices may join the game package."""
+    folder = build / "hd-codec"
+    if not folder.exists():
+        return {}
+    binaries = (
+        ("DisruptorMovieDecoder.dll", "avcodec-63.dll", "avformat-63.dll", "avutil-61.dll", "swscale-10.dll")
+        if platform.name == "windows"
+        else (
+            "libDisruptorMovieDecoder.so",
+            "libavcodec.so.63",
+            "libavformat.so.63",
+            "libavutil.so.61",
+            "libswscale.so.10",
+        )
+    )
+    names = (*binaries, "FFmpeg-LGPL-2.1.txt", "dav1d-LICENSE.txt", "SOURCES.txt")
+    if not (build / "hd-codec-sources.tar").is_file():
+        raise SystemExit("The HD decoder needs its corresponding source archive. Run tools/build_hd_codec.sh")
+    if any(not (folder / name).is_file() for name in names):
+        raise SystemExit(f"The {platform.name} HD decoder is incomplete")
+    for name in binaries:
+        check_executable(name, (folder / name).read_bytes(), platform)
+    return {f"hd-codec/{name}": folder / name for name in names}
+
+
 def payload_of(build: Path, version: str, zstd_license: Path, platform: Platform) -> dict[str, bytes]:
     """The program's files by their place in the installed folder."""
     game, launcher = (f"{name}{platform.executable_suffix}" for name in ("DisruptorRecompiled", "DisruptorLauncher"))
@@ -466,6 +496,7 @@ def payload_of(build: Path, version: str, zstd_license: Path, platform: Platform
         "licenses/LZMA-LICENSE.txt": lzma_license(build),
         "licenses/Zstd-LICENSE.txt": zstd_license,
         **bundled_mods(build),
+        **hd_codec_files(build, platform),
     }
     payload = {name: path.read_bytes() for name, path in files.items()}
     if len(payload["bios/openbios.bin"]) != 524288:
@@ -507,6 +538,12 @@ def payload_of(build: Path, version: str, zstd_license: Path, platform: Platform
         b"Full license texts are in licenses/ and bios/. Game assets are not\n"
         b"included; supply your own supported Disruptor disc image.\n"
     )
+    if any(name.startswith("hd-codec/") for name in payload):
+        payload["THIRD_PARTY_NOTICES.md"] += (
+            "\nHD movies use FFmpeg (LGPL 2.1 or later) and dav1d (BSD-2-Clause). "
+            "See hd-codec/ for the notices. The exact corresponding source is available as "
+            f"{hd_codec_source_name(platform)} alongside this release.\n"
+        ).encode()
     commit = source_commit()
     payload["VERSION.txt"] = f"{version}\nSource commit: {commit}\n".encode()
     payload["MANIFEST.json"] = (
@@ -620,10 +657,16 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
     check_ci(repository, commit)
     packages = work / "packages"
     players = [packages / name for name in platform.player_files]
+    source_name = hd_codec_source_name(platform)
+    if source_name in record["files"]:
+        players.append(packages / source_name)
     signed = sign(work, players, version, commit, record["started"], platform.channel)
     print(f"Signed {len(players)} files as {SIGNER}")
     ours = published_names(
-        platform.channel, list(platform.player_files), packed_names(version, platform), [item.name for item in signed]
+        platform.channel,
+        [item.name for item in players],
+        packed_names(version, platform),
+        [item.name for item in signed],
     )
     made_now = {item.name for item in signed}
     uploads = [str(packages / name) for name in sorted(ours) if name in record["files"] or name in made_now]
@@ -702,6 +745,8 @@ def main() -> None:
     stage.mkdir(parents=True)
     packages.mkdir()
     payload = payload_of(build, args.version, args.zstd_license, platform)
+    if any(name.startswith("hd-codec/") for name in payload):
+        shutil.copyfile(build / "hd-codec-sources.tar", packages / hd_codec_source_name(platform))
     if carrying := [name for name, data in payload.items() if b"Start a mission" in data]:
         raise SystemExit(f"Developer tools in the release: {carrying}")
     for name, data in payload.items():

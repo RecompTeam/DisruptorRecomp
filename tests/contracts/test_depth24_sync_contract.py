@@ -90,7 +90,8 @@ require(
     and "s_sw_hold_valid = 0;" in body(main, "static bool upload_software_scanout(")
     and "return SDL_UpdateTexture(sdl_texture, &source, pixels, pitch)"
     in body(main, "static bool upload_software_scanout(")
-    and main.index("if (!upload_software_scanout(src, sdl_pixel_buf)) return ep;")
+    and "const uint32_t *present_pixels = hd_pixels ? hd_pixels : sdl_pixel_buf;" in main
+    and main.index("if (!upload_software_scanout(src, present_pixels)) return ep;")
     < main.index("if (!draw_software_scanout(src, dst, movie_area)) return ep;")
     < main.index("s_sw_hold_valid = 1;", main.index("if (!draw_software_scanout(src, dst, movie_area)) return ep;"))
     and "di, buf, w, (uint32_t)g_video_depth24_trailing_margin, movie_area ? &picture_width : nullptr);" in main,

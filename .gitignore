@@ -35,6 +35,7 @@ starvation_dump.jsonl
 *.png
 !docs/images/*.png
 !/src/game/render/assets/archive-terminal.png
+!/tests/fixtures/hd_intro/*.png
 *.zip
 *.7z
 *.exe

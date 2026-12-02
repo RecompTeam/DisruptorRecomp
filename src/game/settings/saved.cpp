@@ -496,6 +496,10 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
             s.movie_fill = toml::find<bool>(d, "movie_fill");
             s.has_movie_fill = true;
         });
+        if (d.contains("hd_movies")) try_get([&]{
+            s.hd_movies = toml::find<bool>(d, "hd_movies");
+            s.has_hd_movies = true;
+        });
         /* The switch movie_filter replaced: off keeps the movies as they are, on takes the filter's default. */
         if (d.contains("smooth_movies") && !d.contains("movie_filter")) try_get([&]{
             if (!toml::find<bool>(d, "smooth_movies")) {
@@ -584,7 +588,7 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
         s.has_perspective_textures || s.has_frame_unlock ||
         s.has_ambient_occlusion || s.has_occlusion_reach || s.has_occlusion_strength || s.has_smooth_fade ||
         s.has_multisampling || s.has_sample_shading || s.has_downscale_averaging || s.has_edge_smoothing ||
-        s.has_gap_filling || s.has_depth_sorted_world || s.has_facing_sprites || s.has_sprite_depth_read || s.has_movie_filter || s.has_movie_fill || s.has_draw_distance || s.has_fog_shape || s.has_texture_filtering || s.has_diagnostic_view || s.has_detailed_logging ||
+        s.has_gap_filling || s.has_depth_sorted_world || s.has_facing_sprites || s.has_sprite_depth_read || s.has_movie_filter || s.has_movie_fill || s.has_hd_movies || s.has_draw_distance || s.has_fog_shape || s.has_texture_filtering || s.has_diagnostic_view || s.has_detailed_logging ||
         s.has_language_discs || s.has_mute_in_background || s.has_achievements || s.has_bass_cut ||
         s.has_music_volume || s.has_sound_volume || s.has_camera_sway ||
         s.has_achievements_encore || s.has_achievements_unofficial || s.has_achievements_popups || s.has_achievements_progress || s.has_achievements_sound || s.has_achievements_popup_time || s.has_achievements_corner ||
@@ -793,6 +797,8 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
             f << "air_shots = " << s.air_shots << "\n";
         if (s.has_movie_fill)
             f << "movie_fill = " << (s.movie_fill ? "true" : "false") << "\n";
+        if (s.has_hd_movies)
+            f << "hd_movies = " << (s.hd_movies ? "true" : "false") << "\n";
         if (s.has_movie_filter && s.movie_filter >= 0 && s.movie_filter < kDisruptorMovieFilterCount)
             f << "movie_filter = " << quoted(kDisruptorMovieFilters[s.movie_filter]) << "\n";
         if (s.has_draw_distance &&

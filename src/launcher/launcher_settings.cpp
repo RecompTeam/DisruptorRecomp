@@ -78,6 +78,7 @@ constexpr Placement placed[] = {
     {"disruptor.vibration", Page::controls},
     {"disruptor.movie_filter", Page::movies},
     {"disruptor.movie_fill", Page::movies},
+    {"disruptor.hd_movies", Page::movies},
     {"audio.master_volume", Page::audio},
     {"disruptor.music_volume", Page::audio},
     {"disruptor.sound_volume", Page::audio},

@@ -685,7 +685,8 @@ int run_window(const Arguments& arguments, Updater& updater, Activity& activity,
         std::uint64_t shown_activity = 0;
         while (running) {
             SDL_Event event;
-            const bool working = session.busy() || session.achievements().busy() || updater.busy() || view.redraw();
+            const bool working = session.busy() || session.achievements().busy() ||
+                                 session.movie_downloads().status().busy() || updater.busy() || view.redraw();
             const bool awake = working || was_working || SDL_GetTicks() < lively_until;
             const bool received = SDL_WaitEventTimeout(&event, awake ? 16 : 250);
             if (received) {

@@ -8,6 +8,7 @@
 #include "startup_log.h"
 #include "game/settings/game_mark.h"
 #include "game/settings/user_folder.h"
+#include "game/movies/codec_library.h"
 
 #include <cwchar>
 #include <exception>
@@ -309,6 +310,7 @@ void Session::finish_earlier(Earlier& earlier) {
 }
 
 void Session::launch(const std::optional<RegionDisc>& language) {
+    movie_downloads_.pause();
     try {
         game_ = std::make_unique<GameProcess>(program_, data_, verified_, language);
         first_frame_ = {};
@@ -349,6 +351,7 @@ void Session::watch_other_game() {
     if (game_ || game_probe_.marked() == other_game_) return;
     other_game_ = !other_game_;
     if (other_game_) {
+        movie_downloads_.pause();
         say(running_text({}));
         return;
     }
@@ -437,8 +440,26 @@ void Session::reset_page(Page page) {
     if (editable()) saved(settings_.reset(page), L"The settings on this page are those of a new installation again");
 }
 
+void Session::visit_movies() {
+    if (!movie_codec_available_) {
+        try {
+            const movies::CodecLibrary codec(program_);
+            movie_codec_available_ = codec.api() != nullptr;
+        } catch (const std::exception&) { movie_codec_available_ = false; }
+    }
+    if (movie_codec_available()) movie_downloads_.visit();
+}
+
+bool Session::hd_movies_enabled() const {
+    return movie_codec_available() && movie_downloads_.status().installed &&
+        settings_.shown(*find_option("disruptor.hd_movies")) != 0;
+}
+
 void Session::set(const Option& option, int value) {
     if (!editable()) return;
+    const std::string_view key(option.key);
+    if (key == "disruptor.movie_filter" && hd_movies_enabled()) return;
+    if (key == "disruptor.hd_movies" && value && (!movie_codec_available() || !movie_downloads_.status().installed)) return;
     saved(settings_.set(option, value));
     // A change of scheme carries the keys along where they are the other scheme's own layout.
     if (std::string_view(option.key) != "disruptor.modern_controls") return;
@@ -502,6 +523,7 @@ bool Session::save_pads() {
 }
 
 bool Session::close() {
+    movie_downloads_.pause();
     if (!busy_) return true;
     closing_ = true;
     cancelled_ = true;

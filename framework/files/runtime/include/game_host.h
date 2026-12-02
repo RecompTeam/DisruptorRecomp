@@ -79,6 +79,18 @@ int psx_game_audio_group_voice(unsigned voice, uint32_t sample_address);
 int psx_game_smooth_movies(void);
 /* Nonzero when a movie's active scanout should cover the visible window. */
 int psx_game_movie_fill(void);
+typedef struct PsxHdIntroFrame {
+    const uint32_t *pixels;
+    int width, height;
+} PsxHdIntroFrame;
+/* Optional external still, already shaded by the game's current transition. Borrowed until the next game frame. */
+int psx_game_hd_intro_frame(PsxHdIntroFrame *frame);
+typedef struct PsxHdMovieFrame {
+    PsxHdIntroFrame frame;
+    int picture_y, picture_height;
+} PsxHdMovieFrame;
+/* The decoded frame at the guest's current movie position, inside a 4:3 canvas. */
+int psx_game_hd_movie_frame(PsxHdMovieFrame *frame);
 /* Nonzero when the four-cornered polygon whose command sits at `command_address` is the game's second copy of the one
  * before it, grown outwards. Then each corner's source address and source word are those of the first copy's corner. */
 int psx_game_grown_quad_sources(uint32_t command_address, const uint32_t *packet, uint32_t source_address[4],

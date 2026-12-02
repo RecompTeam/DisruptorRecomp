@@ -20,6 +20,7 @@
 #include "game/settings/retail_options.h"
 #include "game/render/far_rendering.h"
 #include "game/render/movie_smoothing.h"
+#include "game/movies/runtime.h"
 #include "game/frame/frame_rate.h"
 #include "game/session/capsule.h"
 #include "game/session/diagnostics.h"

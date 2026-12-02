@@ -424,8 +424,8 @@ void placements() {
             "Enhancements opens with 60 FPS gameplay and In-between frames");
     require(at("disruptor.camera_sway") == at("disruptor.draw_distance") + 1,
             "Camera sway follows Draw distance");
-    require(movies == std::vector<std::string_view>{"disruptor.movie_filter", "disruptor.movie_fill"},
-            "Movies holds the filter and screen filling controls");
+    require(movies == std::vector<std::string_view>{"disruptor.movie_filter", "disruptor.movie_fill", "disruptor.hd_movies"},
+            "Movies holds the filter, screen filling and optional HD pack controls");
     require(experimental == std::vector<std::string_view>{"disruptor.field_of_view", "disruptor.shot_lights",
                                                            "disruptor.dynamic_shadows", "disruptor.selection_wheels"},
             "Experimental shows the player controls with Weapon and psionic wheels last");
@@ -655,8 +655,11 @@ void reset_to_new(const fs::path& folder) {
             "the original audio levels and the Off sway mode survive a different page's reset");
     const Option& movie_filter = option("disruptor.movie_filter");
     const Option& movie_fill = option("disruptor.movie_fill");
-    require(settings.set(movie_filter, 0) && settings.set(movie_fill, 0) && settings.reset(Page::movies) &&
+    const Option& hd_movies = option("disruptor.hd_movies");
+    require(settings.set(movie_filter, 0) && settings.set(movie_fill, 0) && settings.set(hd_movies, 1) &&
+                settings.shown(movie_filter) == 0 && settings.shown(hd_movies) == 1 && settings.reset(Page::movies) &&
                 settings.shown(movie_filter) == movie_filter.initial && settings.shown(movie_fill) == movie_fill.initial &&
+                settings.shown(hd_movies) == 0 &&
                 settings.shown(sway) == 2 && settings.shown(option("audio.master_volume")) == 30,
             "resetting Movies restores the playback defaults and preserves camera sway and audio");
     for (const auto& row : layout())

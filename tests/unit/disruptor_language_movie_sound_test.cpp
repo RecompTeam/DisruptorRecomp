@@ -65,6 +65,20 @@ extern "C" int disruptor_language_disc_sound_start(uint32_t movie) {
 static unsigned g_movie_frames = 0;
 extern "C" void gpu_depth24_note_movie_frame(void) { ++g_movie_frames; }
 
+namespace {
+int g_hd_intro_slot = -1;
+uint8_t g_hd_intro_fade = 0;
+}
+
+namespace disruptor::movies {
+void intro(unsigned slot, uint8_t fade) {
+    g_hd_intro_slot = static_cast<int>(slot);
+    g_hd_intro_fade = fade;
+}
+void movie(unsigned, uint32_t) { g_hd_intro_slot = -1; }
+void clear() { g_hd_intro_slot = -1; }
+}
+
 #include "../../src/game/language/language_movie_sound.cpp"
 
 namespace disruptor::diagnostics {
@@ -303,13 +317,25 @@ int main() {
 
     CPUState logo{};
     logo.gpr[31] = 0x80020B6Cu;
+    logo.gpr[19] = 0xA0u;
     g_hook(&logo, g_hooked_at);
     expect(g_movie_frames == notes + 1, "the opening copyright text keeps its own framing");
+    expect(g_hd_intro_slot == 0 && g_hd_intro_fade == 0xA0u, "the HD still receives the native transition value");
     for (const uint32_t studio : {1u, 2u}) {
         logo.gpr[17] = studio;
         g_hook(&logo, g_hooked_at);
     }
     expect(g_movie_frames == notes + 3, "both studio logos use the 24-bit movie framing");
+    expect(g_hd_intro_slot == 2, "the current external still follows the active slot");
+    (void)after_vsync(kElsewhere, 0xFFFFFFFFu, 0, 1);
+    expect(g_hd_intro_slot == 2, "a timing query between displayed frames leaves the still active");
+    (void)after_vsync(kShown, 0, 3, 1);
+    expect(g_hd_intro_slot == -1, "a movie clears the previous HD still");
+    g_hook(&logo, g_hooked_at);
+    g_ls_mode = 1;
+    g_hook(&logo, g_hooked_at);
+    expect(g_hd_intro_slot == -1, "lockstep cannot leave a host-only still active");
+    g_ls_mode = 0;
 
     for (int which = 0; which < 4; ++which) {
         g_netplay = which == 0;

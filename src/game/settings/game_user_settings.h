@@ -97,6 +97,7 @@ struct GameUserSettings {
     bool has_sprite_depth_read = false; bool sprite_depth_read = true;  // no menu entry: a way out on a driver that misreads
     bool has_movie_filter = false; int movie_filter = 1;  // an index into kDisruptorMovieFilters
     bool has_movie_fill = false; bool movie_fill = true;
+    bool has_hd_movies = false; bool hd_movies = false;
     bool has_detailed_logging = false; bool detailed_logging = false;
     bool has_draw_distance = false; int draw_distance = 100;  // percent of the game's own, one of kDisruptorDrawDistances
     bool has_fog_shape = false; int fog_shape = 0;  // an index into kDisruptorFogShapes

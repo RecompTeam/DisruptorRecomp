@@ -12,6 +12,7 @@
  */
 
 #include "game/language/language.h"
+#include "game/movies/runtime.h"
 #include "game/session/diagnostics.h"
 
 #include "cpu_state.h"
@@ -35,6 +36,7 @@ constexpr int kStarted = 21;                    /* $s5: the player sets 0 when a
 constexpr uint32_t kHeld = 2u;
 constexpr int kWait = 4;
 constexpr int kLogoIndex = 17;                 /* $s1: copyright, Universal, Insomniac */
+constexpr int kLogoFade = 19;                  /* $s3: the current still-image attenuation */
 constexpr int kReturn = 31;
 constexpr uint32_t kVBlanks = 0x8005B920u;  /* libetc's VBlank count, what VSync(-1) returns */
 constexpr uint32_t kMostVBlanks = 30u;      /* a movie frame comes every 2 or 3: a hold this old means the player left */
@@ -155,6 +157,12 @@ void vsync_entry(CPUState *cpu, uint32_t) {
     if (g_holding && psx_mod_read_word(kVBlanks) - g_held_at > kMostVBlanks) g_holding = false;
     if (cpu->gpr[kWait] != 0u) return;
     const uint32_t return_address = cpu->gpr[kReturn];
+    if (return_address == kLogoFrameShown && active())
+        disruptor::movies::intro(cpu->gpr[kLogoIndex], static_cast<uint8_t>(cpu->gpr[kLogoFade]));
+    else if (return_address == kFrameShown && active())
+        disruptor::movies::movie(psx_mod_read_word(kMovie), psx_mod_read_word(kFrameNumber));
+    else
+        disruptor::movies::clear();
     if (return_address == kLogoFrameShown && (cpu->gpr[kLogoIndex] == 1u || cpu->gpr[kLogoIndex] == 2u))
         gpu_depth24_note_movie_frame();
     if (return_address != kFrameShown) return;

@@ -16,6 +16,7 @@
 #include "game/render/archive_terminal.h"
 #include "game/render/ddgi_level.h"
 #include "game/render/movie_smoothing.h"
+#include "game/movies/runtime.h"
 #include "game/session/capsule.h"
 #include "game/session/diagnostics.h"
 #include "game/session/state_screen.h"
@@ -127,6 +128,7 @@ void psx_game_settings_defaults(PSXRecompV4::UserSettings &settings) {
 
 bool psx_game_settings_loaded(const PSXRecompV4::UserSettings &settings) {
     disruptor_diagnostics_configure(settings.has_detailed_logging && settings.detailed_logging);
+    disruptor::movies::enable(settings.has_hd_movies && settings.hd_movies);
     (void)psx_host_audio_set_mute_in_background(settings.has_mute_in_background && settings.mute_in_background);
     disruptor_bass_cut_set(settings.has_bass_cut ? settings.bass_cut : PSXRecompV4::kDisruptorBassCutDefault);
     disruptor_achievements_configure(!settings.has_achievements || settings.achievements);
@@ -285,6 +287,7 @@ int psx_game_fast_boot_forced(void) {
 int psx_game_states_configured(void) { return disruptor_language_settle(); }
 
 void psx_game_state_loaded(void) {
+    disruptor::movies::clear();
     disruptor::retail_options::state_loaded();
     disruptor::sticks::set_movement({});
     disruptor::gamepad::stop_vibration();

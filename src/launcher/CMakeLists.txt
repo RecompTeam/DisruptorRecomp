@@ -64,6 +64,7 @@ target_compile_definitions(disruptor-launcher-config PUBLIC
 
 # A language disc is checked with the game's own layout code.
 disruptor_achievements_library(disruptor-achievements-launcher STATIC_RUNTIME)
+disruptor_media_library(disruptor-movies-launcher STATIC_RUNTIME)
 
 add_library(disruptor-launcher-model STATIC
     achievements_account.cpp
@@ -209,12 +210,19 @@ target_link_libraries(disruptor-launcher-imgui PUBLIC ${DISRUPTOR_LAUNCHER_SDL_L
 target_compile_features(disruptor-launcher-imgui PUBLIC cxx_std_20)
 
 add_executable(disruptor-launcher WIN32
-    main.cpp session.cpp game_process.cpp view.cpp activity.cpp update_flow.cpp state_upgrade.cpp art.cpp)
+    main.cpp session.cpp game_process.cpp view.cpp activity.cpp update_flow.cpp state_upgrade.cpp art.cpp
+    movie_downloads.cpp movie_http.cpp)
 set_target_properties(disruptor-launcher PROPERTIES
     OUTPUT_NAME DisruptorLauncher
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_link_libraries(disruptor-launcher PRIVATE
-    disruptor-launcher-model disruptor-launcher-imgui ${DISRUPTOR_LAUNCHER_SDL_LIBRARY} $<$<BOOL:${WIN32}>:shell32 dwmapi>)
+    disruptor-launcher-model disruptor-movies-launcher disruptor-launcher-imgui ${DISRUPTOR_LAUNCHER_SDL_LIBRARY}
+    $<$<BOOL:${WIN32}>:shell32 dwmapi winhttp>)
+target_compile_definitions(disruptor-launcher PRIVATE "DISRUPTOR_HD_CATALOG_URL=\"${DISRUPTOR_HD_CATALOG_URL}\"")
+if(DISRUPTOR_DEV_TOOLS)
+    target_compile_definitions(disruptor-launcher PRIVATE DISRUPTOR_HD_PACK_DEV_CATALOG=1)
+endif()
+disruptor_stage_hd_codec(disruptor-launcher)
 target_include_directories(disruptor-launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_dependencies(disruptor-launcher disruptor-build-version)
 file(GLOB DISRUPTOR_LAUNCHER_ASSETS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/*")

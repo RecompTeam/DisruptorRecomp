@@ -124,6 +124,7 @@ private:
     // The Troubleshooting page's steps to a bug report, what a report holds and the button that makes one.
     void report_steps(bool first = false);
     void rows();
+    void movie_pack_row(const Option& option);
     // One setting: its name, hints and control on the right, one of depth 1 or 2 indented under the row it needs.
     void setting_row(const Option& option, float control, int depth);
     void key_table();

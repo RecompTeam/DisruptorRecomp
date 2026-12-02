@@ -7,6 +7,7 @@
 #include "pad_bindings.h"
 #include "launcher_flow.h"
 #include "launcher_settings.h"
+#include "movie_downloads.h"
 #include "player_files.h"
 #include "startup_log.h"
 #include "state_upgrade.h"
@@ -70,6 +71,10 @@ public:
     bool store_keys(const KeyLayout& undo, const settings::PickKeys& picks, const KeyLayout& undo_second);
     PadBindings& pads() { return pads_; }
     AchievementsAccount& achievements() { return achievements_; }
+    movies::MovieDownloads& movie_downloads() { return movie_downloads_; }
+    void visit_movies();
+    bool movie_codec_available() const { return movie_codec_available_.value_or(false); }
+    bool hd_movies_enabled() const;
     bool save_pads();
     // True when the window may close now. A running task is cancelled first, and closed() turns true when it ends.
     bool close();
@@ -126,6 +131,8 @@ private:
     KeyBindings keys_{data_ / "keybinds.ini"};
     PadBindings pads_{data_ / "input.ini"};
     AchievementsAccount achievements_{data_};
+    movies::MovieDownloads movie_downloads_{data_, movies::configured_movie_catalog()};
+    std::optional<bool> movie_codec_available_;
     Activity& activity_;
     SettingsFile settings_;
     std::thread worker_;

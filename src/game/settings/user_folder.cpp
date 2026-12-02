@@ -344,6 +344,12 @@ fs::path in_user_folder(const fs::path& name) {
     return state.user.empty() ? name : state.user / name;
 }
 
+fs::path program_folder() {
+    Prepared& state = prepared();
+    std::scoped_lock lock(state.mutex);
+    return state.program;
+}
+
 fs::path own_or_shipped(const fs::path& name) {
     Prepared& state = prepared();
     std::scoped_lock lock(state.mutex);

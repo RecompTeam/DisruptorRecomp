@@ -296,6 +296,9 @@ constexpr Option option_list[] = {
     toggle<&Settings::has_movie_fill, &Settings::movie_fill>(
         "disruptor.movie_fill", "Fill the screen", 1,
         "Scale movies to fill the window while keeping their proportions\nEdges may be cropped"),
+    toggle<&Settings::has_hd_movies, &Settings::hd_movies>(
+        "disruptor.hd_movies", "HD movies", 0,
+        "Use the optional high-resolution movie pack"),
     toggle<&Settings::has_ambient_occlusion, &Settings::ambient_occlusion>(
         "disruptor.ambient_occlusion", "Ambient occlusion", 0,
         "Shades corners and the floor under things", needs_geometry),
