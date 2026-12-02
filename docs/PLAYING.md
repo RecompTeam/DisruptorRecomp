@@ -347,16 +347,19 @@ shots and hits on a gamepad that supports vibration.
   **Achievements** is below **Play**.
 - **Controls** has **Mouse**, **Gamepad** and **Keybindings**. **Keybindings**
   includes action bindings and direct weapon and psionic keys.
-- In the game, press **Backquote** to open Settings. Movie options are under
-  **Enhancements** and **Detailed logging** is under **Debug**. Edit key and
-  gamepad bindings in the launcher.
+- In the game, choose **Options → Open settings** from the main menu or the
+  pause menu, or press **Backquote**. Movie options are under
+  **Enhancements** and **Detailed logging** is under **Debug**. Gamepad
+  navigation in Settings is not supported yet. Edit key and gamepad bindings
+  in the launcher.
 
 A change is saved to `settings.toml` in the folder of your files at once. A
 change in the launcher applies the next time the game starts. The launcher's
 pages are locked while the game runs.
 
-The launcher shows what a setting does under its name, the game under the
-pointer. One that needs another setting says which, and stays grey until that
+The launcher shows what a setting does under its name. Hover over a question
+mark for more details. In the game, move the pointer over a setting for its
+description. One that needs another setting says which, and stays grey until that
 one is on. It keeps its own value meanwhile. A setting that is on can always
 be switched off.
 **Reset this page...** at the foot of a launcher page returns the settings
@@ -409,13 +412,13 @@ In the launcher, this page covers frame rate, picture, shading and startup.
 | Group | Settings | At first |
 | --- | --- | --- |
 | Frame rate | **60 FPS gameplay** | On |
-| Frame rate | **In-between frames** and their rate | Off |
+| Frame rate | **In-between frames** and their rate | On (60 FPS) |
 | Picture | **Fog shape** and **Draw distance** | Original |
 | Picture | **Camera sway** | Light |
 | Picture | **Anti-aliasing (MSAA / SSAA)** | Off |
 | Picture | **Texture filtering** | Nearest (original) |
 | Picture | **Sprites face the camera** | Off |
-| Shading | **Ambient occlusion**, its reach and strength | Off |
+| Shading | **Ambient occlusion**, its reach and strength | On |
 | Startup | **Skip the logos and the title movie** | Off |
 
 Geometry correction, perspective-correct textures, gap filling, depth sorting
@@ -456,6 +459,17 @@ Open **Movies** in the launcher or **Enhancements** in the game's settings.
   grain. Original shows every source pixel as a square.
 - **Fill the screen** starts on. It fills the window while keeping the movie's
   proportions and can crop the edges.
+- **HD movies** is an optional download managed on the launcher's Movies
+  page. Choose **Download**, then enable the switch. The pack includes 15
+  movies at 1080p and three upgraded opening logos.
+- One download serves the English, French, German and Japanese discs.
+  Your disc supplies the original audio. Movies without a matching HD
+  replacement play as usual.
+- Downloads can be paused and resumed, including after closing the launcher.
+  You can play while a download is paused. Use **Check for updates** to look
+  for a new pack or remove the pack to reclaim its space.
+- HD movies can be enabled or disabled only in the launcher. Movie filter
+  is unavailable while HD movies are active. Fill the screen still applies.
 
 ### Experimental
 
@@ -464,7 +478,8 @@ Open **Experimental** in the launcher or in the game's settings.
 - **Field of view** goes from 81° to 103°, measured at 4:3. It starts at the
   original 90°. Raise it to see more at the sides.
 - **Dynamic shadows** adds shadows from level lights, including sunlight and
-  moonlight where available. Enemies, bodies and pickups cast shadows.
+  moonlight where available. Enemies, bodies and pickups cast shadows. Set
+  `sun_lighting = false` under `[disruptor]` in `settings.toml` to turn off sunlight and moonlight while keeping other dynamic shadows.
 - **Light from shots and blasts** lights nearby surfaces as shots fly, hit or
   explode. Some of that light bounces onto nearby surfaces.
 
@@ -534,6 +549,9 @@ not cut alike. With a language disc the twelve slots live in a folder of
 their own, `saves/German` for the German disc. The slots are empty after a
 change of language and come back when you return to it. Memory card saves do
 not depend on the language.
+
+Replay capsules also belong to their recorded disc language. Select that
+language in the launcher before loading a capsule.
 
 ## RetroAchievements
 

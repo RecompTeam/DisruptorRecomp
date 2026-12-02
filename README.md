@@ -31,7 +31,7 @@
 2. Drop your **Disruptor (USA, SLUS-00224)** disc image on the launcher it opens
 3. Press **Play**
 
-For Steam and other game managers, see [launch options and data folders](docs/PLAYING.md#launch-from-steam-or-another-game-manager).
+For Steam and other game managers, see [launch options and data folders](docs/PLAYING.md#launch-from-steam-or-another-game-manager)
 
 Bring your own disc image, with French, German and Japanese discs supported under **Disc & language**
 
@@ -72,7 +72,7 @@ Bring your own disc image, with French, German and Japanese discs supported unde
     <td valign="top">
       <a href="docs/images/achievements.png"><img src="docs/images/achievements.png" alt="The Achievements page" width="400"></a><br>
       <b>Achievements</b><br>
-      Sign in to RetroAchievements, choose how unlocks show
+      RetroAchievements sign-in and notifications
     </td>
     <td valign="top">
       <a href="docs/images/audio.png"><img src="docs/images/audio.png" alt="The Audio page" width="400"></a><br>
@@ -103,13 +103,13 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | | Aspect ratio | 4:3 | 16:9, 21:9, 32:9 or the window's shape |
 | | Dynamic resolution | Off | Adjusts internal resolution to match the frame budget |
 | **Enhancements** | 60 FPS gameplay | On | Runs gameplay at up to 60 FPS |
-| | In-between frames | Off | Adds frames for smoother motion, up to 320 FPS |
+| | In-between frames | On (60 FPS) | Adds frames for smoother motion, up to 320 FPS |
 | | Draw distance | Original | 1.25x draws the world a quarter farther |
 | | Camera sway | Light | Choose Normal, Light or Off for movement while walking |
 | | Anti-aliasing (MSAA / SSAA) | Off | Smoother edges |
 | | Texture filtering | Nearest (original) | Bilinear, Trilinear, Anisotropic or xBR filtering for the world and sprites |
 | | Sprites face the camera | Off | Enemies, pickups and shots stand in the world like cut-outs and face you |
-| | Ambient occlusion | Off | Shades corners and the floor beneath objects |
+| | Ambient occlusion | On | Shades corners and the floor beneath objects |
 | | Skip the logos and the title movie | Off | Skips the boot intro, also available from the arrow beside Play |
 | **Controls** | Control scheme | Modern | WASD and the mouse, or the original keys |
 | | Mouse turning | On | Turns the view smoothly with the mouse |
@@ -124,6 +124,7 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | | Controller vibration | Off | Feel shots and hits on a controller that supports vibration |
 | **Movies** | Movie filter | Smooth | Reduces compression blocks and grain |
 | | Fill the screen | On | Fills the window, keeping movie proportions and cropping where needed |
+| | HD movies | Off | Optional 1080p movies and upgraded opening logos |
 | **Audio** | Music volume and Sound volume | 5 each | Adjusts music and sound effects separately |
 | **Experimental** | Field of view | 90° | Horizontal angle from 81° to 103°, measured at 4:3 |
 | | Dynamic shadows | Off | Casts shadows from level lights, including sunlight and moonlight where available |

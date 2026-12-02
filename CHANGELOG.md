@@ -2,6 +2,51 @@
 
 What changed in each release. The launcher shows the section of its own version on its home page.
 
+## v0.20.0
+
+### HD movies
+
+- Optional 443.5 MB pack with 15 movies at 1080p and three upgraded opening logos
+- Download, enable, update or remove the pack from Movies in the launcher
+- Pause and resume downloads across launcher restarts
+- One pack for all four disc languages, with original disc audio and native-video fallback
+
+### Performance and display
+
+- Less CPU and GPU work during gameplay and In-between frames
+- More efficient dynamic lighting, audio mixing and disc reads
+- Lower launcher CPU usage while idle
+- In-between frames defaults to On at 60 FPS
+- Ambient occlusion defaults to On
+
+### Audio
+
+- Fixed excessive bass and clipping when several Drain pickups overlap
+- Music volume and Sound volume adjust music and effects independently
+- Fixed a music-loop fault that could leave the next mission silent
+- Removed duplicate volume controls from the pause menu
+
+### Settings and controls
+
+- One In-between frames row with an on/off switch and exact FPS entry from 30 to 320
+- Hover over question marks for graphics settings help and recommendations
+- Camera sway calls its original mode Original
+- Fixed mouse capture moving the camera during mission loading
+- Options in the main menu and pause menu opens in-game Settings
+- Save States remains visible when Settings is open over the pause menu
+
+### Level and picture fixes
+
+- Repaired the wall and ceiling around the final doorway in Training (Mission 1)
+- Fixed sky flashes on Triton (Mission 5) after leaving the pause menu
+
+### Saves and stability
+
+- Safer save and memory card writes, retaining existing previews and achievement progress if a replacement save fails
+- Reject replay capsules from a different disc language
+- Recovery from repeated slow NVIDIA VSync swaps without changing the saved setting
+- Troubleshooting reports no longer overwrite one another when created in the same second
+
 ## v0.19.0
 
 ### Experimental
