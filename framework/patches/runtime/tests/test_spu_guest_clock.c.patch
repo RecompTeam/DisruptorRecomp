@@ -1,0 +1,25 @@
+diff --git a/runtime/tests/test_spu_guest_clock.c b/runtime/tests/test_spu_guest_clock.c
+index 16c8e1fcfff20f762056bca339a9dda2b2a62e31..0f8d775ed6328b6e24916b7b80cdad2c5eb92e65 100644
+--- a/runtime/tests/test_spu_guest_clock.c
++++ b/runtime/tests/test_spu_guest_clock.c
+@@ -79,8 +79,9 @@
+     const uint32_t n = spu_snapshot_bytes();
+     uint8_t *snap = (uint8_t *)malloc(n);
+     spu_snapshot_write(snap);
+-    CHECK(spu_snapshot_len_ok(n) && spu_snapshot_len_ok(n - 4u) && !spu_snapshot_len_ok(n - 1u),
+-          "current and pre-clock snapshot lengths validate, others do not");
++    CHECK(spu_snapshot_len_ok(n) && spu_snapshot_len_ok(n - SPU_REPEAT_WIRE_BYTES) &&
++          spu_snapshot_len_ok(n - SPU_REPEAT_WIRE_BYTES - 4u) && !spu_snapshot_len_ok(n - 1u),
++          "current and both legacy snapshot lengths validate, others do not");
+ 
+     g_cycle = 768u * 5000u + 400u;               /* restored guest clock, same phase */
+     CHECK(spu_snapshot_read(snap, n) == 1, "snapshot with clock phase loads");
+@@ -94,7 +95,7 @@
+     CHECK(spu_output_available() == 1u, "phase carried: next sample lands on the boundary");
+ 
+     g_cycle = 768u * 9000u + 123u;
+-    CHECK(spu_snapshot_read(snap, n - 4u) == 1, "pre-clock snapshot loads (phase 0)");
++    CHECK(spu_snapshot_read(snap, n - SPU_REPEAT_WIRE_BYTES - 4u) == 1, "pre-clock snapshot loads (phase 0)");
+     spu_catch_up();
+     g_cycle += 767u;
+     spu_catch_up();

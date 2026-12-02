@@ -124,4 +124,5 @@ runtime/src/spu.c
 runtime/src/text_xlate.cpp
 runtime/src/traps.c
 runtime/src/ws_aspect_cone_math.c
+runtime/tests/test_spu_guest_clock.c
 runtime/tests/test_ws_aspect_cone_math.c

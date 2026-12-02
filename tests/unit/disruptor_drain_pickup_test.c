@@ -142,10 +142,10 @@ static void overlap_preserves_other_voices_and_state(void) {
     spu_render_block(restored, 64);
     CHECK(s_group_voices == 0xFFu);
     CHECK(memcmp(continued, restored, sizeof continued) == 0);
-    CHECK(spu_snapshot_read(normalized, snapshot_bytes - SPU_GROUP_WIRE_BYTES - 4u));
+    CHECK(spu_snapshot_read(normalized, snapshot_bytes - SPU_GROUP_WIRE_BYTES - SPU_REPEAT_WIRE_BYTES - 4u));
     spu_render_block(restored, 64);
     CHECK(memcmp(continued, restored, sizeof continued) == 0);
-    CHECK(spu_snapshot_read(normalized, snapshot_bytes - SPU_GROUP_WIRE_BYTES));
+    CHECK(spu_snapshot_read(normalized, snapshot_bytes - SPU_GROUP_WIRE_BYTES - SPU_REPEAT_WIRE_BYTES));
     spu_render_block(restored, 64);
     CHECK(s_group_voices == 0xFFu);
     CHECK(memcmp(continued, restored, sizeof continued) == 0);
@@ -258,7 +258,7 @@ static void legacy_group_is_rebuilt_before_guest_changes(void) {
     uint8_t *snapshot = malloc(bytes);
     CHECK(snapshot);
     spu_snapshot_write(snapshot);
-    CHECK(spu_snapshot_read(snapshot, bytes - SPU_GROUP_WIRE_BYTES));
+    CHECK(spu_snapshot_read(snapshot, bytes - SPU_GROUP_WIRE_BYTES - SPU_REPEAT_WIRE_BYTES));
     CHECK(s_group_rebuild);
     spu_snapshot_finish_restore();
     CHECK(!s_group_rebuild && s_group_voices == 3);
@@ -289,19 +289,24 @@ static void legacy_lengths_keep_private_voices_and_clock_phase(void) {
         int16_t expected_pcm[256], actual_pcm[256];
         spu_render_block(expected_pcm, 128);
         CHECK((expected_pcm[200] != 0) == (private_voice != 0));
-        const uint32_t lengths[] = {bytes, bytes - SPU_GROUP_WIRE_BYTES, bytes - SPU_GROUP_WIRE_BYTES - 4u};
-        for (unsigned format = 0; format < 3; ++format) {
+        const uint32_t lengths[] = {bytes, bytes - SPU_GROUP_WIRE_BYTES,
+            bytes - SPU_GROUP_WIRE_BYTES - SPU_REPEAT_WIRE_BYTES,
+            bytes - SPU_GROUP_WIRE_BYTES - SPU_REPEAT_WIRE_BYTES - 4u};
+        for (unsigned format = 0; format < 4; ++format) {
             CHECK(spu_private_voice_play(0, 1, different, 1));
             CHECK(spu_private_voice_play(1, 1, different, 3));
             int16_t changed_pcm[62];
             spu_render_block(changed_pcm, 31);
             CHECK(spu_private_voice_active() == 3u);
+            voices[22].repeat_control = SPU_REPEAT_MANUAL;
+            voices[23].repeat_control = SPU_REPEAT_FIRST;
             CHECK(spu_snapshot_validate(snapshot, lengths[format]));
             CHECK(spu_snapshot_read(snapshot, lengths[format]));
             spu_snapshot_finish_restore();
+            CHECK(voices[22].repeat_control == SPU_REPEAT_NORMAL && voices[23].repeat_control == SPU_REPEAT_NORMAL);
             CHECK(private_enabled == private_voice);
             CHECK(spu_private_voice_active() == private_voice);
-            CHECK(test_cycles - s_clock == (format == 2 ? 0u : 137u));
+            CHECK(test_cycles - s_clock == (format == 3 ? 0u : 137u));
             CHECK(spu_snapshot_bytes() == bytes);
             if (private_voice) {
                 spu_snapshot_write(restored);
@@ -345,6 +350,113 @@ static void grouped_volume_reaches_reverb_and_shadow_without_changing_capture(vo
     }
 }
 
+static void manual_repeat_survives_silent_decode_at_mission_change(void) {
+    enum { music_voice = 22, old_loop = EFFECT_ADDRESS + 0x40, voice_bit = 1u << music_voice,
+           repeat_register = 0x1F801C0Eu + 16u * music_voice };
+    int16_t pcm[256];
+    prepare();
+    voice(music_voice, 26, EFFECT_ADDRESS, 0x2000, 0x2000);
+    spu_ram[EFFECT_ADDRESS + 1] = 1;
+    memset(spu_ram + old_loop, 0, 48);
+    spu_ram[old_loop + 17] = 4;
+    spu_ram[old_loop + 33] = 3;
+    spu_regs[music_voice * 8u + 7u] = old_loop >> 3;
+    key_on(voice_bit);
+    spu_render_block(pcm, 32);
+    CHECK(!voices[music_voice].active && voices[music_voice].cur_addr == old_loop + 16u);
+    spu_write(repeat_register, PICKUP_ADDRESS >> 3);
+    CHECK(voices[music_voice].repeat_control == SPU_REPEAT_MANUAL);
+
+    const uint32_t bytes = spu_snapshot_bytes();
+    uint8_t *state = malloc(bytes);
+    CHECK(state);
+    spu_snapshot_write(state);
+    spu_render_block(pcm, 28);
+    CHECK(voices[music_voice].repeat_addr == PICKUP_ADDRESS);
+    CHECK(spu_regs[music_voice * 8u + 7u] == PICKUP_ADDRESS >> 3);
+    voices[music_voice].repeat_control = SPU_REPEAT_NORMAL;
+    CHECK(spu_snapshot_read(state, bytes));
+    CHECK(voices[music_voice].repeat_control == SPU_REPEAT_MANUAL);
+    spu_render_block(pcm, 28);
+    CHECK(voices[music_voice].repeat_addr == PICKUP_ADDRESS);
+
+    /* Music's circular buffer has repeat/end markers, but no required loop-start header. */
+    spu_ram[PICKUP_ADDRESS + 1] = 2;
+    spu_write(0x1F801C06u + 16u * music_voice, PICKUP_ADDRESS >> 3);
+    key_on(voice_bit);
+    CHECK(voices[music_voice].repeat_control == SPU_REPEAT_FIRST);
+    spu_render_block(pcm, 128);
+    CHECK(voices[music_voice].active && voices[music_voice].repeat_addr == PICKUP_ADDRESS);
+    CHECK(voices[music_voice].cur_addr >= PICKUP_ADDRESS && voices[music_voice].cur_addr <= PICKUP_ADDRESS + 32u);
+    int music_nonzero = 0;
+    for (unsigned index = 2u * 60u; index < 256; ++index) music_nonzero |= pcm[index] != 0;
+    CHECK(music_nonzero);
+
+    const uint32_t mask_at = bytes - SPU_GROUP_WIRE_BYTES - SPU_REPEAT_WIRE_BYTES;
+    state[mask_at + 3] = 0x80;
+    CHECK(!spu_snapshot_validate(state, bytes) && !spu_snapshot_read(state, bytes));
+    state[mask_at + 3] = 0;
+    state[mask_at + 7] = 1;
+    CHECK(!spu_snapshot_validate(state, bytes) && !spu_snapshot_read(state, bytes));
+    state[mask_at + 7] = 0;
+    memcpy(state + mask_at + 4u, state + mask_at, 4u);
+    CHECK(!spu_snapshot_validate(state, bytes) && !spu_snapshot_read(state, bytes));
+    memset(state + mask_at + 4u, 0, 4u);
+    memmove(state + mask_at, state + mask_at + SPU_REPEAT_WIRE_BYTES, SPU_GROUP_WIRE_BYTES);
+    CHECK(spu_snapshot_validate(state, bytes - SPU_REPEAT_WIRE_BYTES));
+    voices[music_voice].repeat_control = SPU_REPEAT_MANUAL;
+    voices[23].repeat_control = SPU_REPEAT_FIRST;
+    CHECK(spu_snapshot_read(state, bytes - SPU_REPEAT_WIRE_BYTES) &&
+          voices[music_voice].repeat_control == SPU_REPEAT_NORMAL && voices[23].repeat_control == SPU_REPEAT_NORMAL);
+    free(state);
+}
+
+static void first_block_can_still_set_repeat(void) {
+    enum { music_voice = 22, voice_bit = 1u << music_voice,
+           repeat_register = 0x1F801C0Eu + 16u * music_voice };
+    int16_t pcm[64];
+    prepare();
+    voice(music_voice, 26, EFFECT_ADDRESS, 0x2000, 0x2000);
+    spu_ram[EFFECT_ADDRESS + 17] = 4;
+    key_on(voice_bit);
+    /* START can change immediately after KEYON without changing the pending fetch. */
+    spu_write(0x1F801C06u + 16u * music_voice, PICKUP_ADDRESS >> 3);
+    spu_write(repeat_register, PICKUP_ADDRESS >> 3);
+    CHECK(voices[music_voice].repeat_control == SPU_REPEAT_FIRST);
+    const uint32_t bytes = spu_snapshot_bytes();
+    uint8_t *state = malloc(bytes);
+    CHECK(state);
+    spu_snapshot_write(state);
+    voices[music_voice].repeat_control = SPU_REPEAT_NORMAL;
+    CHECK(spu_snapshot_read(state, bytes) && voices[music_voice].repeat_control == SPU_REPEAT_FIRST);
+    free(state);
+    spu_render_block(pcm, 1);
+    CHECK(voices[music_voice].repeat_addr == EFFECT_ADDRESS && voices[music_voice].repeat_control == SPU_REPEAT_NORMAL);
+    spu_write(repeat_register, PICKUP_ADDRESS >> 3);
+    CHECK(voices[music_voice].repeat_control == SPU_REPEAT_MANUAL);
+    spu_render_block(pcm, 28);
+    CHECK(voices[music_voice].repeat_addr == PICKUP_ADDRESS);
+}
+
+static void slow_attack_and_a_new_start_do_not_reopen_the_first_block(void) {
+    enum { music_voice = 22, voice_bit = 1u << music_voice,
+           repeat_register = 0x1F801C0Eu + 16u * music_voice };
+    int16_t pcm[64];
+    prepare();
+    voice(music_voice, 26, EFFECT_ADDRESS, 0x2000, 0x2000);
+    spu_regs[music_voice * 8u + 4u] = 0x7F0Fu;
+    spu_ram[EFFECT_ADDRESS + 17] = 4;
+    key_on(voice_bit);
+    spu_render_block(pcm, 28);
+    CHECK(voices[music_voice].adsr_phase == ADSR_ATTACK && !voices[music_voice].env_level &&
+          voices[music_voice].sample_idx >= SPU_BLOCK_SAMPLES && voices[music_voice].repeat_control == SPU_REPEAT_NORMAL);
+    spu_write(0x1F801C06u + 16u * music_voice, voices[music_voice].cur_addr >> 3);
+    spu_write(repeat_register, PICKUP_ADDRESS >> 3);
+    CHECK(voices[music_voice].repeat_control == SPU_REPEAT_MANUAL);
+    spu_render_block(pcm, 1);
+    CHECK(voices[music_voice].repeat_addr == PICKUP_ADDRESS);
+}
+
 int main(void) {
     classification_and_single_pickup();
     overlap_preserves_other_voices_and_state();
@@ -354,6 +466,9 @@ int main(void) {
     legacy_group_is_rebuilt_before_guest_changes();
     legacy_lengths_keep_private_voices_and_clock_phase();
     grouped_volume_reaches_reverb_and_shadow_without_changing_capture();
+    manual_repeat_survives_silent_decode_at_mission_change();
+    first_block_can_still_set_repeat();
+    slow_attack_and_a_new_start_do_not_reopen_the_first_block();
     puts("Drain pickup mixing: PASS");
     return 0;
 }
