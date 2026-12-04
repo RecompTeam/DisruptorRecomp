@@ -811,7 +811,7 @@ def add_to_release(
     shown = subprocess.run(
         ["gh", "release", "view", version, "--repo", repository, "--json", "body,targetCommitish,isDraft,assets"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     if shown.returncode != 0:
@@ -823,7 +823,7 @@ def add_to_release(
         verify_windows_draft(work, repository, version, commit, release["assets"]) if release["isDraft"] else None
     )
     body = with_install(release["body"].replace("\r\n", "\n"), platform)
-    (work / "body.md").write_text(body, encoding="utf-8")
+    (work / "body.md").write_text(body, encoding="utf-8", newline="\n")
     # A publish run again after a failure replaces what it uploaded and finishes the text.
     subprocess.run(["gh", "release", "upload", version, "--repo", repository, "--clobber", *uploads], check=True)
     if windows_digests is not None:
@@ -1048,7 +1048,7 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
     if platform.name == "linux":
         add_to_release(work, repository, version, commit, platform, uploads)
         return
-    (work / "body.md").write_text(release_body(text), encoding="utf-8")
+    (work / "body.md").write_text(release_body(text), encoding="utf-8", newline="\n")
     if remote_tag_commit(version) is not None:
         raise SystemExit(f"{version} is tagged on GitHub already: the release would not be this build's commit")
     existing = subprocess.run(

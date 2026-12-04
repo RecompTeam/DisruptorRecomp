@@ -182,6 +182,31 @@ require(
     "so is one with a section after Install, where Linux's lines would land in the wrong section",
 )
 
+with tempfile.TemporaryDirectory() as folder:
+    work = Path(folder)
+    original = package_release.release_body("15 movies at 1920 × 1080\n")
+    reply = json.dumps(
+        {"body": original, "targetCommitish": "abc123", "isDraft": True, "assets": []}, ensure_ascii=False
+    ).encode("utf-8")
+
+    def release_command(arguments, **options):
+        if arguments[:3] == ["gh", "release", "view"]:
+            # A Windows legacy code page would interpret the UTF-8 multiplication sign as two characters.
+            return subprocess.CompletedProcess(arguments, 0, reply.decode(options.get("encoding", "cp1252")), "")
+        return subprocess.CompletedProcess(arguments, 0)
+
+    with (
+        patch.object(package_release.subprocess, "run", side_effect=release_command),
+        patch.object(package_release, "verify_windows_draft", return_value={}),
+        patch.object(package_release, "verify_draft_assets"),
+        patch.object(package_release, "remote_tag_commit", return_value=None),
+    ):
+        package_release.add_to_release(work, "RecompTeam/DisruptorRecomp", newest, "abc123", linux, ["app"])
+    require(
+        (work / "body.md").read_bytes() == package_release.with_install(original, linux).encode("utf-8"),
+        "adding the Linux files retains Unicode release text and writes single LF line endings",
+    )
+
 
 def payload_unpacks_bundled_mods() -> bool:
     """Whether payload_of's file table unpacks bundled_mods(build) into itself, read from the code and not its text."""
