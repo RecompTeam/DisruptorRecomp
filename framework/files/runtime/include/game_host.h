@@ -35,7 +35,16 @@ const char *psx_game_session_problem(int netplay);
 /* Nonzero asks for a boot without the BIOS animation whatever the settings say. */
 int psx_game_fast_boot_forced(void);
 uint64_t psx_game_crosshair_snapshot(void);
+uint64_t psx_game_crosshair_present_snapshot(int display_y);
+uint64_t psx_game_crosshair_scale_snapshot(uint64_t snapshot, int picture_width, int picture_height, int drawable_height);
+void psx_game_crosshair_use_snapshot(uint64_t snapshot, int active);
 uint64_t psx_game_take_drawn_crosshair(void);
+/* Optional visual query over precise opaque world triangles, with no gameplay writes. */
+extern int psx_game_impact_active;
+void psx_game_impact_begin_list(void);
+void psx_game_impact_end_list(void);
+void psx_game_impact_begin_band(int top);
+void psx_game_impact_triangle(uint32_t sequence, uint64_t a, uint64_t b, uint64_t c, int top, int bottom, double yaw);
 enum { PSX_ROOFTOPS_SKY = -4 };
 enum { PSX_FACTORY_SMOKE_CYCLE = 1024 };
 int psx_game_enhanced_skyboxes(void);

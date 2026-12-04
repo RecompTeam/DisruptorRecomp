@@ -2,6 +2,7 @@
 #include "game/frame/stock_frames.h"
 #include "game/render/archive_terminal.h"
 #include "game/render/ddgi_level.h"
+#include "game/render/impact_indicator.h"
 #include "gpu_ddgi.h"
 #include "gpu.h"
 #include "gpu_render.h"
@@ -55,9 +56,13 @@ void camera_offset(int32_t offset[3]) {
     offset[2] = static_cast<int32_t>(psx_mod_read_word(kCameraZ));
 }
 
-void world_draw(CPUState *, uint32_t) {
+extern "C" int disruptor_draw_band_top(uint32_t context);
+
+void world_draw(CPUState *cpu, uint32_t) {
     gpu_temporal_sprites_begin_frame();
     gte_pose_begin();
+    if (disruptor::impact_indicator::enabled())
+        disruptor::impact_indicator::begin_pose(gte_pose_current_sequence(), cpu ? disruptor_draw_band_top(cpu->gpr[4]) : -1);
     const uint8_t mission = psx_mod_read_byte(kMission);
     const uint8_t loaded_mission = psx_mod_read_byte(kLoadedMission);
     const bool loaded = mission == loaded_mission;

@@ -91,6 +91,7 @@ require(
     and "        const bool pointing = disruptor_menu_pointing() != 0 || password_hint_shown() || state_browser_shown();\n"
     "        const bool crosshair = disruptor_mouse_crosshair_shown() != 0;\n"
     "        if (crosshair && !achievements && !pointing && !disruptor_capsule_notice()) return crosshair_apart();\n"
+    "        if (crosshair) take_crosshair();\n"
     "        return disruptor_capsule_notice() || achievements || pointing || crosshair ? PSX_HOST_UI_VISIBLE | PSX_HOST_UI_LAYER : 0u;\n"
     in menu
     and "    if (!g_menu.open) {\n"
@@ -412,10 +413,10 @@ require(
     and "s_shown_meta[s_shown_count].script = script;" in renderer
     and "    const uint64_t cycle = rth_replaying() ? s_rthx_cycle : psx_get_cycle_count();\n" in renderer
     and renderer.count("        const uint64_t cycle = psx_get_cycle_count();\n") == 2
-    and "        if (rth_rec_call(RTH_PRESENT_VRAM, v, 11)) {\n"
+    and "        if (rth_rec_call(RTH_PRESENT_VRAM, v, 13)) {\n"
     "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
     in renderer
-    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 13)) {\n"
+    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 15)) {\n"
     "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
     in renderer
     and "        s_rthx_cycle = (uint64_t)(uint32_t)v[9] | (uint64_t)(uint32_t)v[10] << 32;\n" in temporal_thread

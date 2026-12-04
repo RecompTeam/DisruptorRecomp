@@ -35,7 +35,7 @@ require(
 )
 require(
     "    if (rth_record_mode()) {" in renderer[renderer.index("void gl_renderer_present_wide_or_vram(") :][:500]
-    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 13)) {\n"
+    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 15)) {\n"
     "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
     in renderer
     and "        gl_renderer_present_vram(canonical_x, disp_y, w, h, linear, force_4_3);\n" in renderer,

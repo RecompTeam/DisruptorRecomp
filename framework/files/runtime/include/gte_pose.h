@@ -18,6 +18,7 @@ typedef struct GteCameraPose {
     uint32_t sequence; /* 0: no pose */
 } GteCameraPose;
 void gte_pose_begin(void);
+uint32_t gte_pose_current_sequence(void);
 void gte_set_pose_offset_reader(void (*reader)(int32_t offset[3]));
 int gte_pose_get(uint32_t sequence, GteCameraPose *pose);
 

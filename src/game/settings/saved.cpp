@@ -146,6 +146,10 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
                 s.has_crosshair_opacity = true;
             }
         });
+        if (d.contains("impact_indicator")) try_get([&]{
+            s.impact_indicator = toml::find<bool>(d, "impact_indicator");
+            s.has_impact_indicator = true;
+        });
         if (d.contains("separate_vertical_speed")) try_get([&]{
             s.separate_vertical_speed = toml::find<bool>(d, "separate_vertical_speed");
             s.has_separate_vertical_speed = true;
@@ -584,7 +588,7 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
         s.has_horizontal_sensitivity || s.has_invert_horizontal ||
         s.has_vertical_look || s.has_vertical_sensitivity ||
         s.has_invert_vertical || s.has_auto_aim || s.has_crosshair || s.has_crosshair_shape || s.has_crosshair_size ||
-        s.has_crosshair_colour || s.has_crosshair_opacity || s.has_separate_vertical_speed ||
+        s.has_crosshair_colour || s.has_crosshair_opacity || s.has_impact_indicator || s.has_separate_vertical_speed ||
         s.has_stick_layout || s.has_look_speed || s.has_look_deadzone || s.has_invert_look || s.has_analog_movement || s.has_vibration ||
         s.has_field_of_view || s.has_probe_lighting || s.has_probe_strength ||
         s.has_dynamic_shadows || s.has_shadow_strength || s.has_shadow_fill || s.has_shadow_underneath ||
@@ -662,6 +666,8 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
             f << "crosshair_colour = " << quoted(kDisruptorCrosshairColours[s.crosshair_colour]) << "\n";
         if (s.has_crosshair_opacity && s.crosshair_opacity >= 20 && s.crosshair_opacity <= 100)
             f << "crosshair_opacity = " << s.crosshair_opacity << "\n";
+        if (s.has_impact_indicator)
+            f << "impact_indicator = " << (s.impact_indicator ? "true" : "false") << "\n";
         if (s.has_separate_vertical_speed)
             f << "separate_vertical_speed = " << (s.separate_vertical_speed ? "true" : "false") << "\n";
         if (s.has_stick_layout && s.stick_layout >= 0 && s.stick_layout < kDisruptorStickLayoutCount)

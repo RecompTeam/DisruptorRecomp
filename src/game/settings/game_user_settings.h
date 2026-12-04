@@ -54,6 +54,7 @@ struct GameUserSettings {
     bool has_crosshair_size = false; int crosshair_size = kDisruptorCrosshairSizeDefault;  // percent of the plain dot
     bool has_crosshair_colour = false; int crosshair_colour = 0;  // an index into kDisruptorCrosshairColours
     bool has_crosshair_opacity = false; int crosshair_opacity = 90;
+    bool has_impact_indicator = false; bool impact_indicator = false;
     bool has_separate_vertical_speed = false; bool separate_vertical_speed = false;
     bool has_stick_layout = false; int stick_layout = 1;     // an index into kDisruptorStickLayouts
     bool has_look_speed = false; int look_speed = 100;       // percent of the D-pad's turn at a full push

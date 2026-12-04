@@ -416,7 +416,7 @@ void placements() {
         {"disruptor.horizontal_sensitivity", 1}, {"disruptor.mouse_wheel_switching", 0}, {"disruptor.vertical_look", 0}, {"disruptor.invert_vertical", 1},
         {"disruptor.separate_vertical_speed", 1}, {"disruptor.vertical_sensitivity", 1}, {"disruptor.auto_aim", 1},
         {"disruptor.crosshair", 1}, {"disruptor.crosshair_shape", 2}, {"disruptor.crosshair_size", 2},
-        {"disruptor.crosshair_colour", 2}, {"disruptor.crosshair_opacity", 2}};
+        {"disruptor.crosshair_colour", 2}, {"disruptor.crosshair_opacity", 2}, {"disruptor.impact_indicator", 2}};
     for (std::size_t index = 0; index < std::size(mouse_look); ++index)
         require(aim_row + index < rows.size() && rows[aim_row + index].key == mouse_look[index].first &&
                     rows[aim_row + index].depth == mouse_look[index].second,
@@ -901,6 +901,7 @@ void defaults_filled(const fs::path& folder) {
     require(filled.has_ambient_occlusion && filled.ambient_occlusion, "ambient occlusion starts enabled in the game");
     require(filled.has_enhanced_skyboxes && filled.enhanced_skyboxes, "skyboxes start enhanced in the game");
     require(filled.has_mouse_wheel_switching && filled.mouse_wheel_switching, "mouse wheel switching starts enabled");
+    require(filled.has_impact_indicator && !filled.impact_indicator, "impact indicator starts disabled");
     require(!filled.probe_lighting && !filled.dynamic_shadows && !filled.shot_lights && !filled.sun_lighting && !filled.air_light,
             "experimental lighting starts disabled");
     require(filled.probe_strength == 100 && filled.shadow_strength == 180 && filled.shadow_fill == 50 &&

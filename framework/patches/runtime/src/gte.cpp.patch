@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gte.cpp b/runtime/src/gte.cpp
-index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b8a80d7d7 100644
+index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9ca162724 100644
 --- a/runtime/src/gte.cpp
 +++ b/runtime/src/gte.cpp
 @@ -7,6 +7,9 @@
@@ -1035,7 +1035,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
  }
  
  /* Frame generation's vertex sources ([video] frame_generation,
-@@ -636,9 +1502,61 @@
+@@ -636,9 +1502,63 @@
  // un-squashed while suppress is active; nearer props keep the squash. Threshold
  // tuned live via the ws_far_threshold TCP cmd; SZ stats below characterize the
  // driver's depth range so the split is set from data, not a guess.
@@ -1076,6 +1076,8 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
 +    s_pose_open = 1;
 +}
 +
++extern "C" uint32_t gte_pose_current_sequence(void) { return s_pose_sequence; }
++
 +extern "C" int gte_pose_get(uint32_t sequence, GteCameraPose *pose) {
 +    if (!sequence || !pose || s_poses[sequence & 7u].sequence != sequence) return 0;
 +    *pose = s_poses[sequence & 7u];
@@ -1099,7 +1101,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
  extern "C" void gte_ws_set_far_threshold(int t) { s_ws_far_threshold = t; }
  extern "C" int  gte_ws_get_far_threshold(void) { return (int)s_ws_far_threshold; }
  /* SZ stats observed while suppress is active (one frame window, reset on read). */
-@@ -1172,13 +2090,13 @@
+@@ -1172,13 +2092,13 @@
      /* Horizontal factor applied to xterm below, for the exact-projection
       * shadow (pgxp_project_precise) to apply the same one. */
      int64_t x_num = 1, x_den = 1;
@@ -1115,7 +1117,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
          /* Depth-gated: un-squash only FAR geometry (the backdrop); keep near
           * props squashed so they stay aligned. Record SZ stats for tuning. */
          int32_t sz = gte->SZ[3];
-@@ -1187,7 +2105,7 @@
+@@ -1187,7 +2107,7 @@
              if (sz > s_ws_sz_max) s_ws_sz_max = sz;
              s_ws_sz_n++;
          }
@@ -1124,7 +1126,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
              do_squash = false;
              if (!s_gte_replay_sandbox) s_ws_sz_far++;
          }
-@@ -1214,6 +2132,7 @@
+@@ -1214,6 +2134,7 @@
          }
      }
      dome_probe_note(gte->SZ[3]);   /* locate the dome draw fn (far-vertex tally) */
@@ -1132,7 +1134,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
      if (!s_gte_replay_sandbox) {   /* projection of the latest 3D draw, for post effects (u_proj) */
          s_postfx_projection.publish(gte->H,gte->OFX,gte->OFY);
      }
-@@ -1260,6 +2179,63 @@
+@@ -1260,6 +2181,63 @@
      int64_t sx = sx16 >> 16;
      int64_t sy = sy16 >> 16;
      gte->push_sxy(sx, sy);
@@ -1196,7 +1198,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
      gpu_ws_note_gte_sxy((int16_t)(gte->SXY[2] & 0xFFFF),
                          (int16_t)((uint32_t)gte->SXY[2] >> 16));
      if (!s_gte_replay_sandbox) {
-@@ -2446,6 +3422,8 @@
+@@ -2446,6 +3424,8 @@
      }
  }
  
@@ -1205,7 +1207,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
  static void gte_execute_impl(CPUState* cpu, uint32_t cmd, bool charge_latency) {
      using namespace PSXRecomp::GTE;
      uint32_t original_transform[8];
-@@ -2459,9 +3437,16 @@
+@@ -2459,9 +3439,16 @@
  #endif
  
      GTEState gte;
@@ -1225,7 +1227,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
      /* GTE-activity gameplay detector ([widescreen] gte_game_mode): note every
       * perspective projection so gpu.c can stamp real 3D frames as gameplay
       * (no-op unless the game opts in — early-out on the config flag). */
-@@ -2488,7 +3473,12 @@
+@@ -2488,7 +3475,12 @@
      if (func == 0x11) gte_intpl_record(&gte, intpl_pre_ir, intpl_pre_fc);
  #endif
  
@@ -1239,7 +1241,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
      if (intermediate) std::memcpy(cpu->gte_ctrl, original_transform, sizeof original_transform);
  
  #ifndef PSX_NO_DEBUG_TOOLS
-@@ -2806,7 +3796,7 @@
+@@ -2806,7 +3798,7 @@
   * these keep the historical test entry points working over it. */
  extern "C" void gte_test_set_precise_valid_mask(uint32_t mask) {
      for (uint32_t i = 0; i < 4; ++i)
@@ -1248,7 +1250,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
  }
  
  extern "C" uint32_t gte_test_get_precise_valid_mask(void) {
-@@ -2821,7 +3811,7 @@
+@@ -2821,7 +3813,7 @@
  
  extern "C" void gte_test_set_timeline_generations(uint32_t precision,
                                                      uint32_t geometry) {
@@ -1257,7 +1259,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
      PSXRecomp::GTE::s_geom_generation = geometry;
  }
  
-@@ -2838,7 +3828,17 @@
+@@ -2838,7 +3830,17 @@
                                                      int32_t x16,
                                                      int32_t y16,
                                                      uint16_t z) {
@@ -1276,7 +1278,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..e86c1ea08e4f83f424d1efa0198d257b
  }
  
  extern "C" void gte_test_get_precise_projection(uint32_t index,
-@@ -2847,7 +3847,37 @@
+@@ -2847,7 +3849,37 @@
                                                    int32_t* y16,
                                                    uint16_t* z,
                                                    uint8_t* valid) {

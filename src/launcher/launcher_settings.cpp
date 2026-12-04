@@ -72,6 +72,7 @@ constexpr Placement placed[] = {
     {"disruptor.crosshair_size", Page::controls, nullptr, 2},
     {"disruptor.crosshair_colour", Page::controls, nullptr, 2},
     {"disruptor.crosshair_opacity", Page::controls, nullptr, 2},
+    {"disruptor.impact_indicator", Page::controls, nullptr, 2},
     {"disruptor.stick_layout", Page::controls, "Gamepad"},
     {"disruptor.look_speed", Page::controls, nullptr, 1},
     {"disruptor.look_deadzone", Page::controls, nullptr, 1},

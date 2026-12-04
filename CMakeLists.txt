@@ -48,6 +48,7 @@ set(DISRUPTOR_EXTRA_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/backdrop_tiles.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/sky_grower.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/sky_art.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/impact_indicator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/billboard_aspect.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/session/capsule.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/game/session/cheats.cpp"
@@ -572,6 +573,8 @@ disruptor_unit_test(disruptor_sky_extension tests/unit/disruptor_sky_extension_t
 disruptor_unit_test(disruptor_sky_art tests/unit/disruptor_sky_art_test.cpp INCLUDES src RUNTIME_HEADERS
     SOURCES src/game/render/sky_art.cpp src/game/render/sky_grower.cpp ${DISRUPTOR_SKY_SOURCES})
 target_link_libraries(disruptor-sky-art-test PRIVATE Threads::Threads)
+disruptor_unit_test(disruptor_impact_indicator tests/unit/disruptor_impact_indicator_test.cpp INCLUDES src RUNTIME_HEADERS
+    SOURCES src/game/render/impact_indicator.cpp)
 disruptor_unit_test(disruptor_misplaced_riser tests/unit/disruptor_misplaced_riser_test.cpp INCLUDES src)
 disruptor_unit_test(disruptor_near_split tests/unit/disruptor_near_split_test.cpp INCLUDES src)
 disruptor_unit_test(disruptor_marked_corners tests/unit/disruptor_marked_corners_test.cpp INCLUDES src)

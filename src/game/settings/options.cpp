@@ -404,6 +404,9 @@ constexpr Option option_list[] = {
     slider("disruptor.crosshair_opacity", "Crosshair opacity", 90, "", 20, 100, Unit::percent,
            saved<&Settings::has_crosshair_opacity>, read<&Settings::crosshair_opacity>,
            write<&Settings::has_crosshair_opacity, &Settings::crosshair_opacity>, needs_crosshair),
+    toggle<&Settings::has_impact_indicator, &Settings::impact_indicator>(
+        "disruptor.impact_indicator", "Impact indicator", 0,
+        "Shows where shots are expected to hit\nWith Auto-aim off", needs_crosshair),
     slider("controller.deadzone", "Stick dead zone", 37,
            "How far the moving stick goes before it counts\nRaise it if you walk or turn without touching the stick", 0, 90,
            Unit::percent, saved<&Settings::has_deadzone>, deadzone_percent, set_deadzone_percent),

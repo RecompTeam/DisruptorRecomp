@@ -123,7 +123,8 @@ void draw_controls_tab() {
     if (!dotted) ImGui::EndDisabled();
 
     const bool styled = applies("disruptor.crosshair_shape") && applies("disruptor.crosshair_size") &&
-                        applies("disruptor.crosshair_colour") && applies("disruptor.crosshair_opacity");
+                        applies("disruptor.crosshair_colour") && applies("disruptor.crosshair_opacity") &&
+                        applies("disruptor.impact_indicator");
     if (!styled) ImGui::BeginDisabled();
     ImGui::Indent();
     int shape = crosshair_shape(), size = crosshair_size(), colour = crosshair_colour(), opacity = crosshair_opacity();
@@ -140,6 +141,11 @@ void draw_controls_tab() {
     const bool faded = option_slider("disruptor.crosshair_opacity", &opacity);
     if (faded) mark("disruptor.crosshair_opacity", opacity);
     if (shaped || sized || coloured || faded) set_crosshair_style(shape, size, colour, opacity);
+    bool impact = impact_indicator::enabled();
+    if (option_toggle("disruptor.impact_indicator", &impact)) {
+        impact_indicator::set_enabled(impact);
+        mark("disruptor.impact_indicator", impact ? 1 : 0);
+    }
     ImGui::Unindent();
     if (!styled) ImGui::EndDisabled();
 

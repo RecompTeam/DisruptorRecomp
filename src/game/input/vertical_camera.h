@@ -22,6 +22,7 @@ int disruptor_field_of_view_get(void);
 void disruptor_vertical_camera_set_free_aim(int free_aim);
 
 double disruptor_vertical_camera_requested_pitch(void);
+double disruptor_vertical_camera_requested_slope(void);
 double disruptor_vertical_camera_effective_pitch(void);
 int disruptor_vertical_camera_effective_center_y(void);
 double disruptor_vertical_camera_effective_slope(void);

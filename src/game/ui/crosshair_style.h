@@ -25,6 +25,39 @@ struct Style {
     int opacity = 90;
 };
 
+struct Impact {
+    float x = 0.0f, y = 0.0f; // offset in units of a height
+    bool visible = false;
+};
+
+// The cached layer is in drawable pixels; a letterboxed picture's offset needs its own vertical extent.
+[[nodiscard]] inline Impact in_drawable(Impact impact, int picture_width, int picture_height, int drawable_height) {
+    if (!impact.visible || picture_width <= 0 || picture_height <= 0 || drawable_height <= 0 || picture_height > drawable_height) return {};
+    const float half_width = static_cast<float>(picture_width) / (2.0f * picture_height);
+    if (!std::isfinite(impact.x) || !std::isfinite(impact.y) || std::abs(impact.x) >= half_width || std::abs(impact.y) >= 0.5f) return {};
+    const float scale = static_cast<float>(picture_height) / drawable_height;
+    impact.x *= scale;
+    impact.y *= scale;
+    return impact;
+}
+
+inline constexpr float kImpactUnits = 1024.0f;
+
+[[nodiscard]] inline std::uint64_t packed_impact(const Impact& impact) {
+    if (!impact.visible || !std::isfinite(impact.x) || !std::isfinite(impact.y) ||
+        std::abs(impact.x) >= 2.0f || std::abs(impact.y) >= 0.5f) return 0;
+    const auto encode = [](float value, int bias) {
+        return static_cast<std::uint64_t>(std::clamp(static_cast<int>(std::lround(value * kImpactUnits)) + bias, 0, 2 * bias - 1));
+    };
+    return (std::uint64_t{1} << 62) | (encode(impact.x, 2048) << 40) | (encode(impact.y, 512) << 52);
+}
+
+[[nodiscard]] inline Impact unpacked_impact(std::uint64_t word) {
+    if (!(word & (std::uint64_t{1} << 62))) return {};
+    return {(static_cast<int>((word >> 40) & 4095u) - 2048) / kImpactUnits,
+            (static_cast<int>((word >> 52) & 1023u) - 512) / kImpactUnits, true};
+}
+
 /* White, green, red, yellow, cyan: the launcher's list, in its order. */
 inline constexpr std::array<Rgba, kColourCount> kColours{{
     {255, 255, 255, 255}, {80, 255, 80, 255}, {255, 70, 60, 255}, {255, 230, 60, 255}, {70, 230, 255, 255}}};
@@ -39,10 +72,10 @@ inline constexpr std::array<Rgba, kColourCount> kColours{{
 }
 
 /* A style in one word another thread can take whole; 0 is no crosshair. */
-[[nodiscard]] inline std::uint64_t packed(const Style& asked) {
+[[nodiscard]] inline std::uint64_t packed(const Style& asked, const Impact& impact = {}) {
     const Style style = clamped(asked);
     return std::uint64_t{1} << 63 | static_cast<std::uint64_t>(style.shape) | static_cast<std::uint64_t>(style.size) << 8 |
-           static_cast<std::uint64_t>(style.colour) << 24 | static_cast<std::uint64_t>(style.opacity) << 32;
+           static_cast<std::uint64_t>(style.colour) << 24 | static_cast<std::uint64_t>(style.opacity) << 32 | packed_impact(impact);
 }
 
 [[nodiscard]] inline Style unpacked(std::uint64_t word) {

@@ -290,6 +290,9 @@ only while the keys are a scheme's own: keys you set yourself stay.
   the middle of the screen while you play. Its shape (a dot, a plus or a
   ring), size, colour and opacity are set under it, and the launcher shows
   how it will look. **Crosshair size** starts at 70%.
+- **Impact indicator**, off at first, adds a small ring where the central
+  shot is expected to meet a visible level surface with Auto-aim off. The
+  central crosshair stays still and the shots themselves are unchanged.
 - Speeds are shown as a multiple of the default speed, 1.0x.
 
 ### Gamepad

@@ -442,6 +442,7 @@ int on_sdl_event(void *, const SDL_Event *event) {
 }
 
 std::uint32_t crosshair_apart();
+void take_crosshair();
 
 uint32_t current_flags(void *) {
     if (disruptor_selection_wheel_open())
@@ -453,6 +454,7 @@ uint32_t current_flags(void *) {
         const bool pointing = disruptor_menu_pointing() != 0 || password_hint_shown() || state_browser_shown();
         const bool crosshair = disruptor_mouse_crosshair_shown() != 0;
         if (crosshair && !achievements && !pointing && !disruptor_capsule_notice()) return crosshair_apart();
+        if (crosshair) take_crosshair();
         return disruptor_capsule_notice() || achievements || pointing || crosshair ? PSX_HOST_UI_VISIBLE | PSX_HOST_UI_LAYER : 0u;
     }
     return PSX_HOST_UI_CAPTURE_KEYBOARD |
@@ -467,18 +469,49 @@ namespace {
 disruptor::crosshair::Style g_crosshair_style{.size = PSXRecompV4::kDisruptorCrosshairSizeDefault};
 std::atomic<std::uint64_t> g_crosshair_taken{0};  /* the crosshair as the game's thread last answered the flags for it */
 std::atomic<std::uint64_t> g_crosshair_drawn{0};
+thread_local std::uint64_t g_crosshair_presented = 0;
+thread_local bool g_crosshair_presenting = false;
+
+void take_crosshair() {
+    g_crosshair_taken.store(disruptor::crosshair::packed(g_crosshair_style), std::memory_order_release);
+}
+
+std::uint64_t present_crosshair(int display_y) {
+    if (!disruptor_mouse_crosshair_shown()) return 0;
+    const std::uint64_t base = g_crosshair_taken.load(std::memory_order_acquire);
+    if (!base || !impact_indicator::enabled()) return base;
+    const auto impact = impact_indicator::shown(display_y);
+    return disruptor::crosshair::packed(disruptor::crosshair::unpacked(base), impact);
+}
 
 /* The crosshair alone, taken on the game's thread: the render thread draws it and nothing that thread may be changing. */
 std::uint32_t crosshair_apart() {
     constexpr std::uint32_t kLayer = PSX_HOST_UI_VISIBLE | PSX_HOST_UI_LAYER;
     if (!g_menu.imgui_ready || disruptor_state_screen_hiding()) return kLayer;
-    g_crosshair_taken.store(disruptor::crosshair::packed(g_crosshair_style), std::memory_order_release);
+    take_crosshair();
     return kLayer | PSX_HOST_UI_APART;
 }
 }  // namespace
 
 extern "C" std::uint64_t psx_game_crosshair_snapshot(void) {
-    return g_crosshair_taken.load(std::memory_order_acquire);
+    return g_crosshair_presenting ? g_crosshair_presented : g_crosshair_taken.load(std::memory_order_acquire);
+}
+
+extern "C" std::uint64_t psx_game_crosshair_present_snapshot(int display_y) {
+    return present_crosshair(display_y);
+}
+
+extern "C" std::uint64_t psx_game_crosshair_scale_snapshot(std::uint64_t snapshot, int picture_width,
+                                                            int picture_height, int drawable_height) {
+    const auto impact = disruptor::crosshair::unpacked_impact(snapshot);
+    if (!impact.visible) return snapshot;
+    return disruptor::crosshair::packed(disruptor::crosshair::unpacked(snapshot),
+                                        disruptor::crosshair::in_drawable(impact, picture_width, picture_height, drawable_height));
+}
+
+extern "C" void psx_game_crosshair_use_snapshot(std::uint64_t snapshot, int active) {
+    g_crosshair_presented = snapshot;
+    g_crosshair_presenting = active != 0;
 }
 
 extern "C" std::uint64_t psx_game_take_drawn_crosshair(void) {
@@ -517,11 +550,20 @@ void draw_arrow_at(float x, float y, int width, int height) {
 
 namespace {
 
-/* Where shots go with Vertical mouse look: the picture's middle, the game's row 120 of 240. */
+void draw_impact_marker(ImDrawList *draw, ImVec2 middle, int width, int height,
+                        const disruptor::crosshair::Style &style, std::uint64_t snapshot) {
+    const auto impact = disruptor::crosshair::unpacked_impact(snapshot);
+    if (!impact.visible) return;
+    disruptor::crosshair::draw_impact(draw, middle, width, height, style, impact);
+}
+
+/* The fixed centre and optional estimate of the visible impact. */
 void draw_crosshair(int width, int height) {
     if (!disruptor_mouse_crosshair_shown()) return;
-    disruptor::crosshair::draw(ImGui::GetForegroundDrawList(), ImVec2(static_cast<float>(width) * 0.5f, static_cast<float>(height) * 0.5f),
-                               height, g_crosshair_style);
+    ImDrawList *draw = ImGui::GetForegroundDrawList();
+    const ImVec2 middle(static_cast<float>(width) * 0.5f, static_cast<float>(height) * 0.5f);
+    disruptor::crosshair::draw(draw, middle, height, g_crosshair_style);
+    draw_impact_marker(draw, middle, width, height, g_crosshair_style, psx_game_crosshair_snapshot());
 }
 
 /* A menu's arrow at the pointer. */
@@ -549,9 +591,13 @@ void end_frame() {
 void render_crosshair_apart(int width, int height) {
     begin_plain_frame(width, height);
     const std::uint64_t taken = psx_game_crosshair_snapshot();
-    if (taken)
-        disruptor::crosshair::draw(ImGui::GetForegroundDrawList(), ImVec2(static_cast<float>(width) * 0.5f, static_cast<float>(height) * 0.5f),
-                                   height, disruptor::crosshair::unpacked(taken));
+    if (taken) {
+        ImDrawList *draw = ImGui::GetForegroundDrawList();
+        const ImVec2 middle(static_cast<float>(width) * 0.5f, static_cast<float>(height) * 0.5f);
+        const auto style = disruptor::crosshair::unpacked(taken);
+        disruptor::crosshair::draw(draw, middle, height, style);
+        draw_impact_marker(draw, middle, width, height, style, taken);
+    }
     end_frame();
     g_crosshair_drawn.store(taken, std::memory_order_release);
 }

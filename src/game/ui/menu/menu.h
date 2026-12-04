@@ -56,6 +56,7 @@
 #include "gpu.h"
 #include "gpu_ddgi.h"
 #include "game/render/sky_lighting.h"
+#include "game/render/impact_indicator.h"
 #include "host_ui.h"
 #include "psx_keybinds.h"
 #include "psx_netplay.h"

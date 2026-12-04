@@ -390,6 +390,7 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
     if (settings.has_auto_aim) disruptor_mouse_set_auto_aim(settings.auto_aim ? 1 : 0);
     if (settings.has_crosshair) disruptor_mouse_set_crosshair(settings.crosshair ? 1 : 0);
     set_crosshair_style(settings.crosshair_shape, settings.crosshair_size, settings.crosshair_colour, settings.crosshair_opacity);
+    impact_indicator::set_enabled(settings.impact_indicator);
 
     /* A scheme set by the environment alone takes its layout for this run and leaves keybinds.ini as it is. */
     follow_scheme(disruptor_modern_controls_enabled() != 0, !env_override_present("PSX_DISRUPTOR_MODERN_CONTROLS"));
@@ -512,6 +513,7 @@ void apply_pending_preferences() {
     if (changed("disruptor.crosshair_shape") || changed("disruptor.crosshair_size") || changed("disruptor.crosshair_colour") ||
         changed("disruptor.crosshair_opacity"))
         set_crosshair_style(pending.crosshair_shape, pending.crosshair_size, pending.crosshair_colour, pending.crosshair_opacity);
+    if (changed("disruptor.impact_indicator")) impact_indicator::set_enabled(pending.impact_indicator);
     if (changed("disruptor.separate_vertical_speed"))
         disruptor_mouse_set_vertical_follows_horizontal(
             pending.separate_vertical_speed ? 0 : 1);

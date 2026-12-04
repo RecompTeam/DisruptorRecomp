@@ -58,6 +58,7 @@ manifest = read("framework/FILES.txt")
 host_ui = read("psxrecomp/runtime/include/host_ui.h") + read("psxrecomp/runtime/include/host_ui_flags.h")
 main_cpp = read("psxrecomp/runtime/src/main.cpp")
 gl = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
+gpu = read("psxrecomp/runtime/src/gpu.c")
 gte = read("psxrecomp/runtime/src/gte.cpp")
 menu = menu_text(ROOT)
 options = read("src/game/settings/options.cpp")
@@ -306,13 +307,25 @@ require(
     and "psx_host_ui_capture_flags" not in gl
     and "        if (crosshair && !achievements && !pointing && !disruptor_capsule_notice()) return crosshair_apart();\n"
     in menu
-    and "    g_crosshair_taken.store(disruptor::crosshair::packed(g_crosshair_style), std::memory_order_release);\n"
-    "    return kLayer | PSX_HOST_UI_APART;\n"
-    in menu
+    and "    take_crosshair();\n    return kLayer | PSX_HOST_UI_APART;\n" in menu
+    and "disruptor::crosshair::packed(g_crosshair_style)" in function_body(menu, "take_crosshair")
+    and "auto impact = impact_indicator::shown(display_y);" in function_body(menu, "present_crosshair")
+    and "disruptor::crosshair::in_drawable(impact, picture_width, picture_height, drawable_height)"
+    in function_body(menu, "psx_game_crosshair_scale_snapshot")
+    and "scale_present_crosshair(lw, lh, wh);" in function_body(gl, "gl_renderer_present_vram")
+    and "scale_present_crosshair(lw, lh, wh);" in function_body(gl, "gl_renderer_present_wide_fbo")
+    and "capture_crosshair_for_present(disp_y, ui)" in function_body(gl, "gl_renderer_present_vram")
+    and "capture_crosshair_for_present(disp_y, ui)" in function_body(gl, "gl_renderer_present_wide_or_vram")
+    and "s_rthx_crosshair = (uint64_t)(uint32_t)v[13] | (uint64_t)(uint32_t)v[14] << 32;" in render_thread
+    and "s_rthx_crosshair = (uint64_t)(uint32_t)v[11] | (uint64_t)(uint32_t)v[12] << 32;" in render_thread
+    and "psx_game_crosshair_use_snapshot(s_present_crosshair, s_present_crosshair_captured);"
+    in function_body(gl, "render_host_ui_for_swap")
+    and "psx_game_crosshair_use_snapshot(0, 0);" in function_body(gl, "render_host_ui_for_swap")
     and "    if (psx_host_ui_render_apart()) {\n        if (g_menu.imgui_ready) render_crosshair_apart(width, height);\n"
     "        return;\n    }\n"
     in function_body(menu, "render_gl")
     and "disruptor_mouse_crosshair_shown" not in function_body(menu, "render_crosshair_apart")
+    and "impact_indicator::shown(" not in function_body(menu, "render_crosshair_apart")
     and menu.count('gl_renderer_render_thread_sync("menu")') == 2
     and gl.count("    if (rth_record_mode() && !psx_host_ui_allows_render_thread(psx_host_ui_gl_flags()))\n") == 3
     and gl.count("!ctx_ui_flags() && !s_ui_drawn) {\n") == 2
@@ -325,6 +338,27 @@ for present_name in ("gl_renderer_present_vram", "gl_renderer_present_wide_fbo")
         "    if (interp_pair) {\n        interp_layer_update(ww, wh);\n" in function_body(gl, present_name),
         f"{present_name} keeps the layer when the presenter shows its pictures",
     )
+    require(
+        "s_present_crosshair_captured = 1;" in function_body(gl, present_name),
+        f"{present_name} binds the UI to its captured crosshair",
+    )
+for present_name in ("gl_renderer_present", "gl_renderer_present_blank"):
+    require(
+        "s_present_crosshair_captured = 0;" in function_body(gl, present_name),
+        f"{present_name} keeps the original static crosshair when there is no captured display band",
+    )
+require(
+    "psx_game_impact_begin_list();" in function_body(gpu, "gpu_ws_begin_linked_list")
+    and "psx_game_impact_end_list();" in function_body(gpu, "gpu_ws_end_linked_list")
+    and "impact_note_draw_band((int)dst_y);" in function_body(gpu, "gp0_exec_fill_rect")
+    and "impact_note_draw_band((int)draw_area_top);" in function_body(gpu, "gp0_execute_command")
+    and "impact_note_draw_band(" not in function_body(gpu, "gp0_exec_draw_area_br"),
+    "impact frames follow real draw commands within a GPU list, not changes to its draw area alone",
+)
+require(
+    "!ws_frame_kinds.in_list || s_impact_noted_band != band" in function_body(gpu, "impact_note_draw_band"),
+    "band deduplication in the GPU is scoped to a list, not independent direct draws",
+)
 presenter = function_body(gl, "interp_present")
 submission = function_body(gl, "interp_submit_picture")
 require(
@@ -1034,7 +1068,7 @@ fixed_light_amounts = {
     "disruptor.shot_light_strength",
 }
 require(
-    len(shared_keys) == 89
+    len(shared_keys) == 90
     and staged_keys
     == shared_keys
     - legacy_light_offsets
@@ -1246,7 +1280,7 @@ told = set(re.findall(r'key == "([\w.]+)"', function_body(menu, "prerequisite_on
 require(
     RULE in options
     and LIVE in menu
-    and len(needing) == 49
+    and len(needing) == 50
     and needing["disruptor.field_of_view"] == ["disruptor.geometry_correction"]
     and needing["disruptor.high_precision_camera"] == ["disruptor.mouse_aim", "disruptor.geometry_correction"]
     and asked
@@ -1282,7 +1316,7 @@ def greyed_by_own_rule(source: str, key: str) -> bool:
 
 greyed = asked - {"video.frame_interpolation"}
 require(
-    len(greyed) == 35
+    len(greyed) == 36
     and all(greyed_by_own_rule(menu, key) for key in greyed)
     and not greyed_by_own_rule(
         menu.replace("    if (!fog_applies) ImGui::BeginDisabled();\n", "    if (false) ImGui::BeginDisabled();\n"),

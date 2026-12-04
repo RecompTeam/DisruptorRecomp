@@ -112,6 +112,8 @@ int main() {
         written.crosshair_colour = 4;
         written.has_crosshair_opacity = true;
         written.crosshair_opacity = 35;
+        written.has_impact_indicator = true;
+        written.impact_indicator = true;
         written.has_high_precision_camera = true;
         written.high_precision_camera = true;
         written.has_geometry_correction = true;
@@ -267,6 +269,7 @@ int main() {
                     loaded.has_crosshair && loaded.crosshair && loaded.has_crosshair_shape && loaded.crosshair_shape == 2 &&
                     loaded.has_crosshair_size && loaded.crosshair_size == 175 && loaded.has_crosshair_colour &&
                     loaded.crosshair_colour == 4 && loaded.has_crosshair_opacity && loaded.crosshair_opacity == 35 &&
+                    loaded.has_impact_indicator && loaded.impact_indicator &&
                     loaded.has_high_precision_camera &&
                     loaded.high_precision_camera &&
                     loaded.has_geometry_correction &&

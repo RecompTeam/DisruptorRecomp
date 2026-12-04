@@ -29,6 +29,7 @@
 #include "game/settings/user_folder.h"
 #include "game/render/precision_routes.h"
 #include "game/render/sky_grower.h"
+#include "game/render/impact_indicator.h"
 #include "gpu.h"
 #include "host_ui.h"
 #include "host_osd.h"
@@ -72,8 +73,10 @@ static constexpr std::string_view frame_pipeline = "704b844b0e41685f6383304663bb
 static constexpr std::string_view drain_audio_pipeline = "198cbc4ad18127a860cb9dadc37776736f9e1de235be35eba02f4d913ed57f8e";
 // Native GPU-list planning adds no serialized state. Only these full execution identities share save slots.
 static constexpr std::string_view native_list_pipeline = "7e9a7be88aee74e4245c168bd42c1f8004de20f206f8b97c2483c7318c68c9e0";
+// The impact preview only reads existing pose/primitive data and adds no snapshot state.
+static constexpr std::string_view impact_preview_pipeline = "65f2e26b88525aa57bb4b39d9dea36818b6ccc1bf06b41cf7c72aeb21d3d5b19";
 static bool frame_state_layout(std::string_view id) {
-    return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline;
+    return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline;
 }
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {
@@ -136,6 +139,7 @@ bool psx_game_settings_loaded(const PSXRecompV4::UserSettings &settings) {
     disruptor_diagnostics_configure(settings.has_detailed_logging && settings.detailed_logging);
     disruptor::sky_grower::configure(settings.enhanced_skyboxes);
     disruptor_mouse_wheel_switching_set_enabled(settings.mouse_wheel_switching);
+    disruptor::impact_indicator::set_enabled(settings.impact_indicator);
     disruptor::movies::enable(settings.has_hd_movies && settings.hd_movies);
     (void)psx_host_audio_set_mute_in_background(settings.has_mute_in_background && settings.mute_in_background);
     disruptor_bass_cut_set(settings.has_bass_cut ? settings.bass_cut : PSXRecompV4::kDisruptorBassCutDefault);
@@ -300,6 +304,7 @@ void psx_game_state_loaded(void) {
     disruptor::sticks::set_movement({});
     disruptor::gamepad::stop_vibration();
     disruptor::ddgi_level::invalidate_night_area();
+    disruptor::impact_indicator::reset();
     disruptor::archive_terminal::state_loaded();
     disruptor_sprite_depth_state_loaded();
     disruptor_reset_draw_headings();

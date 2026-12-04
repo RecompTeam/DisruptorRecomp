@@ -578,6 +578,10 @@ extern "C" double disruptor_vertical_camera_requested_pitch(void) {
     return g_requested_pitch.load(std::memory_order_acquire);
 }
 
+extern "C" double disruptor_vertical_camera_requested_slope(void) {
+    return slope_of(center16_for_pitch(disruptor_vertical_camera_requested_pitch()));
+}
+
 extern "C" double disruptor_vertical_camera_effective_pitch(void) {
     return g_effective_pitch.load(std::memory_order_acquire);
 }

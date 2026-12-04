@@ -615,15 +615,17 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
         s_rthx_presented = (uint64_t)(uint32_t)v[7] | (uint64_t)(uint32_t)v[8] << 32;
         s_rthx_cycle = (uint64_t)(uint32_t)v[9] | (uint64_t)(uint32_t)v[10] << 32;
         s_rthx_ui = (uint32_t)v[12];
+        s_rthx_crosshair = (uint64_t)(uint32_t)v[13] | (uint64_t)(uint32_t)v[14] << 32;
         gl_renderer_present_wide_or_vram(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[11]);
         break;
     case RTH_PRESENT_VRAM:
         s_rthx_presented = (uint64_t)(uint32_t)v[6] | (uint64_t)(uint32_t)v[7] << 32;
         s_rthx_cycle = (uint64_t)(uint32_t)v[8] | (uint64_t)(uint32_t)v[9] << 32;
         s_rthx_ui = (uint32_t)v[10];
+        s_rthx_crosshair = (uint64_t)(uint32_t)v[11] | (uint64_t)(uint32_t)v[12] << 32;
         gl_renderer_present_vram(v[0], v[1], v[2], v[3], v[4], v[5]);
         break;
-    case RTH_PRESENT_BLANK: s_rthx_ui = (uint32_t)v[0]; gl_renderer_present_blank(); break;
+    case RTH_PRESENT_BLANK: s_rthx_ui = (uint32_t)v[0]; s_rthx_crosshair = 0; gl_renderer_present_blank(); break;
     case RTH_EDGE_SKY: gl_renderer_set_edge_sky(v[0]); break;
     case RTH_EDGE_DEPTH: gl_renderer_set_edge_depth(fv[0]); break;
     case RTH_FADE: gl_renderer_set_palette_fade(v[0], rth_float(v[1]), rth_float(v[2]), rth_float(v[3])); break;

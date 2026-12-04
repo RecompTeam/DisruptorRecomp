@@ -64,6 +64,12 @@ DrawHeading g_draw_headings[2];
 uint32_t g_arena_base = 0;
 bool g_relocated = false;  /* the frame entered last draws into the moved arena */
 
+unsigned context_index(uint32_t context) {
+    for (unsigned index = 0; index < 2u; ++index)
+        if (context == kContexts[index]) return index;
+    return 2u;
+}
+
 /* The first rows of the level's palettes: the renderer adds the fade level to them (0x80046D44), the smooth fade starts
  * there. Two blocks of one column closer than twelve rows, or more blocks than the renderer holds, leave the game's rows. */
 void publish_fade_blocks() {
@@ -136,6 +142,11 @@ extern "C" int disruptor_draw_camera(int top, int fallback, int32_t *eye, int64_
 
 extern "C" int disruptor_render_arena_relocated(void) { return g_relocated ? 1 : 0; }
 
+extern "C" int disruptor_draw_band_top(uint32_t context) {
+    const unsigned index = context_index(context);
+    return index < 2u ? static_cast<int>(psx_mod_read_word(kContexts[index]) >> 16) : -1;
+}
+
 namespace {
 
 void renderer_entry(CPUState *cpu, uint32_t address) {
@@ -145,9 +156,7 @@ void renderer_entry(CPUState *cpu, uint32_t address) {
     const bool map = psx_mod_read_byte(kScreen) == kMapScreen;
     gpu_ws_tell_frame_kind(map);  /* before the margin below is read */
     disruptor_render_arena_publish_fades();
-    unsigned index;
-    for (index = 0; index < 2u; ++index)
-        if (cpu->gpr[4] == kContexts[index]) break;
+    const unsigned index = context_index(cpu->gpr[4]);
     if (index == 2u) {
         disruptor_reset_draw_headings();
         return;
