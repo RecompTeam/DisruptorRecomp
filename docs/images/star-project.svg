@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="340" height="56" viewBox="0 0 340 56" role="img" aria-labelledby="title description">
+  <title id="title">Star us on GitHub</title>
+  <desc id="description">Every star means a lot to us</desc>
+  <rect x="0.5" y="0.5" width="339" height="55" rx="6" fill="#1a231b" stroke="#405141"/>
+  <path d="M34 12 39 22.4 50.5 24.1 42.2 32.1 44.1 43.5 34 38.1 23.9 43.5 25.8 32.1 17.5 24.1 29 22.4Z" fill="#edb544"/>
+  <g font-family="Verdana, Arial, sans-serif" text-anchor="middle">
+    <text x="191" y="23" fill="#f5f8f5" font-size="13" font-weight="700" letter-spacing="1">STAR US ON GITHUB</text>
+    <text x="191" y="41" fill="#bfcbbf" font-size="11">Every star means a lot to us</text>
+  </g>
+</svg>
