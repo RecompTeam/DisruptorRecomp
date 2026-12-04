@@ -251,7 +251,7 @@ double set_world_focal(CPUState *cpu) {
     const uint8_t scene = psx_mod_read_byte(kSceneMode);
     const bool world_visible = scene == 0u || scene == disruptor::weapon_list::kWeaponList ||
                                scene == disruptor::weapon_list::kPsionicList || scene == disruptor::menu_rows::kPaused;
-    if (!world_visible || psx_mod_read_byte(kGameMode) == kDemoMode || disruptor_front_end_shown()) return 1.0;
+    if (!world_visible || disruptor_front_end_shown()) return 1.0;
     const int scaled = PSXRecompV4::disruptor_fov_focal_length(original, field_of_view);
     g_world_focal = static_cast<uint16_t>(std::clamp(scaled, 1, 65535));
     g_original_focal = original;

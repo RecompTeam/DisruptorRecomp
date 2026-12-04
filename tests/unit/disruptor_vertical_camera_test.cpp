@@ -12,6 +12,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -389,6 +390,38 @@ void test_field_of_view_behind_mission_menus() {
     g_renderer_callback(&cpu, kRendererEntry);
     expect(cpu.gte_ctrl[kGteProjectionDistance] == 160u && g_projection_focal_scale == 1.0,
            "special renderer mode keeps the retail FoV");
+    disruptor_field_of_view_set(PSXRecompV4::kDisruptorFovOriginal);
+}
+
+void test_field_of_view_in_demo() {
+    reset_state();
+    seed_live_game();
+    seed_byte(kGameMode, kDemoMode);
+    CPUState cpu{};
+    cpu.gte_ctrl[kGteProjectionDistance] = 160u;
+
+    for (const auto& [percent, focal] : std::array<std::pair<int, uint32_t>, 3>{{{85, 188u}, {100, 160u}, {125, 128u}}}) {
+        disruptor_field_of_view_set(percent);
+        g_renderer_callback(&cpu, kRendererEntry);
+        expect(cpu.gte_ctrl[kGteProjectionDistance] == focal && g_projection_focal_scale == static_cast<double>(focal) / 160.0,
+               "the attract demo uses the selected 81, 90 or 103 degree FoV");
+        disruptor_vertical_camera_instruction_hook(
+            &cpu, kRendererRestore, kRendererRestoreOpcode, DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+        expect(cpu.gte_ctrl[kGteProjectionDistance] == 160u,
+               "the demo restores native H after drawing its world");
+    }
+
+    g_front_end = true;
+    g_renderer_callback(&cpu, kRendererEntry);
+    expect(cpu.gte_ctrl[kGteProjectionDistance] == 160u && g_projection_focal_scale == 1.0,
+           "the returning title screen keeps the original projection even if the demo mode flag remains set");
+    g_front_end = false;
+    seed_byte(kGameMode, 1u);
+    g_renderer_callback(&cpu, kRendererEntry);
+    expect(cpu.gte_ctrl[kGteProjectionDistance] == 128u && disruptor_field_of_view_get() == 125,
+           "leaving a demo does not reset the player's FoV for the next mission");
+    disruptor_vertical_camera_instruction_hook(
+        &cpu, kRendererRestore, kRendererRestoreOpcode, DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
     disruptor_field_of_view_set(PSXRecompV4::kDisruptorFovOriginal);
 }
 
@@ -831,6 +864,7 @@ int main() {
     test_restore_and_zero_identity();
     test_gameplay_guards();
     test_field_of_view_behind_mission_menus();
+    test_field_of_view_in_demo();
     test_cull_widening();
     test_projectile_alignment();
     test_target_and_drain();
