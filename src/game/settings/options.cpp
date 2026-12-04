@@ -128,6 +128,7 @@ constexpr const char* schemes[] = {"Classic", "Modern"};
 constexpr const char* antialiasing_levels[] = {"Off", "2x MSAA", "4x MSAA", "8x MSAA", "2x SSAA", "4x SSAA", "8x SSAA"};
 constexpr const char* texture_filters[] = {"Nearest (original)", "Bilinear", "Trilinear", "Anisotropic 2x",
                                            "Anisotropic 4x", "Anisotropic 8x", "Anisotropic 16x", "xBR"};
+constexpr const char* skyboxes[] = {"Original", "Enhanced"};
 constexpr const char* draw_distances[] = {"Original", "1.25x", "1.5x", "2x"};
 constexpr const char* fog_shapes[] = {"Original", "Soft", "Late"};
 constexpr int distances_offered = 2;  /* Original and 1.25x for now */
@@ -281,6 +282,10 @@ constexpr Option option_list[] = {
     toggle<&Settings::has_depth_sorted_world, &Settings::depth_sorted_world>(
         "disruptor.depth_sorted_world", "Depth-sorted world", 1,
         "Keeps nearer world surfaces in front of farther ones", needs_geometry),
+    choice("disruptor.enhanced_skyboxes", "Skyboxes", 1,
+           "Choose between original disc skies and enhanced artwork",
+           skyboxes, saved<&Settings::has_enhanced_skyboxes>, read<&Settings::enhanced_skyboxes>,
+           write<&Settings::has_enhanced_skyboxes, &Settings::enhanced_skyboxes>),
     toggle<&Settings::has_facing_sprites, &Settings::facing_sprites>(
         "disruptor.facing_sprites", "Sprites face the camera", 0,
         "Facing: enemies, pickups and shots turn toward you\n"

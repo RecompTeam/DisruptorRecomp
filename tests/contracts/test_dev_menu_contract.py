@@ -997,6 +997,7 @@ staged_keys = set(re.findall(r'\bmark\("([\w.]+)"', menu)) | set(
 applied_keys = set(re.findall(r'\bchanged\("([\w.]+)"\)', function_body(menu, "apply_pending_preferences")))
 legacy_light_offsets = {"disruptor.sun_turn", "disruptor.sun_raise"}
 launcher_only = {"disruptor.hd_movies"}
+restart_only = {"disruptor.enhanced_skyboxes"}
 automatic_render_controls = {
     "disruptor.render_thread",
     "disruptor.geometry_correction",
@@ -1014,7 +1015,7 @@ fixed_light_amounts = {
     "disruptor.shot_light_strength",
 }
 require(
-    len(shared_keys) == 87
+    len(shared_keys) == 88
     and staged_keys
     == shared_keys
     - legacy_light_offsets
@@ -1023,7 +1024,12 @@ require(
     - launcher_only
     - {"disruptor.sun_lighting"}
     and applied_keys
-    == shared_keys - legacy_light_offsets - fixed_light_amounts - automatic_render_controls - launcher_only
+    == shared_keys
+    - legacy_light_offsets
+    - fixed_light_amounts
+    - automatic_render_controls
+    - launcher_only
+    - restart_only
     and all(f'option_slider("{key}"' not in function_body(menu, "draw_lighting") for key in fixed_light_amounts)
     and set(re.findall(r'\bfind_option\("([\w.]+)"', menu)) <= shared_keys,
     "the menu stages editable options and keeps the fixed lighting amounts out of its controls",

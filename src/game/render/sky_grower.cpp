@@ -3,8 +3,10 @@
 #include "game/render/sky_art.h"
 #include "game/render/sky_extension.h"
 #include "game/render/sky_look.h"
+#include "game_host.h"
 #include "gpu.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -18,6 +20,7 @@ namespace sky = disruptor::sky_panorama;
 namespace extension = disruptor::sky_extension;
 
 constexpr uint32_t kRecheck = 60;
+std::atomic<bool> g_enhanced{true};
 
 struct Job {
     uint64_t revision = 0;
@@ -79,8 +82,13 @@ uint32_t g_checked_at = 0;
 
 }  // namespace
 
+void disruptor::sky_grower::configure(bool enabled) { g_enhanced.store(enabled, std::memory_order_relaxed); }
+bool disruptor::sky_grower::enhanced() { return g_enhanced.load(std::memory_order_relaxed); }
+
+extern "C" int psx_game_enhanced_skyboxes(void) { return disruptor::sky_grower::enhanced(); }
+
 void disruptor::sky_grower::look(const sky::Cells &cells, uint32_t clut_x, uint32_t clut_y, bool changed, uint32_t vblanks) {
-    if (cells.rows == 0) return;
+    if (cells.rows == 0 || !enhanced()) return;
     if (changed || g_revision == 0 || vblanks - g_checked_at >= kRecheck) {
         g_checked_at = vblanks;
         const uint16_t *vram = gpu_get_vram();

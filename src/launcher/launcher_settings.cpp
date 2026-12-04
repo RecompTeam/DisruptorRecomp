@@ -48,6 +48,7 @@ constexpr Placement placed[] = {
     {"disruptor.depth_sorted_world", Page::enhancements},
     {"disruptor.multisampling", Page::enhancements},
     {"disruptor.texture_filtering", Page::enhancements},
+    {"disruptor.enhanced_skyboxes", Page::enhancements},
     {"disruptor.facing_sprites", Page::enhancements},
     {"disruptor.ambient_occlusion", Page::enhancements, "Shading"},
     {"disruptor.occlusion_reach", Page::enhancements, nullptr, 1},

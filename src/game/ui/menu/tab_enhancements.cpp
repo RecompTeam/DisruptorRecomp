@@ -100,6 +100,11 @@ void draw_enhancements_tab() {
     if (!filtering_applies) ImGui::EndDisabled();
     draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
 
+    int skyboxes = settings::stored(g_preferences.pending, *find_option("disruptor.enhanced_skyboxes"));
+    ImGui::SetNextItemWidth(260.0f);
+    if (option_list("disruptor.enhanced_skyboxes", &skyboxes)) mark("disruptor.enhanced_skyboxes", skyboxes);
+    draw_status_badge("RESTART", ImVec4(0.878f, 0.643f, 0.227f, 1.0f));
+
     bool facing = gpu_facing_sprites_enabled() != 0;
     const bool facing_applies = applies("disruptor.facing_sprites");
     if (!facing_applies) ImGui::BeginDisabled();

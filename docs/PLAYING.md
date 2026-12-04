@@ -417,6 +417,7 @@ In the launcher, this page covers frame rate, picture, shading and startup.
 | Picture | **Camera sway** | Light |
 | Picture | **Anti-aliasing (MSAA / SSAA)** | Off |
 | Picture | **Texture filtering** | Nearest (original) |
+| Picture | **Skyboxes** | Enhanced |
 | Picture | **Sprites face the camera** | Off |
 | Shading | **Ambient occlusion**, its reach and strength | On |
 | Startup | **Skip the logos and the title movie** | Off |
@@ -433,6 +434,9 @@ and smooth distance fade are built in.
   Original and 1.25x, a quarter further.
 - Depth sorting draws world polygons by their depth where the game's
   own order puts a far one over a near one.
+- **Skyboxes** offers Original and Enhanced. Original keeps the disc's skies
+  and flat backgrounds, with the existing widescreen and vertical look fixes.
+  The choice applies the next time the game starts.
 - **Sprites face the camera** stands enemies, pickups and shots in the world
   like cut-outs that face you. Without it they turn with the view when you
   turn on the spot. Toward the screen's sides they get wider, as walls there

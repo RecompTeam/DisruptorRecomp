@@ -1,10 +1,32 @@
 #include "game/render/sky_art.h"
+#include "game/render/sky_grower.h"
 #include "game_host.h"
+#include "gpu.h"
 
 #include <array>
 #include <iostream>
 
+namespace {
+int vram_reads = 0;
+int uploads = 0;
+}
+
+extern "C" const uint16_t *gpu_get_vram(void) { ++vram_reads; return nullptr; }
+extern "C" void gpu_sky_look(int, int) { ++uploads; }
+extern "C" void gpu_sky_extension(int, int, int, const uint8_t *) { ++uploads; }
+
 int main() {
+    if (!psx_game_enhanced_skyboxes()) return 1;
+    disruptor::sky_grower::configure(false);
+    disruptor::sky_panorama::Cells cells;
+    cells.rows = 1;
+    cells.columns = 20;
+    cells.tall = 60;
+    disruptor::sky_grower::look(cells, 0, 0, true, 0);
+    if (psx_game_enhanced_skyboxes() || vram_reads || uploads) {
+        std::cerr << "Original skies must not read VRAM to prepare or upload an extension.\n";
+        return 1;
+    }
     disruptor::sky_panorama::Picture picture;
     picture.width = 1280;
     picture.height = 240;

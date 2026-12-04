@@ -21,7 +21,7 @@ typedef struct {
     float outdoor_exposure;
     float ceiling;
     GLint frame, heading, focal_y, fog, lightning, surface, sky_eye, sky_projection, smoke;
-    int loaded, ready;
+    int loaded, ready, smoke_loaded;
 } NightRenderer;
 
 typedef enum { NIGHT_TERRAIN, SKY_CHEMICAL, SKY_ROOFTOPS } NightSky;
@@ -52,12 +52,16 @@ static int32_t chemical_lightning_strength(void) {
 static NightView night_view(int color, int height, int top) {
     NightView result = {-1, {0}};
     result.smoke_tick = -1;
-    if (color == 0x18A4 && height == 240) result.view = psx_game_night_sky_view(top, result.camera, &result.balcony);
-    if (color == 0x1A76 && height == 240) {
+    if (height != 240) return result;
+    if (color == 0x18A4 && psx_game_enhanced_skyboxes())
+        result.view = psx_game_night_sky_view(top, result.camera, &result.balcony);
+    if (color == 0x1A76) {
+        const int enhanced = psx_game_enhanced_skyboxes();
         result.view = psx_game_chemical_sky_view(top, result.camera, &result.smoke_tick);
-        if (result.view >= 0 && result.camera[3] == -1) result.factory_flash = chemical_lightning_strength();
+        if (enhanced && result.view >= 0 && result.camera[3] == -1) result.factory_flash = chemical_lightning_strength();
+        if (!enhanced && result.smoke_tick < 0) result.view = -1;
     }
-    if (color == 0x49EF && height == 240) result.view = psx_game_rooftops_sky_view(top, result.camera);
+    if (color == 0x49EF && psx_game_enhanced_skyboxes()) result.view = psx_game_rooftops_sky_view(top, result.camera);
     return result;
 }
 
@@ -115,6 +119,20 @@ static SDL_Surface *night_pixels(NightSky sky) {
 }
 
 #include "game/render/factory_smoke_gl.inc"
+
+static int night_prepare_smoke(NightRenderer *night) {
+    if (!night->smoke_loaded) {
+        night->smoke_loaded = 1;
+        night->geometry = factory_smoke_program();
+        if (night->geometry) {
+            night->transform = p_glGetUniformLocation(night->geometry, "camera");
+            night->projection = p_glGetUniformLocation(night->geometry, "project");
+            night->smoke = p_glGetUniformLocation(night->geometry, "smoke");
+            if (!night->vao) p_glGenVertexArrays(1, &night->vao);
+        }
+    }
+    return night->geometry && night->vao;
+}
 
 static int night_smoke_elapsed(const NightView *prior, const NightView *current) {
     if (prior->smoke_tick < 0 || current->smoke_tick < 0 ||
@@ -214,7 +232,6 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             "if(camera.w>0.) {float reach=1.-smoothstep(fog.x,fog.y,1./gl_FragCoord.w);"
             "frag=vec4(mix(haze,rgb,above_fog),fog.w*reach);return;}"
             "frag=vec4(mix(haze,rgb,visible),0.); }");
-        if (sky == SKY_CHEMICAL) night->geometry = factory_smoke_program();
         if (!panorama) night->geometry = build_program(
             "#version 330 core\nlayout(location=0) in vec3 world; layout(location=1) in vec2 uv; layout(location=2) in vec2 material;"
             "uniform vec4 camera, project; out vec2 texel; out vec3 ray; flat out ivec2 tile;"
@@ -247,17 +264,10 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             }
             night->frame = p_glGetUniformLocation(night->program, "frame");
             night->heading = p_glGetUniformLocation(night->program, "camera");
-        night->focal_y = p_glGetUniformLocation(night->program, "focal_y");
+            night->focal_y = p_glGetUniformLocation(night->program, "focal_y");
             night->fog = p_glGetUniformLocation(night->program, "fog");
-            if (sky == SKY_CHEMICAL) {
-                night->lightning = p_glGetUniformLocation(night->program, "lightning");
-                if (night->geometry) {
-                    night->transform = p_glGetUniformLocation(night->geometry, "camera");
-                    night->projection = p_glGetUniformLocation(night->geometry, "project");
-                    night->smoke = p_glGetUniformLocation(night->geometry, "smoke");
-                }
-            }
-            p_glGenVertexArrays(1, &night->vao);
+            if (sky == SKY_CHEMICAL) night->lightning = p_glGetUniformLocation(night->program, "lightning");
+            if (!night->vao) p_glGenVertexArrays(1, &night->vao);
             glGenTextures(1, &night->texture);
             glBindTexture(GL_TEXTURE_2D, night->texture);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -321,16 +331,22 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
                        float focal_x, float focal_y, GLuint vram) {
     night->outdoor_exposure = 0;
     const int view = current.view;
+    if (view < 0) return;
     const NightSky sky = current.camera[3] == PSX_ROOFTOPS_SKY ? SKY_ROOFTOPS :
                          current.camera[3] < 0 ? SKY_CHEMICAL : NIGHT_TERRAIN;
     if (sky == SKY_CHEMICAL) night = night == &s_night_game ? &s_chemical_game : &s_chemical_between;
     if (sky == SKY_ROOFTOPS) night = night == &s_night_game ? &s_rooftops_game : &s_rooftops_between;
-    if (view < 0 || (night->loaded && !night->ready)) return;
+    const int wants_sky = psx_game_enhanced_skyboxes() && (!night->loaded || night->ready);
+    const int wants_smoke = sky == SKY_CHEMICAL && current.smoke_tick >= 0 &&
+                            (!night->smoke_loaded || (night->geometry && night->vao));
+    if (!wants_sky && !wants_smoke) return;
     GLint texture, active_unit;
     glGetIntegerv(0x84E0, &active_unit);
     p_glActiveTexture(PSXGL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
-    if (night_prepare(night, sky)) {
+    const int draw_sky = wants_sky && night_prepare(night, sky);
+    const int draw_smoke = wants_smoke && night_prepare_smoke(night);
+    if (draw_sky || draw_smoke) {
         GLint program, vao;
         glGetIntegerv(0x8B8D, &program);
         glGetIntegerv(0x85B5, &vao);
@@ -340,10 +356,12 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
         glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
         // Unlike the guest faces, the fog mesh needs its near clip plane before perspective division.
         if (depth_clamp) glDisable(PSXGL_DEPTH_CLAMP);
-        p_glUseProgram(night->program);
         p_glBindVertexArray(night->vao);
-        glBindTexture(GL_TEXTURE_2D, night->texture);
-        if (sky == NIGHT_TERRAIN && (!current.camera[3] || night->area != current.camera[3])) {
+        if (draw_sky) {
+            p_glUseProgram(night->program);
+            glBindTexture(GL_TEXTURE_2D, night->texture);
+        }
+        if (draw_sky && sky == NIGHT_TERRAIN && (!current.camera[3] || night->area != current.camera[3])) {
             int count = 0;
             const PsxNightVertex *vertices = psx_game_night_geometry(current.camera[3], &count);
             night->solid_count = count;
@@ -380,19 +398,21 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
                               alpha * (current.balcony ? now_open : 0.0f);
         const int old_basin = (previous >> 16) & 255, new_basin = (view >> 16) & 255;
         const float basin = (old_basin + alpha * (new_basin - old_basin)) / 255.0f;
-        night->outdoor_exposure = night->count ? fmaxf(outside, basin) : 0.0f;
-        p_glUniform4f(night->frame, width * 0.5f, (float)y, horizon, (float)scale);
-        p_glUniform1f(night->focal_y, focal_y);
+        night->outdoor_exposure = draw_sky && night->count ? fmaxf(outside, basin) : 0.0f;
         const float heading = (float)(previous & 255) + prior.yaw_fraction + alpha * turn;
-        const float layer = sky == SKY_CHEMICAL ? (float)(-current.camera[3] - 1) : sky == SKY_ROOFTOPS ? 0.0f : -windows;
-        const float fog_lift = sky == SKY_ROOFTOPS ? 0.25f : 0.0f;
-        p_glUniform4f(night->heading, -heading / 256.0f, focal_x, fog_lift, layer);
+        if (draw_sky) {
+            p_glUniform4f(night->frame, width * 0.5f, (float)y, horizon, (float)scale);
+            p_glUniform1f(night->focal_y, focal_y);
+            const float layer = sky == SKY_CHEMICAL ? (float)(-current.camera[3] - 1) : sky == SKY_ROOFTOPS ? 0.0f : -windows;
+            const float fog_lift = sky == SKY_ROOFTOPS ? 0.25f : 0.0f;
+            p_glUniform4f(night->heading, -heading / 256.0f, focal_x, fog_lift, layer);
+        }
         float eye[3];
         for (int i=0; i<3; ++i) eye[i]=(float)prior.camera[i]+alpha*((float)current.camera[i]-(float)prior.camera[i]);
         float start = prior.fog_start + alpha * (current.fog_start - prior.fog_start);
         float end = prior.fog_end + alpha * (current.fog_end - prior.fog_end);
         float yaw = heading * (6.28318530718f / 256.0f);
-        if (sky != NIGHT_TERRAIN) {
+        if (draw_sky && sky != NIGHT_TERRAIN) {
             if (sky == SKY_CHEMICAL) {
                 p_glUniform4f(night->fog, 22.0f / 31.0f, 19.0f / 31.0f, 6.0f / 31.0f, 3.0f);
                 const float flash = (prior.factory_flash + alpha * (current.factory_flash - prior.factory_flash)) * 0.001f;
@@ -400,7 +420,7 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
             } else p_glUniform4f(night->fog, 15.0f / 31.0f, 15.0f / 31.0f, 18.0f / 31.0f, 1.0f);
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
-        if (sky == SKY_CHEMICAL && night->geometry && current.smoke_tick >= 0) {
+        if (draw_smoke) {
             const int elapsed = night_smoke_elapsed(&prior, &current);
             const uint32_t tick = (uint32_t)(elapsed >= 0 ? prior.smoke_tick : current.smoke_tick);
             const float phase = (float)(tick % PSX_FACTORY_SMOKE_CYCLE) + (elapsed >= 0 ? alpha * elapsed : 0.0f);
@@ -418,7 +438,7 @@ static void night_draw(NightRenderer *night, NightView current, NightView prior,
                           2.0f * (y + smoke_horizon) / VRAM_H - 1.0f, 2.0f * focal_y / VRAM_H, 0.0f);
             p_glUniform4f(night->smoke, phase / PSX_FACTORY_SMOKE_CYCLE, start, end, 0.0f);
             night_draw_blended(0, 3 * FACTORY_SMOKE_SECTIONS * 6);
-        } else if (sky == NIGHT_TERRAIN && night->count > 0) {
+        } else if (draw_sky && sky == NIGHT_TERRAIN && night->count > 0) {
             p_glUniform4f(night->fog, start, end, night->ceiling - eye[1], outside);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             if (windows > 0.0f) {

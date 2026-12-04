@@ -211,7 +211,8 @@ require(
 )
 require(
     "    out.close();\n    return !out.fail();\n" in capsule
-    and '    const bool stored = write(capsule.made / "capsule.toml", note) && input && settings && lists;\n' in capsule
+    and '    const bool stored = input && settings && lists && write(capsule.made / "capsule.toml", note);\n' in capsule
+    and "    if (recorded.parse_error) return false;\n" in capsule
     and "    std::_Exit(stored ? 0 : 2);\n" in capsule
     and "    if (g_capsule.scripted == 0) return;\n    std::fflush(nullptr);\n    std::_Exit(2);" in capsule
     and "    std::_Exit(!in_step ? 3 : capsule.unwritten != 0 ? 2 : !capsule.presented_whole ? 4 : 0);" in capsule
@@ -509,7 +510,7 @@ require(
     < capsule.index("        open_frame();\n        if (disruptor_baton_held_by_choice())")
     and '        note += "aspect = \\"" + std::to_string(capsule.aspect[0]) + ":" + std::to_string(capsule.aspect[1]) + "\\"\\n";\n'
     in capsule
-    and '    const bool stored = write(capsule.made / "capsule.toml", note) && input && settings && lists;\n' in capsule
+    and '    const bool stored = input && settings && lists && write(capsule.made / "capsule.toml", note);\n' in capsule
     and "(capsule.pages.empty() || write(capsule.made / disruptor::capsule::kPagesFile, "
     "disruptor::capsule::pages_encode(capsule.pages)));\n"
     in capsule

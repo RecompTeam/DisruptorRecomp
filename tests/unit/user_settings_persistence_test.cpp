@@ -172,6 +172,8 @@ int main() {
         written.fog_shape = 2;
         written.has_texture_filtering = true;
         written.texture_filtering = 5;
+        written.has_enhanced_skyboxes = true;
+        written.enhanced_skyboxes = false;
         written.has_multisampling = true;
         written.multisampling = 8;
         written.has_sample_shading = true;
@@ -292,6 +294,7 @@ int main() {
                     loaded.has_draw_distance && loaded.draw_distance == 125 &&
                     loaded.has_fog_shape && loaded.fog_shape == 2 &&
                     loaded.has_texture_filtering && loaded.texture_filtering == 5 &&
+                    loaded.has_enhanced_skyboxes && !loaded.enhanced_skyboxes &&
                     loaded.has_multisampling && loaded.multisampling == 8 &&
                     loaded.has_sample_shading && loaded.sample_shading &&
                     loaded.has_downscale_averaging && loaded.downscale_averaging &&

@@ -92,7 +92,7 @@ rows = re.findall(ROW, options)
 keys = [key for _, key, _, _ in rows]
 constants = dict(re.findall(r"inline constexpr int (\w+) = (-?\d+);", read("src/game/settings/game_user_settings.h")))
 initial = {key: int(constants[value.split("::")[1]] if "::" in value else value) for _, key, _, value in rows}
-require(len(rows) == 87 and len(set(keys)) == 87, "the shared table must hold its 87 options, each key once")
+require(len(rows) == 88 and len(set(keys)) == 88, "the shared table must hold its 88 options, each key once")
 require(
     initial["disruptor.music_volume"] == initial["disruptor.sound_volume"] == 5,
     "the volumes start at their retail defaults",
@@ -103,6 +103,7 @@ require(
 )
 require(initial["disruptor.movie_fill"] == 1, "movie fill starts on")
 require(initial["disruptor.hd_movies"] == 0, "the optional HD pack starts off")
+require(initial["disruptor.enhanced_skyboxes"] == 1, "the enhanced skyboxes stay on for existing and new profiles")
 bass_default = re.search(r"kDisruptorBassCutDefault = (\d+);", read("src/game/settings/game_user_settings.h"))
 require(
     bass_default is not None and initial["disruptor.bass_cut"] == int(bass_default.group(1)) == 1,
@@ -202,6 +203,17 @@ editable_keys = set(keys) - fixed_light_amounts - automatic_settings - launcher_
 require(
     drawn == editable_keys,
     f"the in-game menu must draw the editable rows by their keys: {sorted(editable_keys ^ drawn)}",
+)
+require(
+    '    {"disruptor.texture_filtering", Page::enhancements},\n'
+    '    {"disruptor.enhanced_skyboxes", Page::enhancements},\n'
+    in table
+    and "disruptor::sky_grower::configure(settings.enhanced_skyboxes);" in read("src/game/host.cpp")
+    and "sky_grower::configure(" not in menu
+    and 'if (option_list("disruptor.enhanced_skyboxes", &skyboxes)) mark("disruptor.enhanced_skyboxes", skyboxes);'
+    in menu
+    and "recorded.enhanced_skyboxes = enhanced_skyboxes;" in read("src/game/session/capsule.cpp"),
+    "Skyboxes is saved in the Picture group for the next start; capsules keep the running mode, not a pending change",
 )
 for kind, key, label, _ in rows:
     require(f'"{label}"' not in menu, f"the in-game menu must take the name of {key} from the shared table")

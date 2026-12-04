@@ -6,6 +6,10 @@
 
 namespace disruptor::sky_grower {
 
+// Configured at startup only, before the render threads begin.
+void configure(bool enabled);
+bool enhanced();
+
 /* Once a VBlank while the sky is drawn, on the emulation thread: a new revision of the panorama (its indices and base
  * palette at VRAM `clut_x`, `clut_y`) grows its extension on a worker, and a grown one is handed to the renderer.
  * `changed`: the cell table was told anew. */

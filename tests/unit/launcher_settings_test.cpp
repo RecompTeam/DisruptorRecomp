@@ -899,6 +899,7 @@ void defaults_filled(const fs::path& folder) {
     const Settings empty;
     const Settings filled = disruptor::settings::with_defaults(empty);
     require(filled.has_ambient_occlusion && filled.ambient_occlusion, "ambient occlusion starts enabled in the game");
+    require(filled.has_enhanced_skyboxes && filled.enhanced_skyboxes, "skyboxes start enhanced in the game");
     require(!filled.probe_lighting && !filled.dynamic_shadows && !filled.shot_lights && !filled.sun_lighting && !filled.air_light,
             "experimental lighting starts disabled");
     require(filled.probe_strength == 100 && filled.shadow_strength == 180 && filled.shadow_fill == 50 &&
@@ -915,11 +916,13 @@ void defaults_filled(const fs::path& folder) {
     option("disruptor.smooth_fade").set(chosen, 0);
     option("disruptor.horizontal_sensitivity").set(chosen, 300);
     option("disruptor.ambient_occlusion").set(chosen, 0);
+    option("disruptor.enhanced_skyboxes").set(chosen, 0);
     option("video.frame_interpolation").set(chosen, 0);
     const Settings kept = disruptor::settings::with_defaults(chosen);
     require(stored(kept, option("disruptor.smooth_fade")) == 0 && stored(kept, option("disruptor.horizontal_sensitivity")) == 300,
             "what the file names stays as it was");
     require(kept.has_ambient_occlusion && !kept.ambient_occlusion &&
+                kept.has_enhanced_skyboxes && !kept.enhanced_skyboxes &&
                 kept.has_frame_interpolation && !kept.frame_interpolation,
             "saved disabled effects remain disabled");
     const Option& rate = option("video.frame_interpolation_fps");

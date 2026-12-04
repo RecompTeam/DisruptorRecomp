@@ -32,6 +32,7 @@
 #include "gpu_render.h"
 #include "config_loader.h"
 #include "game/language/language.h"
+#include "game/render/sky_grower.h"
 #include "game/settings/retail_options.h"
 #include "game/session/state_files.h"
 #include "gpu.h"
@@ -798,14 +799,16 @@ bool keep_settings() {
     const fs::path copy = g_capsule.made / "settings.toml";
     if (!fs::copy_file(from_utf8(settings), copy, fs::copy_options::overwrite_existing, failed)) return false;
     auto recorded = PSXRecompV4::load_user_settings(copy);
-    if (recorded.parse_error) return true;
+    if (recorded.parse_error) return false;
     const bool add_sway = !recorded.has_camera_sway;
     const bool smooth_fade = gl_renderer_smooth_fade() != 0;
     const bool update_fade = recorded.has_smooth_fade && recorded.smooth_fade != smooth_fade;
     const bool shadows = gl_renderer_ddgi_shadows() != 0, sky_light = gl_renderer_ddgi_sun() != 0;
     const bool update_lighting = !recorded.has_dynamic_shadows || recorded.dynamic_shadows != shadows ||
                                  !recorded.has_sun_lighting || recorded.sun_lighting != sky_light;
-    if (!add_sway && !update_fade && !update_lighting) return true;
+    const bool enhanced_skyboxes = disruptor::sky_grower::enhanced();
+    const bool update_skyboxes = !recorded.has_enhanced_skyboxes || recorded.enhanced_skyboxes != enhanced_skyboxes;
+    if (!add_sway && !update_fade && !update_lighting && !update_skyboxes) return true;
     if (add_sway) {
         recorded.has_camera_sway = true;
         recorded.camera_sway = disruptor::retail_options::get(disruptor::retail_options::Control::sway);
@@ -814,6 +817,8 @@ bool keep_settings() {
     recorded.has_dynamic_shadows = recorded.has_sun_lighting = true;
     recorded.dynamic_shadows = shadows;
     recorded.sun_lighting = sky_light;
+    recorded.has_enhanced_skyboxes = true;
+    recorded.enhanced_skyboxes = enhanced_skyboxes;
     return PSXRecompV4::save_user_settings(copy, recorded);
 }
 
@@ -843,7 +848,7 @@ void store_recording(const char *why) {
     const bool lists = (capsule.shown.empty() || write(capsule.made / disruptor::capsule::kShownFile, disruptor::capsule::shown_list(capsule.shown))) &&
                        (capsule.marks.empty() || write(capsule.made / disruptor::capsule::kMarksFile, disruptor::capsule::marks_list(capsule.marks))) &&
                        (capsule.pages.empty() || write(capsule.made / disruptor::capsule::kPagesFile, disruptor::capsule::pages_encode(capsule.pages)));
-    const bool stored = write(capsule.made / "capsule.toml", note) && input && settings && lists;
+    const bool stored = input && settings && lists && write(capsule.made / "capsule.toml", note);
     if (stored)
         std::fprintf(stderr, "disruptor: capsule: %zu frames in %s (%s)\n", capsule.recorded.size(), utf8(capsule.made).c_str(), why);
     else

@@ -258,6 +258,24 @@ require(
     "panorama's generation changes, the in-between presenter's included",
 )
 
+night = read("src/game/render/night_sky_gl.inc")
+smoke_prepare = between(night, "static int night_prepare_smoke(", "static int night_smoke_elapsed(")
+require(
+    "    if (cells.rows == 0 || !enhanced()) return;\n" in grower
+    and "if (color == 0x18A4 && psx_game_enhanced_skyboxes())" in night
+    and "if (color == 0x49EF && psx_game_enhanced_skyboxes())" in night
+    and "if (enhanced && result.view >= 0 && result.camera[3] == -1)" in night
+    and "if (!enhanced && result.smoke_tick < 0) result.view = -1;" in night
+    and "const int wants_sky = psx_game_enhanced_skyboxes() && (!night->loaded || night->ready);" in night
+    and "const int draw_sky = wants_sky && night_prepare(night, sky);" in night
+    and "const int draw_smoke = wants_smoke && night_prepare_smoke(night);" in night
+    and "factory_smoke_program()" in smoke_prepare
+    and "night_pixels(" not in smoke_prepare
+    and "glTexImage2D(" not in smoke_prepare
+    and "night->outdoor_exposure = draw_sky && night->count ? fmaxf(outside, basin) : 0.0f;" in night,
+    "Original skips growth, replacement artwork and the special terrain fog while retaining independent factory smoke",
+)
+
 require(
     '"  if (u_visual > 0.5 && v_sky_on != 0 && a_sky_column < 0.0) {\\n"' in vertex
     and '"    float down = max(u_sky_frame.w, 0.0); p.y += down; v_sky.yw += vec2(down);\\n"' in vertex

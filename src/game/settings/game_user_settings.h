@@ -102,6 +102,7 @@ struct GameUserSettings {
     bool has_draw_distance = false; int draw_distance = 100;  // percent of the game's own, one of kDisruptorDrawDistances
     bool has_fog_shape = false; int fog_shape = 0;  // an index into kDisruptorFogShapes
     bool has_texture_filtering = false; int texture_filtering = 0;  // an index into kDisruptorTextureFilters
+    bool has_enhanced_skyboxes = false; bool enhanced_skyboxes = true;
     // The Experimental tab's lighting, amounts in percent. The sun is the second mission's, the one open level with one.
     bool has_probe_lighting = false; bool probe_lighting = false;
     bool has_probe_strength = false; int probe_strength = 100;
