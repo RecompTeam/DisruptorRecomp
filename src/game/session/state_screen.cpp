@@ -58,8 +58,9 @@ std::atomic<bool> g_screen_ready{false}, g_ask_refused{false};
 std::vector<Run> g_pause_row;
 Clock::time_point g_pause_row_at{};
 std::array<std::string, 13> g_names;
-std::optional<browser::Place> g_asked, g_ready;
+std::optional<OpenRequest> g_asked, g_ready;
 std::atomic<bool> g_opening{false};
+browser::PauseGeneration g_pause_browser;
 std::array<Clock::time_point, 2> g_context{};
 std::array<Card, browser::kSlots> g_cards;
 uint64_t g_generation = 0;
@@ -76,6 +77,8 @@ struct Snap {
     files::Place place = files::Place::unknown;
     int frames = 0;
     bool asked = false;
+    bool capture = true;
+    uint64_t generation = 0;
 };
 Snap g_snap;
 std::atomic<bool> g_hiding{false};
@@ -187,18 +190,23 @@ void finish(files::Picture picture) {
         });
     } else if (g_snap.kind == Snap::Kind::scene) {
         std::scoped_lock lock(g_mutex);
-        g_scene = std::move(picture);
-        g_ready = browser::Place::pause;
+        if (g_pause_browser.owns(g_snap.generation)) {
+            g_scene = std::move(picture);
+            g_ready = OpenRequest{browser::Place::pause, g_snap.generation};
+        } else {
+            g_opening.store(false);
+        }
     }
     g_snap = {};
     g_hiding.store(false);
 }
 
-/* While the picture is taken the pause menu is not drawn: the scene behind it is what the card shows. */
+/* Taking a thumbnail or browsing the slots leaves only the paused world in the game's picture. */
 void pause_draw_entry(CPUState *cpu, uint32_t) {
-    if (psx_mod_read_byte(menu_rows::kPauseState) != menu_rows::kPaused || psx_mod_read_word(menu_rows::kPauseAsks) != 0u)
+    const bool paused = psx_mod_read_byte(menu_rows::kPauseState) == menu_rows::kPaused;
+    if (!paused || psx_mod_read_word(menu_rows::kPauseAsks) != 0u)
         publish_pause_row({});
-    if (g_hiding.load()) psx_mod_finish_function(cpu);
+    if (g_hiding.load() || (paused && pause_panel_hidden())) psx_mod_finish_function(cpu);
 }
 
 PSX_MOD_CONSTRUCTOR(register_disruptor_state_screen) {
@@ -272,8 +280,10 @@ void note_mission_names(const std::array<std::string, 13> &names) {
 
 void ask_open(browser::Place place) {
     std::scoped_lock lock(g_mutex);
+    if (place == browser::Place::pause && pause_panel_hidden()) return;
     if (g_opening.exchange(true)) return;
-    g_asked = place;
+    const uint64_t generation = place == browser::Place::pause ? g_pause_browser.acquire() : 0;
+    g_asked = OpenRequest{place, generation};
 }
 
 void note_context(browser::Place place) {
@@ -292,10 +302,24 @@ std::vector<Run> pause_row() {
 }
 
 bool opening() { return g_opening.load(); }
-
-std::optional<browser::Place> take_open() {
+bool pause_panel_hidden() { return pause_browser_generation() != 0; }
+uint64_t pause_browser_generation() { return g_pause_browser.active(); }
+void release_pause_panel(uint64_t generation) {
     std::scoped_lock lock(g_mutex);
-    const std::optional<browser::Place> ready = std::exchange(g_ready, std::nullopt);
+    if (!g_pause_browser.release(generation)) return;
+    if (g_asked && g_asked->place == browser::Place::pause) {
+        g_asked.reset();
+        g_opening.store(false);
+    }
+    if (g_ready && g_ready->place == browser::Place::pause) {
+        g_ready.reset();
+        g_opening.store(false);
+    }
+}
+
+std::optional<OpenRequest> take_open() {
+    std::scoped_lock lock(g_mutex);
+    const std::optional<OpenRequest> ready = std::exchange(g_ready, std::nullopt);
     if (ready) g_opening.store(false);
     return ready;
 }
@@ -425,21 +449,38 @@ extern "C" void disruptor_state_screen_frame(void) {
         screen::g_load_ended.store(true);
     }
     Snap &snap = screen::g_snap;
+    if (screen::pause_panel_hidden() && psx_mod_read_byte(disruptor::menu_rows::kPauseState) != disruptor::menu_rows::kPaused)
+        screen::release_pause_panel();
+    if (snap.kind == Snap::Kind::scene && !screen::g_pause_browser.owns(snap.generation)) {
+        if (snap.asked) gl_renderer_snap_cancel();
+        snap = {};
+        screen::g_hiding.store(false);
+        screen::g_opening.store(false);
+    }
     if (snap.kind == Snap::Kind::none) {
-        std::optional<disruptor::state_browser::Place> asked;
+        std::optional<screen::OpenRequest> asked;
         {
             std::scoped_lock lock(screen::g_mutex);
             asked = std::exchange(screen::g_asked, std::nullopt);
             if (asked) screen::g_scene = {};
-            if (asked && (*asked == disruptor::state_browser::Place::front_end || disruptor_capsule_recording())) screen::g_ready = asked;
+            if (asked && asked->place == disruptor::state_browser::Place::front_end) screen::g_ready = asked;
         }
-        if (!asked || *asked == disruptor::state_browser::Place::front_end || disruptor_capsule_recording()) return;
+        if (!asked || asked->place == disruptor::state_browser::Place::front_end) return;
+        if (!screen::g_pause_browser.owns(asked->generation)) {
+            screen::g_opening.store(false);
+            return;
+        }
         /* Over the pause the card of a save made from the screen shows the scene behind the pause, taken before it opens. */
-        snap = {Snap::Kind::scene, {}, 0u, disruptor::state_files::Place::play, 0, false};
-        screen::g_hiding.store(true);
+        const bool capture = !disruptor_capsule_recording();
+        snap = {Snap::Kind::scene, {}, 0u, disruptor::state_files::Place::play, 0, false, capture, asked->generation};
+        screen::g_hiding.store(capture);
         return;
     }
     ++snap.frames;
+    if (!snap.capture) {
+        if (snap.frames >= screen::kHideFirst) screen::finish({});
+        return;
+    }
     if (!snap.asked) {
         if (snap.frames >= screen::kHideFirst && gl_renderer_snap_shown(screen::kPictureWide)) snap.asked = true;
     } else {
@@ -467,13 +508,16 @@ extern "C" void disruptor_state_screen_loaded(void) {
         screen::g_front_read = 0;
         screen::g_context = {};
         screen::g_pause_row.clear();
+        screen::g_asked.reset();
+        screen::g_ready.reset();
+        screen::g_opening.store(false);
     }
+    screen::release_pause_panel();
     screen::g_load_staged.store(false);
     screen::g_landed.store(true);
     Snap &snap = screen::g_snap;
     if (snap.kind == Snap::Kind::none) return;
     if (snap.asked) gl_renderer_snap_cancel();
-    if (snap.kind == Snap::Kind::scene) screen::g_opening.store(false);
     snap = {};
     screen::g_hiding.store(false);
 }

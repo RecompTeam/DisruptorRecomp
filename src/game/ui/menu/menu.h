@@ -39,6 +39,7 @@
 #include "game/session/menu_mouse.h"
 #include "game/session/state_screen.h"
 #include "game/ui/state_browser.h"
+#include "game/ui/pause_title_font.h"
 #include "game/input/selection_wheel.h"
 #include "game/input/gamepad.h"
 #include "game/input/sticks.h"

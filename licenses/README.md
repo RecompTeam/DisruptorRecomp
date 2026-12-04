@@ -32,3 +32,4 @@ icons 1.49.0, copyright Lucide Icons and Contributors, under the ISC License.
 They are in `src/launcher/assets/`; their licenses are reproduced in
 [`Inter-LICENSE.txt`](Inter-LICENSE.txt) and
 [`Lucide-LICENSE.txt`](Lucide-LICENSE.txt).
+The in-game Save states title also uses raster glyphs made from Inter ExtraBold.

@@ -61,6 +61,8 @@ int g_main_item = -1;
 int g_title_blocked = 0;
 /* What the screen was asked and given, and the draws the hooks finished without drawing. */
 int g_pause_opens = 0, g_fonts = 0, g_menu_fonts = 0, g_finished = 0, g_refused = 0;
+int g_pause_releases = 0;
+bool g_pause_panel_hidden = false;
 int g_options_opens = 0;
 bool g_screen_ready = false;
 std::vector<disruptor::state_screen::Run> g_runs;
@@ -162,7 +164,17 @@ GameAsk take_game_ask() { return std::exchange(g_ask, GameAsk{}); }
 void note_ask_refused() { ++g_refused; }
 bool screen_ready() { return g_screen_ready; }
 void note_mission_names(const std::array<std::string, 13> &) {}
-void ask_open(state_browser::Place place) { g_pause_opens += place == state_browser::Place::pause ? 1 : 0; }
+void ask_open(state_browser::Place place) {
+    if (place == state_browser::Place::pause) {
+        ++g_pause_opens;
+        g_pause_panel_hidden = true;
+    }
+}
+bool pause_panel_hidden() { return g_pause_panel_hidden; }
+void release_pause_panel(uint64_t) {
+    g_pause_panel_hidden = false;
+    ++g_pause_releases;
+}
 void note_context(state_browser::Place) {}
 void note_load_left() { g_saves.reset(); }
 }  // namespace disruptor::state_screen
@@ -580,6 +592,7 @@ void test_pause_row(bool replaying) {
     g_words[kPadBefore] = 0u;
     tick();
     expect(g_words[kPadBefore] == kChoice && g_pause_opens == (replaying ? 0 : 1), "a choice on it opens the screen, the game never sees it");
+    expect(g_pause_panel_hidden == !replaying, "only an accepted pause browser request hides the panel");
     g_words[kPadNow] = kUp;
     g_words[kPadBefore] = 0u;
     tick();
@@ -607,6 +620,7 @@ void test_pause_row(bool replaying) {
     g_words[kPadBefore] = 0u;
     tick();
     expect(g_words[rows::kPauseCursor] == 0u && g_words[kPadBefore] == kDown, "wrapping cannot choose a hidden volume even with states blocked");
+    expect(!g_pause_panel_hidden && g_pause_releases == (replaying ? 0 : 1), "blocking states while still paused cancels the browser and restores the native panel");
     g_title_blocked = 0;
     g_words[kPadNow] = 0u;
     g_words[kPadBefore] = 0u;

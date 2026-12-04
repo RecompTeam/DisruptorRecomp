@@ -17,12 +17,15 @@ struct Shade {
     float r = 1.0f, g = 1.0f, b = 1.0f;
 };
 constexpr Shade kFull{}, kDim{60.0f / 128.0f, 60.0f / 128.0f, 60.0f / 128.0f}, kLit{1.5f, 1.5f, 0.0f};
+constexpr Shade kPauseTitle{1.2f, 0.15f, 0.10f};
+constexpr Shade kPauseEmpty{0.68f, 0.71f, 0.64f}, kPauseMetadata{0.80f, 0.80f, 0.73f};
 /* The menu items' colours by the item draw's index: 0 an item, 1 the chosen one, 6 a hard game. Titles take 0: yellow reads as chosen. */
 constexpr int kItem = 0, kChosen = 1, kHard = 6;
 
 struct Ui {
     Phase phase = Phase::closed;
     browser::Model model;
+    uint64_t pause_generation = 0;
     std::array<screen::Card, browser::kSlots> cards{};
     std::array<unsigned, browser::kSlots> textures{};
     std::array<bool, browser::kSlots> renew{};
@@ -64,9 +67,10 @@ browser::Model::Games games_of(const Ui &ui) {
     return games;
 }
 
-void open(Ui &ui, browser::Place place) {
+void open(Ui &ui, browser::Place place, uint64_t generation = 0) {
     ui.model = {};
     ui.model.place = place;
+    ui.pause_generation = generation;
     if (place == browser::Place::front_end) {
         ui.model.cursor = 0;
         for (int slot = 0; slot < browser::kGameSlots; ++slot)
@@ -85,6 +89,7 @@ void open(Ui &ui, browser::Place place) {
 }
 
 void close(Ui &ui) {
+    if (ui.model.place == browser::Place::pause) screen::release_pause_panel(ui.pause_generation);
     ui.phase = Phase::closing;
     ui.closing = Clock::now();
 }
@@ -94,6 +99,7 @@ void poll(Ui &ui) {
 #if defined(PSX_SDL3)
     screen::set_screen_ready(g_menu.imgui_ready);
 #endif
+    if (!g_menu.imgui_ready && screen::pause_panel_hidden()) screen::release_pause_panel();
     const std::optional<screen::GameSaves> saves = screen::game_saves();
     if (saves) ui.saves = *saves;
     const bool front = saves && screen::context_alive(browser::Place::front_end);
@@ -114,11 +120,16 @@ void poll(Ui &ui) {
     }
     if (refused || (ui.leaving && (!front || Clock::now() - ui.closing > kGoneMost))) ui.leaving = false;
     if (ui.phase == Phase::closed) {
-        const std::optional<browser::Place> place = screen::take_open();
-        if (place && g_menu.imgui_ready) open(ui, *place);
+        const std::optional<screen::OpenRequest> request = screen::take_open();
+        if (request && g_menu.imgui_ready) open(ui, request->place, request->generation);
+        else if (request && request->place == browser::Place::pause) screen::release_pause_panel(request->generation);
         else if (front && !ui.leaving && g_menu.imgui_ready) open(ui, browser::Place::front_end);
     }
-    if (ui.phase == Phase::open && Clock::now() - ui.opened > kLeftAfter && !screen::context_alive(ui.model.place)) ui.phase = Phase::closed;
+    if (ui.phase == Phase::open && ui.model.place == browser::Place::pause &&
+        ui.pause_generation != screen::pause_browser_generation()) close(ui);
+    if (ui.phase == Phase::open && Clock::now() - ui.opened > kLeftAfter && !screen::context_alive(ui.model.place)) {
+        close(ui);
+    }
     /* Keys and buttons seen down stay the screen's until they go up: the game would take a held one for a new press. */
     if (ui.phase == Phase::closing && ui.held.empty()) ui.phase = Phase::closed;
     if (ui.phase == Phase::open) {
@@ -298,7 +309,7 @@ void click(Ui &ui, bool right) {
         }
     const int cell = ui.model.place == browser::Place::front_end
                          ? browser::front_cell_at(front_shape(width, height), ui.back, px, py)
-                         : browser::card_at(browser::layout(width, height, display_aspect()), px, py);
+                         : browser::card_at(browser::layout(width, height, display_aspect(), ui.model.loads_refused), px, py);
     act(ui, ui.model.click(cell, slots_of(ui), games_of(ui)));
 }
 
@@ -382,6 +393,45 @@ std::string fitted(const screen::Font &font, std::string text, float room, int t
     return text;
 }
 
+int fitting_texel(const screen::Font &font, std::string_view text, float room, int texel) {
+    while (texel > 1 && text_width(font, text, texel) > room) --texel;
+    return texel;
+}
+
+/* PAUSED is a baked sprite. The new words use large raster glyphs with the same red palette, not enlarged 8-by-8 text. */
+void draw_pause_title(ImDrawList *draw, const screen::Font &fallback, std::string_view text, const browser::Layout &shape,
+                      float header_rule, float edge) {
+    static std::string cached;
+    static pause_title::Raster raster;
+    if (text != cached) {
+        cached = text;
+        raster = pause_title::compose(text);
+    }
+    const float middle = shape.title.x + shape.title.w / 2.0f;
+    const float top = shape.panel.y + 8.0f * edge;
+    const float bottom = shape.notice.h > 0.0f ? shape.notice.y - edge : header_rule - 2.0f * edge;
+    int texel = shape.title_texel;
+    while (texel > 1 && (raster.wide * texel > shape.title.w || pause_title::kHeight * texel > bottom - top)) --texel;
+    if (raster.wide <= 0 || raster.wide * texel > shape.title.w || pause_title::kHeight * texel > bottom - top) {
+        draw_centred(draw, fallback, text, middle, shape.title.y, fitting_texel(fallback, text, shape.title.w, shape.title_texel), kPauseTitle);
+        return;
+    }
+    const float x = std::floor(middle - static_cast<float>(raster.wide * texel) / 2.0f);
+    const float y = std::floor((top + bottom - static_cast<float>(pause_title::kHeight * texel)) / 2.0f);
+    for (int row = 0; row < pause_title::kHeight; ++row) {
+        const auto &pixels = raster.rows[static_cast<size_t>(row)];
+        for (int col = 0; col < raster.wide;) {
+            const uint8_t shade = pixels[static_cast<size_t>(col)];
+            int end = col + 1;
+            while (end < raster.wide && pixels[static_cast<size_t>(end)] == shade) ++end;
+            if (shade)
+                draw->AddRectFilled(ImVec2(x + col * texel, y + row * texel), ImVec2(x + end * texel, y + (row + 1) * texel),
+                                    IM_COL32(pause_title::kRed[shade], 0, 0, 255));
+            col = end;
+        }
+    }
+}
+
 std::string saved_words(int64_t saved, std::string_view language) {
     const std::time_t when = static_cast<std::time_t>(saved), now = std::time(nullptr);
     std::tm then{}, today{};
@@ -439,7 +489,9 @@ std::string step_keys(std::string_view language) {
 void draw_keys(ImDrawList *draw, Ui &ui, const screen::Font &font, const browser::Rect &line, int texel, std::string_view language) {
     ui.keys.clear();
     if (ui.waiting) {
-        draw_centred(draw, font, browser::word(browser::Word::saving, language), line.x + line.w / 2.0f, line.y, texel, kFull);
+        const auto text = browser::word(browser::Word::saving, language);
+        const int size = fitting_texel(font, text, line.w, texel);
+        draw_centred(draw, font, text, line.x + line.w / 2.0f, line.y + std::max(0.0f, (line.h - 8.0f * size) / 2.0f), size, kFull);
         return;
     }
     const std::array<std::string, 4> names = choice_keys(language);
@@ -451,7 +503,7 @@ void draw_keys(ImDrawList *draw, Ui &ui, const screen::Font &font, const browser
     std::vector<Item> items;
     const bool pause = ui.model.place == browser::Place::pause;
     const int cell = ui.model.cursor;
-    if (browser::is_state(cell)) {
+    if (browser::is_state(cell) && (!pause || ui.read)) {
         const browser::Slot slot = slots_of(ui)[static_cast<size_t>(cell)];
         /* LOAD GAME has no line for it under its title: the note stands where LOAD would. */
         if (!pause && ui.model.loads_refused && slot.present && slot.loads) items.push_back({std::string(browser::word(browser::Word::hardcore, language)), {}});
@@ -467,28 +519,53 @@ void draw_keys(ImDrawList *draw, Ui &ui, const screen::Font &font, const browser
     }
     /* LOAD GAME has RETURN TO MAIN MENU on it. */
     if (pause) items.push_back({words(1, browser::Word::back), browser::Key::back});
-    const float gap = static_cast<float>(4 * font.space * texel);
-    float wide = 0.0f;
-    for (const Item &item : items) wide += text_width(font, item.text, texel) + (wide > 0.0f ? gap : 0.0f);
+    const auto width_at = [&](int size) {
+        const float gap = static_cast<float>(4 * font.space * size);
+        float wide = 0.0f;
+        for (const Item &item : items) wide += text_width(font, item.text, size) + (wide > 0.0f ? gap : 0.0f);
+        return wide;
+    };
+    if (pause) while (texel > 1 && width_at(texel) > line.w) --texel;
+    const float gap = static_cast<float>(4 * font.space * texel), wide = width_at(texel);
+    const float y = line.y + std::max(0.0f, (line.h - 8.0f * texel) / 2.0f);
     float x = std::floor(line.x + (line.w - wide) / 2.0f);
     for (const Item &item : items) {
         const float width = text_width(font, item.text, texel);
-        draw_text(draw, font, item.text, x, line.y, texel, item.key ? kFull : kDim);
-        if (item.key) ui.keys.push_back({{x, line.y - static_cast<float>(2 * texel), width, static_cast<float>(12 * texel)}, *item.key});
+        draw_text(draw, font, item.text, x, y, texel, item.key ? kFull : kDim);
+        if (item.key) ui.keys.push_back({{x, y - static_cast<float>(2 * texel), width, static_cast<float>(12 * texel)}, *item.key});
         x += width + gap;
     }
 }
 
+void draw_panel(ImDrawList *draw, const browser::Rect &box, float edge, int opacity = 208) {
+    const ImVec2 first(box.x, box.y), last(box.x + box.w, box.y + box.h);
+    draw->AddRectFilled(first, last, IM_COL32(16, 17, 23, opacity));
+    draw->AddRect(first, last, IM_COL32(133, 136, 138, 255), 0.0f, 0, 2.0f * edge);
+    draw->AddRectFilled(ImVec2(first.x + 2.0f * edge, first.y + 2.0f * edge), ImVec2(last.x - 2.0f * edge, first.y + 4.0f * edge),
+                        IM_COL32(163, 167, 166, 255));
+    draw->AddRectFilled(ImVec2(first.x + 2.0f * edge, first.y + 2.0f * edge), ImVec2(first.x + 4.0f * edge, last.y - 2.0f * edge),
+                        IM_COL32(144, 149, 148, 255));
+    draw->AddRectFilled(ImVec2(last.x - 4.0f * edge, first.y + 4.0f * edge), ImVec2(last.x - edge, last.y - edge),
+                        IM_COL32(53, 57, 56, 255));
+    draw->AddRectFilled(ImVec2(first.x + 4.0f * edge, last.y - 4.0f * edge), ImVec2(last.x - edge, last.y - edge),
+                        IM_COL32(41, 46, 46, 255));
+    draw->AddRect(ImVec2(first.x + 6.0f * edge, first.y + 6.0f * edge), ImVec2(last.x - 6.0f * edge, last.y - 6.0f * edge),
+                  IM_COL32(78, 81, 80, 255), 0.0f, 0, edge);
+}
+
 /* A box over the cards with its lines, the last of which the caller fills: its top and the row of that line. */
 std::pair<browser::Rect, float> question_box(ImDrawList *draw, const screen::Font &font, const std::vector<std::string> &lines, float last_wide,
-                                             float middle, float centre, int texel) {
-    const float line = static_cast<float>(font.high * texel), pad = static_cast<float>(8 * texel);
+                                             float middle, float centre, int texel, bool pause) {
+    const float line = static_cast<float>(std::max(8, font.high) * texel), pad = static_cast<float>(8 * texel);
     float wide = last_wide;
     for (const std::string &text : lines) wide = std::max(wide, text_width(font, text, texel));
     const float box_wide = wide + 2.0f * pad, box_high = static_cast<float>(lines.size() + 1) * (line + pad) + pad;
     const browser::Rect box{std::floor(middle - box_wide / 2.0f), std::floor(centre - box_high / 2.0f), box_wide, box_high};
-    draw->AddRectFilled(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h), IM_COL32(8, 8, 12, 245));
-    draw->AddRect(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h), IM_COL32(150, 150, 0, 255), 0.0f, 0, static_cast<float>(texel));
+    if (pause) draw_panel(draw, box, std::max(1.0f, static_cast<float>(texel) / 2.0f), 245);
+    else {
+        draw->AddRectFilled(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h), IM_COL32(8, 8, 12, 245));
+        draw->AddRect(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h), IM_COL32(150, 150, 0, 255), 0.0f, 0, static_cast<float>(texel));
+    }
     float y = box.y + pad;
     for (const std::string &text : lines) {
         draw_centred(draw, font, text, middle, y, texel, kFull);
@@ -497,7 +574,8 @@ std::pair<browser::Rect, float> question_box(ImDrawList *draw, const screen::Fon
     return {box, y};
 }
 
-void draw_question(ImDrawList *draw, Ui &ui, const screen::Font &font, float middle, float centre, int texel, std::string_view language) {
+void draw_question(ImDrawList *draw, Ui &ui, const screen::Font &font, float middle, float centre, int texel,
+                   const std::optional<std::pair<float, float>> &pointer, std::string_view language, float room = 0.0f) {
     if (ui.model.asking == browser::Ask::none) return;
     const std::string key = browser::key_of(ui.model.cursor);
     std::vector<std::string> lines;
@@ -511,20 +589,33 @@ void draw_question(ImDrawList *draw, Ui &ui, const screen::Font &font, float mid
     default: break;
     }
     const std::string yes(browser::word(browser::Word::yes, language)), no(browser::word(browser::Word::no, language));
+    if (room > 0.0f) {
+        const auto needed = [&](int size) {
+            float wide = text_width(font, yes + "    " + no, size);
+            for (const auto &line : lines) wide = std::max(wide, text_width(font, line, size));
+            return wide + 16.0f * size;
+        };
+        while (texel > 1 && needed(texel) > room) --texel;
+    }
     const float spaced = text_width(font, "    ", texel), yes_wide = text_width(font, yes, texel), no_wide = text_width(font, no, texel);
-    const auto [box, y] = question_box(draw, font, lines, yes_wide + spaced + no_wide, middle, centre, texel);
-    const float pad = static_cast<float>(8 * texel), line = static_cast<float>(font.high * texel);
+    const auto [box, y] = question_box(draw, font, lines, yes_wide + spaced + no_wide, middle, centre, texel, ui.model.place == browser::Place::pause);
+    const float pad = static_cast<float>(8 * texel), line = static_cast<float>(std::max(8, font.high) * texel);
     const float x = std::floor(middle - (yes_wide + spaced + no_wide) / 2.0f);
+    ui.yes = {x - pad / 2.0f, y - pad / 2.0f, yes_wide + pad, line + pad};
+    ui.no = {x + yes_wide + spaced - pad / 2.0f, y - pad / 2.0f, no_wide + pad, line + pad};
+    if (pointer && !ui.waiting && !ui.fade.holds()) {
+        const auto [px, py] = *pointer;
+        ui.model.hover_answer(ui.pointed && *ui.pointed != *pointer, ui.yes.contains(px, py), ui.no.contains(px, py));
+        ui.pointed = *pointer;
+    }
     /* In the menu font the answers take the game's colours: the chosen one blinks yellow as the game's items do. */
     const Shade lit = font.menu ? item_shade(ui.saves, true, false) : kLit, dim = font.menu ? game_shade(ui.saves, kItem) : kDim;
     draw_text(draw, font, yes, x, y, texel, ui.model.yes ? lit : dim);
     draw_text(draw, font, no, x + yes_wide + spaced, y, texel, ui.model.yes ? dim : lit);
-    ui.yes = {x - pad / 2.0f, y - pad / 2.0f, yes_wide + pad, line + pad};
-    ui.no = {x + yes_wide + spaced - pad / 2.0f, y - pad / 2.0f, no_wide + pad, line + pad};
 }
 
 void draw_picture(ImDrawList *draw, unsigned texture, const files::Picture &picture, const browser::Rect &box) {
-    if (texture == 0u || picture.empty()) return;
+    if (texture == 0u || picture.empty() || box.w <= 0.0f || box.h <= 0.0f) return;
     const browser::Crop crop = browser::cover(static_cast<float>(picture.width) / static_cast<float>(picture.height), box.w / box.h);
     draw->AddImage(static_cast<ImTextureID>(texture), ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h), ImVec2(crop.u0, crop.v0),
                    ImVec2(crop.u1, crop.v1));
@@ -548,6 +639,39 @@ void draw_state_cards(ImDrawList *draw, Ui &ui, const screen::Font &font, const 
         for (size_t line = 0; line < lines.size(); ++line)
             draw_text(draw, font, fitted(font, lines[line], picture.w, texel), picture.x, first + 10.0f * t * static_cast<float>(line), texel,
                       line == 0 ? (chosen ? kLit : kFull) : kDim);
+    }
+}
+
+void draw_pause_cards(ImDrawList *draw, Ui &ui, const screen::Font &font, const browser::Layout &shape, float edge,
+                      std::string_view language) {
+    const float t = static_cast<float>(shape.texel), inset = 3.0f * edge;
+    for (int slot = 0; slot < browser::kSlots; ++slot) {
+        const auto &card = shape.cards[static_cast<size_t>(slot)];
+        const auto &picture = shape.pictures[static_cast<size_t>(slot)];
+        const screen::Card &data = ui.cards[static_cast<size_t>(slot)];
+        const bool chosen = ui.model.cursor == slot;
+        const auto lines = card_lines(data, slot, language);
+        const ImVec2 first(card.x, card.y), last(card.x + card.w, card.y + card.h);
+        draw->AddRectFilled(first, last, data.present ? IM_COL32(16, 18, 17, 235) : IM_COL32(21, 25, 26, 105));
+        if (data.present) {
+            draw_picture(draw, ui.textures[static_cast<size_t>(slot)], data.picture,
+                         {picture.x + inset, picture.y + inset, picture.w - 2.0f * inset, picture.h - inset});
+            const float room = card.w - 2.0f * inset;
+            const int main_size = fitting_texel(font, lines[0], room, shape.texel);
+            draw_text(draw, font, fitted(font, lines[0], room, main_size), card.x + inset, picture.y + picture.h + 2.0f * t,
+                      main_size, chosen ? kLit : kFull);
+            std::string metadata = lines[1];
+            if (!lines[2].empty()) metadata += (metadata.empty() ? "" : " ") + lines[2];
+            const int detail_size = fitting_texel(font, metadata, room, shape.texel);
+            draw_text(draw, font, fitted(font, metadata, room, detail_size), card.x + inset, picture.y + picture.h + 12.0f * t,
+                      detail_size, kPauseMetadata);
+        } else {
+            draw_text(draw, font, lines[0], card.x + 9.0f * edge, card.y + 8.0f * edge, shape.texel, chosen ? kLit : kFull);
+            const int size = fitting_texel(font, lines[1], card.w - 2.0f * inset, shape.texel);
+            draw_centred(draw, font, lines[1], card.x + card.w / 2.0f, card.y + (card.h - 8.0f * size) / 2.0f, size, kPauseEmpty);
+        }
+        draw->AddRect(first, last, chosen ? IM_COL32(239, 223, 46, 255) : IM_COL32(76, 81, 77, 255), 0.0f, 0,
+                      chosen ? 2.0f * edge : edge);
     }
 }
 
@@ -634,6 +758,7 @@ void free_textures(Ui &ui) {
 
 /* The pause's SAVE STATES under RESUME, where the game's lines are drawn: they are not scaled with the HUD. */
 void draw_pause_row(int width, int height, ImDrawList *draw) {
+    if (screen::pause_panel_hidden()) return;
     const std::vector<screen::Run> runs = screen::pause_row();
     if (runs.empty()) return;
     int numerator = 4, denominator = 3;
@@ -675,24 +800,36 @@ void draw_front(ImDrawList *draw, Ui &ui, int width, int height, const std::opti
     const float centre = (shape.games.front().y + shape.cards.back().y + shape.cards.back().h) / 2.0f;
     if (ui.model.asking != browser::Ask::none)
         draw->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(static_cast<float>(width), static_cast<float>(height)), IM_COL32(0, 0, 0, 150));
-    draw_question(draw, ui, menu, middle, centre, shape.big, language);
+    draw_question(draw, ui, menu, middle, centre, shape.big, pointer, language);
 }
 
 void draw_pause(ImDrawList *draw, Ui &ui, int width, int height, const std::optional<std::pair<float, float>> &pointer, std::string_view language) {
     const screen::Font font = screen::font();
-    const browser::Layout shape = browser::layout(width, height, display_aspect());
+    const browser::Layout shape = browser::layout(width, height, display_aspect(), ui.model.loads_refused);
+    if (shape.panel.w <= 0.0f) return;
     if (pointer) hover(ui, browser::card_at(shape, pointer->first, pointer->second), *pointer);
-    draw->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(static_cast<float>(width), static_cast<float>(height)), IM_COL32(0, 0, 0, 244));
-    const std::string title(browser::word(browser::Word::title, language));
-    draw_centred(draw, font, title, shape.title.x + shape.title.w / 2.0f, shape.title.y, 2 * shape.texel, kFull);
+    const float edge = std::max(1.0f, std::round(shape.scene.h / 720.0f));
+    draw_panel(draw, shape.panel, edge);
+    const float header_end = ui.model.loads_refused ? shape.notice.y + shape.notice.h : shape.title.y + shape.title.h;
+    const float header_rule = std::floor((header_end + shape.cards[0].y) / 2.0f);
+    const float footer_rule = std::floor((shape.footer.y + shape.cards.back().y + shape.cards.back().h) / 2.0f);
+    const float left = shape.panel.x + 8.0f * edge, right = shape.panel.x + shape.panel.w - 8.0f * edge;
+    draw->AddRectFilled(ImVec2(left, shape.panel.y + 8.0f * edge), ImVec2(right, header_rule), IM_COL32(16, 17, 23, 235));
+    draw->AddRectFilled(ImVec2(left, footer_rule), ImVec2(right, shape.panel.y + shape.panel.h - 8.0f * edge), IM_COL32(16, 17, 23, 235));
+    const std::string_view title = browser::word(browser::Word::title, language);
+    const float middle = shape.title.x + shape.title.w / 2.0f;
+    draw_pause_title(draw, font, title, shape, header_rule, edge);
     if (ui.model.loads_refused) {
         const std::string note(browser::word(browser::Word::hardcore, language));
-        draw_centred(draw, font, note, shape.title.x + shape.title.w / 2.0f, shape.title.y + shape.title.h + static_cast<float>(shape.texel),
-                     shape.texel, kDim);
+        draw_centred(draw, font, note, middle, shape.notice.y, fitting_texel(font, note, shape.notice.w, shape.texel), kPauseMetadata);
     }
-    if (ui.read) draw_state_cards(draw, ui, font, shape.pictures, shape.texel, language);
+    for (const float y : {header_rule, footer_rule})
+        draw->AddRectFilled(ImVec2(shape.title.x, y), ImVec2(shape.title.x + shape.title.w, y + edge), IM_COL32(88, 91, 85, 255));
+    if (ui.read) draw_pause_cards(draw, ui, font, shape, edge, language);
+    else draw_centred(draw, font, browser::word(browser::Word::loading, language), middle, shape.panel.y + shape.panel.h / 2.0f,
+                     shape.texel, kPauseMetadata);
     draw_keys(draw, ui, font, shape.footer, shape.texel, language);
-    draw_question(draw, ui, font, shape.title.x + shape.title.w / 2.0f, shape.cards[4].y + shape.cards[4].h / 2.0f, shape.texel, language);
+    draw_question(draw, ui, font, middle, shape.cards[4].y + shape.cards[4].h / 2.0f, shape.texel, pointer, language, shape.title.w);
 }
 
 }  // namespace

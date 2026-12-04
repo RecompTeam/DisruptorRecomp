@@ -107,7 +107,14 @@ void ask_game(GameAsk ask);
 bool take_ask_refused();
 std::vector<Run> pause_row();
 bool opening();
-std::optional<state_browser::Place> take_open();
+struct OpenRequest {
+    state_browser::Place place;
+    uint64_t generation = 0;
+};
+std::optional<OpenRequest> take_open();
+bool pause_panel_hidden();
+uint64_t pause_browser_generation();
+void release_pause_panel(uint64_t generation = 0);
 bool context_alive(state_browser::Place place);
 std::string mission_name(uint32_t mission);
 

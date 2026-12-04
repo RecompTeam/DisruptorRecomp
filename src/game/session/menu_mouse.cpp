@@ -494,6 +494,7 @@ void pause_states() {
     if (const uint32_t taken = pressed & ~step.pressed; taken != 0u) psx_mod_write_word(kPadBefore, before | taken);
     if (step.open_options && pointing::allowed()) disruptor_options_hint_open();
     if (!offered) {
+        if (screen::pause_panel_hidden()) screen::release_pause_panel();
         screen::publish_pause_row({});
         return;
     }

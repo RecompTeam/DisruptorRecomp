@@ -1,3 +1,4 @@
+#include "game/ui/pause_title_font.h"
 #include "game/ui/state_browser.h"
 
 #include <cmath>
@@ -76,6 +77,18 @@ void test_grid() {
                         for (const int each : other) known = known || each == next;
                     expect(known, "a step never leaves the place's cells");
                 }
+}
+
+void test_pause_generation() {
+    browser::PauseGeneration pauses;
+    const uint64_t first = pauses.acquire();
+    expect(pauses.owns(first) && pauses.acquire() == 0, "only one pause browser can own the panel at a time");
+    expect(pauses.release() && !pauses.owns(first), "context loss cancels the open browser");
+    const uint64_t second = pauses.acquire();
+    expect(second != first && pauses.owns(second) && !pauses.owns(first),
+           "a poll of the old open browser detects a newer request even when both use the same pause scene");
+    expect(!pauses.release(first) && pauses.owns(second), "closing the stale view cannot release the new request's panel");
+    expect(pauses.release(second) && pauses.active() == 0, "the current view can release the panel normally");
 }
 
 void test_front_end() {
@@ -181,6 +194,32 @@ void test_pause() {
     expect(model.press(browser::Key::back, slots).act == browser::Do::close, "back closes the pause's screen");
 }
 
+void test_question_hover() {
+    browser::Model model;
+    model.place = browser::Place::pause;
+    model.read = true;
+    const auto slots = slots_with({0});
+    for (const auto question : {browser::Ask::load, browser::Ask::save, browser::Ask::erase}) {
+        model.ask(question);
+        expect(!model.yes, "the confirmation initially selects NO");
+        model.hover_answer(false, true, false);
+        expect(!model.yes, "a stationary cursor does not change the default answer");
+        model.hover_answer(true, true, false);
+        expect(model.yes && model.asking == question, "moving onto YES selects it without answering");
+        model.press(browser::Key::right, slots);
+        model.hover_answer(false, true, false);
+        expect(!model.yes, "the keyboard keeps its choice while the mouse is stationary");
+        model.hover_answer(true, true, false);
+        model.hover_answer(true, false, false);
+        expect(model.yes, "moving away from both choices retains the selection");
+        model.hover_answer(true, false, true);
+        expect(!model.yes && model.asking == question, "moving onto NO selects it without answering");
+        model.answer(false);
+        model.hover_answer(true, true, false);
+        expect(!model.yes && model.asking == browser::Ask::none, "hover does nothing after the dialog closes");
+    }
+}
+
 void test_captions() {
     expect(browser::caption(1, {}, "") == std::array<std::string, 3>{"F2", "EMPTY", ""}, "an empty slot says so under its key");
     expect(browser::caption(3, {true, true, false, false, "TRITON", "2 NOV 10:31"}, "") ==
@@ -225,24 +264,39 @@ void test_layout() {
     expect(tall.v0 == 0.0f && std::abs(tall.u0 - (1.0f - (16.0f / 9.0f) / (21.0f / 9.0f)) / 2.0f) < 1e-6f, "a wider one its middle columns");
     for (const auto &[width, height] : {std::pair{1920, 1080}, std::pair{1280, 720}, std::pair{3840, 2160}, std::pair{1024, 768}, std::pair{2560, 1080}}) {
         const browser::Layout shape = browser::layout(width, height, 16.0f / 9.0f);
-        bool inside = true, apart = true;
+        const auto &panel = shape.panel;
+        const auto &scene = shape.scene;
+        bool inside = panel.x >= scene.x - 1.0f && panel.y >= scene.y - 1.0f && panel.x + panel.w <= scene.x + scene.w + 1.0f &&
+                      panel.y + panel.h <= scene.y + scene.h + 1.0f && panel.w < scene.w && panel.h < scene.h, apart = true;
         for (int cell = 0; cell < browser::kSlots; ++cell) {
             const browser::Rect &card = shape.cards[static_cast<size_t>(cell)];
-            inside = inside && card.x >= 0.0f && card.y > shape.title.y + shape.title.h && card.x + card.w <= width &&
+            inside = inside && card.x >= panel.x && card.y > shape.title.y + shape.title.h && card.x + card.w <= panel.x + panel.w &&
                      card.y + card.h <= shape.footer.y &&
-                     card.h == shape.pictures[static_cast<size_t>(cell)].h + browser::kCardLines * static_cast<float>(shape.texel);
+                     card.h == shape.pictures[static_cast<size_t>(cell)].h + browser::kPauseCardLines * static_cast<float>(shape.texel);
             if (cell % browser::kColumns != 0)
                 apart = apart && card.x >= shape.cards[static_cast<size_t>(cell - 1)].x + shape.cards[static_cast<size_t>(cell - 1)].w;
         }
-        expect(inside, "every card lies between the title and the keys' line, inside the window");
+        expect(inside, "every card lies in the compact panel, leaving the game visible around it");
         expect(apart, "cards do not overlap");
         expect(browser::card_at(shape, shape.cards[5].x + 1.0f, shape.cards[5].y + 1.0f) == 5 && browser::card_at(shape, 0.0f, 0.0f) == -1,
                "a point finds its card");
         const float before = shape.cards[8].x - shape.cards[0].x, after = shape.cards[3].x + shape.cards[3].w - (shape.cards[10].x + shape.cards[10].w);
         expect(std::abs(before - after) <= 1.0f && before > 0.0f, "the pause's last row of three stands in the middle");
     }
-    expect(browser::layout(1920, 1080, 4.0f / 3.0f).texel == 2 && browser::layout(3840, 2160, 4.0f / 3.0f).texel == 4,
+    expect(browser::layout(1920, 1080, 4.0f / 3.0f).texel == 2 && browser::layout(3840, 2160, 4.0f / 3.0f).texel == 5,
            "letters grow with the window");
+    const auto approved = browser::layout(1280, 720, 16.0f / 9.0f);
+    expect(std::abs(approved.panel.w - 928.0f) <= 2.0f && std::abs(approved.panel.h - 556.0f) <= 3.0f && approved.title_texel == 3,
+           "the approved compact grid's proportions are retained at 720p");
+    for (const float aspect : {4.0f / 3.0f, 16.0f / 9.0f, 21.0f / 9.0f, 32.0f / 9.0f}) {
+        const auto shape = browser::layout(2560, 1440, aspect, true);
+        expect(shape.notice.y >= shape.title.y + shape.title.h && shape.notice.y + shape.notice.h < shape.cards[0].y &&
+                   shape.cards.back().y + shape.cards.back().h <= shape.footer.y &&
+                   shape.footer.y + shape.footer.h < shape.panel.y + shape.panel.h,
+               "hardcore's message has its own row and never displaces the footer outside the panel");
+        expect(shape.panel.x >= shape.scene.x - 1.0f && shape.panel.x + shape.panel.w <= shape.scene.x + shape.scene.w + 1.0f,
+               "the panel remains inside the actual game picture at every supported aspect");
+    }
     for (const auto &[width, height] : {std::pair{1920, 1080}, std::pair{1280, 720}, std::pair{3840, 2160}, std::pair{1440, 1080}, std::pair{2560, 1080}, std::pair{2560, 1440}, std::pair{1080, 1440}, std::pair{1600, 900},
                                          std::pair{1366, 768}, std::pair{1440, 810}}) {
         const float unit = static_cast<float>(height) / 240.0f;
@@ -286,18 +340,44 @@ void test_layout() {
     }
 }
 
+void test_pause_title() {
+    namespace title = disruptor::pause_title;
+    for (const auto &glyph : title::kGlyphs) {
+        const size_t wide = glyph.rows.front().size();
+        expect(wide > 0, "each title glyph has a width");
+        for (const auto row : glyph.rows) {
+            expect(row.size() == wide, "title glyph rows share their width");
+            for (const char shade : row)
+                expect(shade >= '0' && shade < '0' + static_cast<int>(title::kRed.size()), "title uses only the native red palette");
+        }
+    }
+    for (const std::string_view language : {"English", "French", "German", "Japanese"}) {
+        const auto raster = title::compose(browser::word(browser::Word::title, language));
+        expect(raster.wide > 0 && raster.wide <= title::kMaxWidth, "every localized title has the large raster glyphs");
+        bool visible = false;
+        for (const auto &row : raster.rows) for (const auto pixel : row) visible = visible || pixel != 0;
+        expect(visible, "the localized title is not blank");
+    }
+    expect(title::compose("SAVE STATES").wide == 114 && title::kHeight == 15,
+           "the title retains the native-like large glyph proportions");
+    expect(title::compose("SAVE?").wide == 0, "unsupported letters take the text fallback");
+}
+
 }  // namespace
 
 int main() {
     test_words();
     test_missions_and_dates();
     test_grid();
+    test_pause_generation();
     test_front_end();
     test_saved_games();
     test_pause();
+    test_question_hover();
     test_captions();
     test_load_fade();
     test_layout();
+    test_pause_title();
     if (g_failures != 0) return 1;
     std::cout << "disruptor state browser: PASS\n";
     return 0;

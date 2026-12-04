@@ -590,6 +590,62 @@ require(
     and "draw_pause_row(width, height, ImGui::GetBackgroundDrawList());" in read("src/game/ui/menu/state_browser.cpp"),
     "the host SAVE STATES line is drawn behind the modern settings, not lost or placed over the settings window",
 )
+state_browser = read("src/game/ui/menu/state_browser.cpp")
+state_screen = read("src/game/session/state_screen.cpp")
+require(
+    "g_hiding.load() || (paused && pause_panel_hidden())" in function_body(state_screen, "pause_draw_entry")
+    and "g_pause_browser.acquire()" in function_body(state_screen, "ask_open")
+    and "screen::release_pause_panel(ui.pause_generation);" in function_body(state_browser, "close")
+    and "screen::release_pause_panel();" in function_body(state_browser, "poll")
+    and "screen::release_pause_panel();" in function_body(state_screen, "disruptor_state_screen_loaded")
+    and "if (screen::pause_panel_hidden()) return;" in function_body(state_browser, "draw_pause_row"),
+    "the browser hides the entire native pause panel and its host row independently of thumbnail capture, and releases it on exit",
+)
+require(
+    "if (!g_menu.imgui_ready && screen::pause_panel_hidden()) screen::release_pause_panel();"
+    in function_body(state_browser, "poll")
+    and "if (screen::pause_panel_hidden()) screen::release_pause_panel();"
+    in function_body(read("src/game/session/menu_mouse.cpp"), "pause_states")
+    and "g_asked && g_asked->place == browser::Place::pause" in function_body(state_screen, "release_pause_panel")
+    and "g_ready && g_ready->place == browser::Place::pause" in function_body(state_screen, "release_pause_panel")
+    and "g_pause_browser.owns(g_snap.generation)" in function_body(state_screen, "finish")
+    and "snap.kind == Snap::Kind::scene && !screen::g_pause_browser.owns(snap.generation)"
+    in function_body(state_screen, "disruptor_state_screen_frame")
+    and "!screen::context_alive(ui.model.place)) {\n        close(ui);" in function_body(state_browser, "poll"),
+    "losing UI or pause context cancels queued and in-flight openings and uses the held-key closing path",
+)
+require(
+    "ui.pause_generation = generation;" in function_body(state_browser, "open")
+    and "open(ui, request->place, request->generation)" in function_body(state_browser, "poll")
+    and "ui.pause_generation != screen::pause_browser_generation()" in function_body(state_browser, "poll")
+    and "if (!g_pause_browser.release(generation)) return;" in function_body(state_screen, "release_pause_panel"),
+    "a stale browser or capture cannot close a newer pause request",
+)
+require(
+    "draw_panel(draw, shape.panel, edge);" in function_body(state_browser, "draw_pause")
+    and "draw_pause_cards(draw, ui, font, shape, edge, language);" in function_body(state_browser, "draw_pause")
+    and "IM_COL32(0, 0, 0, 244)" not in function_body(state_browser, "draw_pause")
+    and "browser::layout(width, height, display_aspect(), ui.model.loads_refused)"
+    in function_body(state_browser, "click")
+    and "browser::layout(width, height, display_aspect(), ui.model.loads_refused)"
+    in function_body(state_browser, "draw_pause"),
+    "the compact pause panel and its pointer use the same layout, including the hardcore notice",
+)
+require(
+    "draw_pause_title(draw, font, title, shape, header_rule, edge);" in function_body(state_browser, "draw_pause")
+    and "pause_title::compose(text)" in function_body(state_browser, "draw_pause_title")
+    and "pause_title::kRed[shade]" in function_body(state_browser, "draw_pause_title")
+    and "pause_title::kHeight * texel > bottom - top" in function_body(state_browser, "draw_pause_title"),
+    "the pause browser uses a large cached raster title with the original red palette, confined to the header",
+)
+question = function_body(state_browser, "draw_question")
+require(
+    question.index("ui.yes =") < question.index("ui.model.hover_answer(") < question.index("draw_text(draw, font, yes,")
+    and "ui.pointed && *ui.pointed != *pointer" in question
+    and "ui.yes.contains(px, py), ui.no.contains(px, py)" in question
+    and "ui.pointed = *pointer;" in question,
+    "the confirmation updates its selected answer from current mouse hitboxes before drawing and does not override stationary keyboard input",
+)
 
 for token in (
     "disruptor_cheats_set_god_mode",

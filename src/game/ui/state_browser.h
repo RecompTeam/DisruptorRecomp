@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -14,6 +15,30 @@
 namespace disruptor::state_browser {
 
 inline constexpr int kSlots = 11, kColumns = 4, kRows = 3;
+
+/* Changes are serialized by the screen's mutex; the native draw hook only reads the current owner. */
+class PauseGeneration {
+public:
+    uint64_t active() const { return active_.load(); }
+    bool owns(uint64_t generation) const { return generation != 0 && active() == generation; }
+
+    uint64_t acquire() {
+        if (active()) return 0;
+        if (++next_ == 0) ++next_;
+        active_.store(next_);
+        return next_;
+    }
+
+    bool release(uint64_t owner = 0) {
+        if (owner && !owns(owner)) return false;
+        active_.store(0);
+        return true;
+    }
+
+private:
+    std::atomic<uint64_t> active_{0};
+    uint64_t next_ = 0;
+};
 
 enum class Word {
     title, empty, load, save, erase, back, yes, no, today, yesterday, main_menu, other_build, hardcore, regular, hard,
@@ -269,6 +294,12 @@ struct Model {
         return {};
     }
 
+    void hover_answer(bool moved, bool over_yes, bool over_no) {
+        if (!moved || asking == Ask::none) return;
+        if (over_yes) yes = true;
+        else if (over_no) yes = false;
+    }
+
     Outcome press(Key key, const States &states, const Games &games = {}) {
         if (!read && key != Key::back) return {};
         if (asking != Ask::none) {
@@ -378,38 +409,50 @@ struct Rect {
 
 /* A slot's three lines of 8 texels under its picture, with their gaps. */
 inline constexpr int kCardLines = 2 + 8 + 2 + 8 + 2 + 8;
+inline constexpr int kPauseCardLines = 2 + 8 + 2 + 8 + 2;
 
-/* Where the screen's parts go in a window of `width` by `height` pixels: the cards' pictures at `aspect`, three lines of
- * text under each, the title above and the keys' line below. Letters are 8 texels high, `texel` pixels each. */
+/* The pause's panel is confined to the game picture, including in a letterboxed window. */
 struct Layout {
-    int texel = 1;
-    Rect title, footer;
+    int texel = 1, title_texel = 1;
+    Rect scene, panel, title, notice, footer;
     std::array<Rect, kSlots> cards{}, pictures{};
 };
 
-inline Layout layout(int width, int height, float aspect) {
+inline Layout layout(int width, int height, float aspect, bool notice = false) {
     Layout out;
     if (width <= 0 || height <= 0) return out;
-    aspect = std::clamp(aspect, 4.0f / 3.0f, 21.0f / 9.0f);
-    out.texel = std::max(1, static_cast<int>(std::lround(height / 540.0)));
-    const float t = static_cast<float>(out.texel), line = 8.0f * t, gap = 6.0f * t;
-    const float title_high = 2.0f * line + 2.0f * gap, footer_high = line + 2.0f * gap;
-    const float text_high = static_cast<float>(kCardLines) * t;
-    const float room_wide = static_cast<float>(width) * 0.94f, room_high = static_cast<float>(height) - title_high - footer_high - 2.0f * gap;
-    const float by_width = (room_wide - 3.0f * gap) / kColumns;
-    const float by_height = ((room_high - 2.0f * gap) / kRows - text_high) * aspect;
-    const float picture_wide = std::max(16.0f, std::floor(std::min(by_width, by_height)));
-    const float picture_high = std::floor(picture_wide / aspect);
-    const float card_high = picture_high + text_high;
-    const float grid_wide = kColumns * picture_wide + 3.0f * gap, grid_high = kRows * card_high + 2.0f * gap;
-    const float left = std::floor((static_cast<float>(width) - grid_wide) / 2.0f);
-    const float top = std::floor(title_high + gap + std::max(0.0f, (room_high - grid_high) / 2.0f));
-    out.title = {left, gap, grid_wide, 2.0f * line};
-    out.footer = {left, static_cast<float>(height) - footer_high + gap, grid_wide, line};
+    aspect = std::isfinite(aspect) ? std::clamp(aspect, 4.0f / 3.0f, 32.0f / 9.0f) : 4.0f / 3.0f;
+    const float scene_wide = std::min(static_cast<float>(width), static_cast<float>(height) * aspect);
+    const float scene_high = std::min(static_cast<float>(height), static_cast<float>(width) / aspect);
+    out.scene = {(width - scene_wide) / 2.0f, (height - scene_high) / 2.0f, scene_wide, scene_high};
+    const float scale = scene_high / 720.0f;
+    const float panel_wide = std::floor(std::min(scene_wide * 0.92f, scene_high * 1.29f));
+    const float panel_high = std::floor(scene_high * 0.775f);
+    out.panel = {std::floor((width - panel_wide) / 2.0f), std::floor((height - panel_high) / 2.0f), panel_wide, panel_high};
+    out.texel = std::max(1, static_cast<int>(std::lround(scene_high / 480.0f)));
+    out.title_texel = std::max(1, static_cast<int>(std::lround(scene_high / 240.0f)));
+    const float t = static_cast<float>(out.texel), pad = std::max(4.0f, std::floor(20.0f * scale));
+    const float gap = std::max(2.0f, std::floor(12.0f * scale)), row_gap = std::max(2.0f, std::floor(8.0f * scale));
+    const float inner_left = out.panel.x + pad, inner_wide = panel_wide - 2.0f * pad;
+    out.title = {inner_left, out.panel.y + std::floor(1.2f * pad), inner_wide, 8.0f * out.title_texel};
+    float header_end = out.title.y + out.title.h;
+    if (notice) {
+        out.notice = {inner_left, header_end + std::floor(gap / 2.0f), inner_wide, 8.0f * t};
+        header_end = out.notice.y + out.notice.h;
+    }
+    const float footer_high = std::max(12.0f * t, std::floor(40.0f * scale));
+    out.footer = {inner_left, out.panel.y + panel_high - std::floor(0.7f * pad) - footer_high, inner_wide, footer_high};
+    const float top = std::floor(header_end + 2.0f * gap), bottom = out.footer.y - gap;
+    const float picture_wide = std::floor((inner_wide - 5.0f * gap) / kColumns);
+    const float card_high = std::floor((bottom - top - 2.0f * row_gap) / kRows);
+    const float picture_high = card_high - static_cast<float>(kPauseCardLines) * t;
+    if (picture_wide <= 0.0f || picture_high <= 0.0f) return {};
+    const float grid_wide = kColumns * picture_wide + 3.0f * gap;
+    const float left = std::floor((width - grid_wide) / 2.0f);
     for (int cell = 0; cell < kSlots; ++cell) {
         const float inset = cell / kColumns == kRows - 1 ? std::floor((picture_wide + gap) / 2.0f) : 0.0f; /* the last three in the middle */
         const float x = left + inset + static_cast<float>(cell % kColumns) * (picture_wide + gap);
-        const float y = top + static_cast<float>(cell / kColumns) * (card_high + gap);
+        const float y = top + static_cast<float>(cell / kColumns) * (card_high + row_gap);
         out.cards[static_cast<size_t>(cell)] = {x, y, picture_wide, card_high};
         out.pictures[static_cast<size_t>(cell)] = {x, y, picture_wide, picture_high};
     }
