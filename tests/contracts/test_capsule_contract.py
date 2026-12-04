@@ -192,7 +192,7 @@ require(
     in capsule
     and "static int host_ui_sink(const void *event, void *) {\n    return psx_host_ui_handle_event(static_cast<const SDL_Event *>(event));\n}\n"
     in host
-    and host.index("        if (psx_host_input_sink_dispatch(&ev)) continue;\n")
+    and host.index("        if (psx_host_input_sink_dispatch(&ev)) {\n")
     < host.index("            if (key >= SDLK_F1 && key <= SDLK_F12) {"),
     "every F12 press outside the menu and the repeats of the held key are the capsule's and never reach the save state keys: the frontend "
     "loads a state on a repeat too. Ctrl, read from the event itself, records, a press without it loads unless a recording runs, and "

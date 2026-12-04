@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -1071,6 +1072,250 @@ void test_direct_weapon_mapping() {
         mouse_aim_frame();
         expect(g_notes == 1 && g_list_shows == 1, "holding a digit does not keep selecting");
     }
+}
+
+void prepare_scroll_input() {
+    prepare_weapon_input();
+    disruptor_number_keys_set_enabled(0);
+    g_mouse.captured = g_relative_mode = true;
+    psx_write_byte(kCurrentWeaponAddress, 1u);
+    psx_write_byte(kTestHeldWeaponAddress, 1u);
+    g_psionic_list_shows = 0;
+}
+
+int scroll_item(float amount, int psionic) {
+    disruptor_mouse_wheel_modifiers(psionic ? KMOD_LSHIFT : 0);
+    return disruptor_mouse_wheel_scroll(amount);
+}
+
+void test_mouse_wheel_modifier_order() {
+    prepare_scroll_input();
+    expect(disruptor_mouse_wheel_scroll(-1.0f) == 1, "the first unmodified scroll is accepted before any key event");
+    disruptor_mouse_wheel_modifiers(KMOD_LSHIFT);
+    disruptor_mouse_wheel_scroll(-1.0f);
+    disruptor_mouse_wheel_modifiers(0);
+    expect(g_mouse.scroll_steps[0] == 1.0f && g_mouse.scroll_steps[1] == 1.0f,
+           "later Shift presses and releases cannot reclassify earlier wheel events");
+
+    disruptor_mouse_wheel_cancel();
+    disruptor_mouse_wheel_modifiers(KMOD_LSHIFT | KMOD_RSHIFT);
+    disruptor_mouse_wheel_scroll(-1.0f);
+    disruptor_mouse_wheel_modifiers(KMOD_RSHIFT);
+    disruptor_mouse_wheel_scroll(-1.0f);
+    disruptor_mouse_wheel_modifiers(0);
+    disruptor_mouse_wheel_scroll(-1.0f);
+    expect(g_mouse.scroll_steps[0] == 1.0f && g_mouse.scroll_steps[1] == 2.0f,
+           "releasing one of two held Shift keys leaves psionics selected until the other is released");
+
+    disruptor_mouse_wheel_modifiers(KMOD_SHIFT);
+    disruptor_mouse_wheel_cancel();
+    disruptor_mouse_wheel_modifiers(0); // the host's focus and save-state boundary
+    disruptor_mouse_wheel_scroll(-1.0f);
+    disruptor_mouse_wheel_modifiers(KMOD_RSHIFT);
+    expect(g_mouse.scroll_steps[0] == 1.0f && g_mouse.scroll_steps[1] == 0.0f,
+           "the first scroll after regaining focus does not inherit stale Shift or a later Shift event");
+    disruptor_mouse_wheel_cancel();
+    disruptor_mouse_wheel_modifiers(KMOD_SHIFT | KMOD_CTRL);
+    expect(!disruptor_mouse_wheel_scroll(-1.0f) && !scroll_requested(), "system shortcut modifiers do not select items");
+
+    disruptor_mouse_wheel_modifiers(KMOD_LSHIFT);
+    disruptor_mouse_wheel_cancel();
+    disruptor_mouse_wheel_scroll(-1.0f);
+    expect(g_mouse.scroll_steps[0] == 0.0f && g_mouse.scroll_steps[1] == 1.0f,
+           "a save-state guard cancels the old gesture without forgetting held Shift");
+    disruptor_mouse_wheel_modifiers(KMOD_SHIFT | KMOD_ALT);
+    disruptor_mouse_wheel_cancel();
+    expect(!disruptor_mouse_wheel_scroll(-1.0f), "the guard also preserves held shortcut modifiers until a key event releases them");
+}
+
+void test_mouse_wheel_weapon_cycle() {
+    prepare_scroll_input();
+    for (int weapon = 0; weapon < kWeapons; ++weapon)
+        psx_write_byte(kWeaponOwnershipBase + static_cast<uint32_t>(weapon) * 4u,
+                       weapon == 1 || weapon == 4 || weapon == 9 ? 1u : 0u);
+    expect(disruptor_mouse_wheel_switching_enabled() == 1, "wheel switching starts enabled");
+    for (int fraction = 0; fraction < 4; ++fraction) {
+        expect(scroll_item(-0.25f, 0) == 1, "captured fractional scroll is accepted");
+        expect(scroll_ready() == (fraction == 3), "fractional scroll does not enter the selection path before a full step");
+        mouse_aim_frame();
+        expect(psx_read_byte(kCurrentWeaponAddress) == (fraction == 3 ? 4u : 1u), "one full notch skips unowned weapons");
+    }
+    expect(g_notes == 1 && g_list_shows == 1 && g_chosen_weapon == 4, "wheel selection uses the existing list and capsule note");
+    psx_write_byte(kTestHeldWeaponAddress, 4u);
+    scroll_item(1.0f, 0);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentWeaponAddress) == 1u, "scroll up chooses the previous owned weapon");
+    psx_write_byte(kTestHeldWeaponAddress, 1u);
+    scroll_item(1.0f, 0);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentWeaponAddress) == 9u, "scroll wraps around the inventory");
+    psx_write_byte(kTestHeldWeaponAddress, 9u);
+    psx_write_byte(kWeaponOwnershipBase + 4u, 0u);
+    psx_write_byte(kWeaponOwnershipBase + 16u, 0u);
+    const int notes = g_notes, shows = g_list_shows;
+    scroll_item(-1.0f, 0);
+    mouse_aim_frame();
+    expect(g_notes == notes && g_list_shows == shows, "scrolling with only the equipped weapon is a no-op");
+
+    prepare_scroll_input();
+    psx_write_byte(kCurrentWeaponAddress, 0xFFu);
+    scroll_item(1.0f, 0);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentWeaponAddress) == 9u, "from empty hands scrolling up begins at the last owned weapon");
+
+    prepare_scroll_input();
+    psx_write_byte(kCurrentWeaponAddress, 0xFFu);
+    psx_write_byte(disruptor::kLevelAddress, 6u);
+    scroll_item(-1.0f, 0);
+    mouse_aim_frame();
+    expect(g_notes == 0, "scrolling respects the scripted empty-handed restriction");
+}
+
+void test_mouse_wheel_coalesces_and_cancels() {
+    prepare_scroll_input();
+    psx_write_byte(kTestHeldWeaponAddress, 0u);
+    scroll_item(-1.0f, 0);
+    mouse_aim_frame();
+    scroll_item(-2.0f, 0);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentWeaponAddress) == 1u && g_notes == 0, "scrolling during a weapon change waits");
+    psx_write_byte(kTestHeldWeaponAddress, 1u);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentWeaponAddress) == 4u && g_notes == 1, "fast scrolling advances from the pending choice and equips only the last one");
+
+    psx_write_byte(kTestHeldWeaponAddress, 1u);
+    scroll_item(-1.0f, 0);
+    mouse_aim_frame();
+    disruptor_mouse_wheel_switching_set_enabled(0);
+    psx_write_byte(kTestHeldWeaponAddress, 4u);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentWeaponAddress) == 4u && g_notes == 1, "turning off wheel switching cancels its pending choice");
+    expect(scroll_item(-1.0f, 0) == 0, "disabled wheel takes no events");
+
+    disruptor_number_keys_set_enabled(1);
+    disruptor_mouse_wheel_switching_set_enabled(1);
+    psx_write_byte(kTestHeldWeaponAddress, 1u);
+    g_keys[SDL_SCANCODE_3] = 1;
+    mouse_aim_frame();
+    g_keys[SDL_SCANCODE_3] = 0;
+    scroll_item(-10.0f, 0);
+    mouse_aim_frame();
+    expect(g_mouse.pending_weapon.id == 2 && !g_mouse.pending_weapon.scroll,
+           "a full wheel turn does not replace the waiting keyboard weapon choice");
+    disruptor_mouse_wheel_switching_set_enabled(0);
+    psx_write_byte(kTestHeldWeaponAddress, 4u);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentWeaponAddress) == 2u, "wheel settings do not cancel a waiting keyboard choice");
+}
+
+void test_mouse_wheel_preserves_psionic_key_intent() {
+    prepare_scroll_input();
+    disruptor_number_keys_set_enabled(1);
+    disruptor_psionic_keys_use_set_enabled(1);
+    std::array<int, 2 * kPickRows> keys{};
+    keys[kWeapons + 2] = SDL_SCANCODE_Z;
+    disruptor_pick_keys_set(keys.data(), static_cast<int>(keys.size()));
+    for (int power = 0; power < kPsionics; ++power)
+        psx_write_byte(kPsionicOwnershipBase + static_cast<uint32_t>(power) * 4u, 1u);
+    psx_write_byte(kCurrentPsionicAddress, 0u);
+    psx_write_byte(kHeldPsionicAddress, 1u);
+    psx_write_byte(kPsionicHandAddress, 1u);
+    g_keys[SDL_SCANCODE_Z] = 1;
+    mouse_aim_frame();
+    g_keys[SDL_SCANCODE_Z] = 0;
+    expect(g_mouse.pending_psionic.id == 2 && !g_mouse.pending_psionic.scroll && g_mouse.using_power == 2,
+           "a power key waits through the current animation and keeps its activation intention");
+    scroll_item(-5.0f, 1);
+    mouse_aim_frame();
+    expect(g_mouse.pending_psionic.id == 2 && !g_mouse.pending_psionic.scroll && g_mouse.using_power == 2,
+           "a full psionic wheel turn keeps the pending key and its use intention");
+    disruptor_mouse_wheel_switching_set_enabled(0);
+    psx_write_byte(kHeldPsionicAddress, 0u);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentPsionicAddress) == 2u && g_mouse.using_power == 2,
+           "only the pending keyboard selection survives disabling wheel switching");
+}
+
+void test_mouse_wheel_psionics() {
+    prepare_scroll_input();
+    disruptor_psionic_keys_use_set_enabled(1);
+    psx_write_byte(kCurrentPsionicAddress, kNoPsionic);
+    psx_write_byte(kPsionicOwnershipBase + 4u, 1u);
+    psx_write_byte(kPsionicOwnershipBase + 16u, 1u);
+    scroll_item(-1.0f, 0);
+    scroll_item(-1.0f, 1);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentWeaponAddress) == 2u && psx_read_byte(kCurrentPsionicAddress) == kNoPsionic && g_notes == 1,
+           "two categories still write only one selection per recorded frame");
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentPsionicAddress) == 1u && g_notes == 2 && g_psionic_list_shows == 1 &&
+               (g_pad_buttons & kPadSquare) != 0,
+           "Shift scroll selects the owned power without activating it, even with automatic psionic keys enabled");
+    psx_write_byte(kHeldPsionicAddress, 0u);
+    scroll_item(-1.0f, 1);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentPsionicAddress) == 1u, "a power changing pictures retains the wheel request");
+    psx_write_byte(kHeldPsionicAddress, 1u);
+    psx_write_byte(kPsionicHandAddress, 1u);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentPsionicAddress) == 4u && (g_pad_buttons & kPadSquare) != 0, "the requested power equips when ready");
+    psx_write_byte(kCurrentPsionicAddress, kTeraBlast);
+    psx_write_byte(kHeldPsionicAddress, kTeraBlast);
+    scroll_item(-1.0f, 1);
+    mouse_aim_frame();
+    expect(psx_read_byte(kCurrentPsionicAddress) == 1u, "TeraBlast cycles as the Blast inventory slot");
+
+    prepare_scroll_input();
+    psx_write_byte(kCurrentPsionicAddress, kNoPsionic);
+    scroll_item(-1.0f, 1);
+    mouse_aim_frame();
+    expect(g_notes == 0 && psx_read_byte(kCurrentWeaponAddress) == 1u, "Shift scroll with no powers never falls back to weapons");
+}
+
+void test_mouse_wheel_guards() {
+    for (int guard = 0; guard < 10; ++guard) {
+        prepare_scroll_input();
+        switch (guard) {
+        case 0: g_mouse.captured = false; break;
+        case 1: g_mouse.gameplay_drawn = false; break;
+        case 2: g_mouse.replaying = true; break;
+        case 3: g_mouse.wheel_open = true; break;
+        case 4: g_netplay_active = 1; break;
+        case 5: g_window_flags = 0; break;
+        case 6: g_host_ui_captured = 1; break;
+        case 7: g_front_end = 1; break;
+        case 8: psx_write_byte(kSceneModeAddress, 2u); break;
+        case 9: psx_write_byte(kTestGameModeAddress, kDemoMode); break;
+        }
+        expect(scroll_item(-1.0f, 0) == 0 && !scroll_requested(), "non-gameplay scroll is not queued");
+    }
+    prepare_scroll_input();
+    expect(!scroll_item(std::numeric_limits<float>::infinity(), 0) &&
+               !scroll_item(std::numeric_limits<float>::quiet_NaN(), 1) &&
+               !scroll_item(0.0f, 0), "invalid or horizontal-only scroll is ignored");
+    scroll_item(-1.0f, 0);
+    disruptor_mouse_wheel_cancel();
+    mouse_aim_frame();
+    expect(g_notes == 0, "a focus boundary discards buffered input before the next frame");
+    scroll_item(-1.0f, 0);
+    g_host_ui_captured = 1;
+    mouse_aim_frame();
+    g_host_ui_captured = 0;
+    mouse_aim_frame();
+    expect(g_notes == 0, "opening and closing settings cannot apply a stale scroll");
+    scroll_item(-1.0f, 0);
+    disruptor_weapon_keys_state_loaded();
+    mouse_aim_frame();
+    expect(g_notes == 0, "restoring a saved state discards queued scroll");
+    scroll_item(-0.5f, 0);
+    psx_write_byte(kSceneModeAddress, 2u);
+    mouse_aim_frame();
+    expect(!scroll_requested(), "the menu loses the partial scroll immediately");
+    psx_write_byte(kSceneModeAddress, 0u);
+    mouse_aim_frame();
+    expect(scroll_item(-0.5f, 0) == 1, "scroll resumes in the captured game");
+    mouse_aim_frame();
+    expect(g_notes == 0, "fractional scroll cannot survive a menu transition");
 }
 
 void test_demo_leaves_the_camera() {
@@ -2254,6 +2499,12 @@ int main(int argc, char **argv) {
         test_high_precision_camera_residual();
         test_modern_keyboard_mapping_and_merge();
         test_direct_weapon_mapping();
+        test_mouse_wheel_modifier_order();
+        test_mouse_wheel_weapon_cycle();
+        test_mouse_wheel_coalesces_and_cancels();
+        test_mouse_wheel_preserves_psionic_key_intent();
+        test_mouse_wheel_psionics();
+        test_mouse_wheel_guards();
         test_weapon_selection_guards();
         test_empty_handed_missions();
         test_weapon_key_edges_through_menus();

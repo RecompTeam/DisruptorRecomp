@@ -59,6 +59,12 @@ void draw_controls_tab() {
     if (!turned) ImGui::EndDisabled();
     ImGui::Unindent();
 
+    bool wheel_switching = disruptor_mouse_wheel_switching_enabled() != 0;
+    if (option_toggle("disruptor.mouse_wheel_switching", &wheel_switching)) {
+        disruptor_mouse_wheel_switching_set_enabled(wheel_switching ? 1 : 0);
+        mark("disruptor.mouse_wheel_switching", wheel_switching ? 1 : 0);
+    }
+
     const bool can_look = applies("disruptor.vertical_look");
     if (!can_look) ImGui::BeginDisabled();
     bool vertical_look = disruptor_mouse_vertical_look_enabled() != 0;

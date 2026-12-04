@@ -84,6 +84,8 @@ int main() {
         written.audio_muted = true;
         written.has_mouse_aim = true;
         written.mouse_aim = true;
+        written.has_mouse_wheel_switching = true;
+        written.mouse_wheel_switching = false;
         written.has_modern_controls = true;
         written.modern_controls = true;
         written.has_selection_wheels = true;
@@ -252,6 +254,7 @@ int main() {
                     loaded.has_audio_muted && loaded.audio_muted,
                 "host audio controls did not round-trip");
         require(loaded.has_mouse_aim && loaded.mouse_aim &&
+                    loaded.has_mouse_wheel_switching && !loaded.mouse_wheel_switching &&
                     loaded.has_modern_controls && loaded.modern_controls &&
                     loaded.has_selection_wheels && loaded.selection_wheels &&
                     loaded.has_horizontal_sensitivity &&

@@ -142,12 +142,18 @@ SecondCodes default_second_codes(bool modern) {
                                              [](std::string_view) { return 0; });
 }
 
+struct Pick {
+    int id = -1;
+    bool scroll = false;
+};
+
 struct MouseAimState {
     bool enabled = false;
     bool mouse_aim_enabled = false;
     bool vertical_look_enabled = false;
     bool modern_controls_enabled = false;
     bool number_keys_enabled = false;
+    bool wheel_switching = true;
     bool high_precision_camera = false;
     bool configured = false;
     bool captured = false;
@@ -161,8 +167,9 @@ struct MouseAimState {
     std::array<bool, kPickKeys.size()> pick_held{};  // down where it may pick: not an action's key
     SecondCodes second_modern = default_second_codes(true);
     SecondCodes second_classic = default_second_codes(false);
-    int pending_weapon = -1;   // picked while the game was still changing weapons
-    int pending_psionic = -1;  // and a power picked while it changed powers
+    Pick pending_weapon, pending_psionic;
+    std::array<float, 2> scroll_steps{};
+    int scroll_modifiers = 0;
     bool psionic_keys_use = false;
     int using_power = -1;      // a power's key asked to use it
     int use_waited = 0;
@@ -201,6 +208,17 @@ struct MouseAimState {
 };
 
 MouseAimState g_mouse;
+
+void forget_scroll() {
+    g_mouse.scroll_steps = {};
+    if (g_mouse.pending_weapon.scroll) g_mouse.pending_weapon = {};
+    if (g_mouse.pending_psionic.scroll) g_mouse.pending_psionic = {};
+}
+
+bool scroll_requested() {
+    return g_mouse.scroll_steps[0] != 0.0f || g_mouse.scroll_steps[1] != 0.0f ||
+           g_mouse.pending_weapon.scroll || g_mouse.pending_psionic.scroll;
+}
 /* Read by the frame's drawing on another thread: whether the main menu's arrow shows and the pixels of a point. */
 std::atomic<bool> g_menu_pointer_shown{false};
 std::atomic<float> g_pixel_scale_x{1.0f}, g_pixel_scale_y{1.0f};
@@ -219,6 +237,11 @@ std::string trim_copy(const std::string& value) {
         --last;
     }
     return value.substr(first, last - first);
+}
+
+bool scroll_ready() {
+    return std::abs(g_mouse.scroll_steps[0]) >= 1.0f || std::abs(g_mouse.scroll_steps[1]) >= 1.0f ||
+           g_mouse.pending_weapon.scroll || g_mouse.pending_psionic.scroll;
 }
 
 bool parse_bool(const std::string& value, bool fallback) {
@@ -413,6 +436,7 @@ void set_capture(bool captured, const char *reason) {
     }
 
     g_mouse.captured = captured;
+    if (!captured) forget_scroll();
     g_mouse.fractional_yaw = 0.0;
     g_mouse.shown_yaw_fraction = 0.0;
     set_residual(0.0);
@@ -445,6 +469,12 @@ bool weapon_pick_possible() {
            !demo_playing();
 }
 
+bool wheel_pick_possible() {
+    return g_mouse.wheel_switching && g_mouse.captured && g_mouse.gameplay_drawn && !g_mouse.replaying &&
+           !g_mouse.wheel_open && sdl_window && (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0 &&
+           !psx_host_ui_game_input_captured() && !disruptor_front_end_shown() && weapon_pick_possible();
+}
+
 // A key a weapon takes where it can be taken: elsewhere, in the pause and the game's lists, it stays what it was.
 bool weapon_key(int scancode) {
     return g_mouse.number_keys_enabled && weapon_pick_possible() &&
@@ -474,7 +504,16 @@ int sample_weapon_keys(const Uint8 *keys, const Uint8 *pad_keys) {
     return requested;
 }
 
-void forget_picks() { g_mouse.pending_weapon = g_mouse.pending_psionic = g_mouse.using_power = -1; }
+void forget_key_picks() {
+    if (!g_mouse.pending_weapon.scroll) g_mouse.pending_weapon = {};
+    if (!g_mouse.pending_psionic.scroll) g_mouse.pending_psionic = {};
+    g_mouse.using_power = -1;
+}
+
+void forget_picks() {
+    forget_scroll();
+    forget_key_picks();
+}
 
 bool power_key_down(int power) {
     return g_mouse.pick_held[kWeapons + power] || g_mouse.pick_held[kPickRows + kWeapons + power];
@@ -498,30 +537,81 @@ void press_psionic_use() {
 
 /* As the psionics list's own move (0x8003E820), the ID alone: the power update sees it differ from the held one and
  * owns the change. Returns whether it wrote. */
-bool select_psionic(int power) {
+bool psionic_available(int power) {
+    return psx_read_word(kPsionicOwnershipBase + static_cast<uint32_t>(power) * 4u) != 0u;
+}
+
+bool weapon_available(int weapon, uint8_t level, uint8_t current) {
+    return psx_read_word(kWeaponOwnershipBase + static_cast<uint32_t>(weapon) * 4u) == 1u &&
+           disruptor::may_draw(level, current, weapon);
+}
+
+template <typename Available>
+int cycle_owned(int from, int count, int steps, Available available) {
+    unsigned owned = 0;
+    for (int item = 0; item < count; ++item)
+        if (available(item)) owned |= 1u << item;
+    if (!owned) return -1;
+    const int direction = steps > 0 ? 1 : -1;
+    int item = from >= 0 && from < count ? from : direction > 0 ? count - 1 : 0;
+    for (int step = 0; step < std::abs(steps); ++step) {
+        do { item = (item + direction + count) % count; } while (!(owned & (1u << item)));
+    }
+    return item;
+}
+
+int take_steps(float &amount) {
+    const int steps = static_cast<int>(amount);
+    amount -= static_cast<float>(steps);
+    return steps;
+}
+
+void apply_scroll_picks() {
+    if (const int steps = take_steps(g_mouse.scroll_steps[0]); steps != 0) {
+        const uint8_t current = psx_read_byte(kCurrentWeaponAddress);
+        const uint8_t level = psx_read_byte(disruptor::kLevelAddress);
+        const int from = g_mouse.pending_weapon.id >= 0 ? g_mouse.pending_weapon.id : current;
+        const int next = cycle_owned(from, kWeapons, steps, [&](int weapon) { return weapon_available(weapon, level, current); });
+        if (next >= 0 && next != from) g_mouse.pending_weapon = {next, true};
+    }
+    if (const int steps = take_steps(g_mouse.scroll_steps[1]); steps != 0) {
+        const int current = power_of(psx_read_byte(kCurrentPsionicAddress));
+        const int from = g_mouse.pending_psionic.id >= 0 ? g_mouse.pending_psionic.id : current;
+        const int next = cycle_owned(from, kPsionics, steps, psionic_available);
+        if (next >= 0 && next != from) {
+            g_mouse.using_power = -1;
+            g_mouse.pending_psionic = {next, true};
+        }
+    }
+}
+
+bool select_psionic(Pick pick) {
+    const int power = pick.id;
     if (power < 0 || power >= kPsionics || !weapon_pick_possible()) return false;
     const uint8_t current = psx_read_byte(kCurrentPsionicAddress);
-    if ((current > kTeraBlast && current != kNoPsionic) ||
-        psx_read_word(kPsionicOwnershipBase + static_cast<uint32_t>(power) * 4u) == 0u)
+    if ((current > kTeraBlast && current != kNoPsionic) || !psionic_available(power)) {
+        if (pick.scroll) g_mouse.pending_psionic = {};
         return false;
+    }
     if (power_of(current) == static_cast<uint8_t>(power)) {
-        g_mouse.pending_psionic = -1;
+        g_mouse.pending_psionic = {};
         return false;
     }
     disruptor_psionic_list_show();
     if (current != kNoPsionic && (power_of(current) != power_of(psx_read_byte(kHeldPsionicAddress)) ||
                                   psx_read_word(kPsionicHandAddress) == 0u)) {
-        g_mouse.pending_psionic = power;
+        g_mouse.pending_psionic = pick;
         return false;
     }
-    g_mouse.pending_psionic = -1;
+    g_mouse.pending_psionic = {};
     psx_host_write_byte(kCurrentPsionicAddress, static_cast<uint8_t>(power));
     disruptor_capsule_note_byte(kCurrentPsionicAddress, static_cast<uint8_t>(power));
     return true;
 }
 
 // Returns whether it wrote.
-bool select_weapon(int weapon) {
+bool select_weapon(Pick pick) {
+    const int weapon = pick.id;
     if (weapon < 0 || weapon >= kWeapons || !weapon_pick_possible()) return false;
 
     /* The retail selector at 0x80039920 checks this same ownership word,
@@ -529,21 +619,22 @@ bool select_weapon(int weapon) {
      * the change and owns its animation; ammunition and inventory stay put. */
     const uint8_t current = psx_read_byte(kCurrentWeaponAddress);
     if ((current >= 10u && current != 0xFFu) ||
-        psx_read_word(kWeaponOwnershipBase + static_cast<uint32_t>(weapon) * 4u) != 1u ||
-        !disruptor::may_draw(psx_read_byte(disruptor::kLevelAddress), current, weapon))
+        !weapon_available(weapon, psx_read_byte(disruptor::kLevelAddress), current)) {
+        if (pick.scroll) g_mouse.pending_weapon = {};
         return false;
+    }
     if (current == static_cast<uint8_t>(weapon)) {
-        g_mouse.pending_weapon = -1;
-        if (weapon != 0) return false;
+        g_mouse.pending_weapon = {};
+        if (weapon != 0 || pick.scroll) return false;
     } else {
         disruptor_weapon_list_show();
         // The game's own selector waits too: a pick mid-change turns the old weapon back up.
         if (current < 10u && current != psx_read_byte(kHeldWeaponAddress)) {
-            g_mouse.pending_weapon = weapon;
+            g_mouse.pending_weapon = pick;
             return false;
         }
     }
-    g_mouse.pending_weapon = -1;
+    g_mouse.pending_weapon = {};
     psx_host_write_byte(kCurrentWeaponAddress, static_cast<uint8_t>(weapon));
     disruptor_capsule_note_byte(kCurrentWeaponAddress, static_cast<uint8_t>(weapon));
     disruptor_weapon_chosen(static_cast<uint8_t>(weapon));
@@ -555,22 +646,31 @@ bool select_weapon(int weapon) {
  * refreshed on the next frame and no synthetic button can stick.  Keyboard
  * controls remain live while uncaptured; mouse actions require capture so a
  * desktop click cannot fire into gameplay accidentally. */
-void apply_number_keys(const Uint8 *keys, bool focused) {
+void apply_item_picks(const Uint8 *keys, bool focused) {
     std::array<Uint8, 512> pad_keys{};  /* SDL's scancode count, in 2 and 3 alike */
     if (keys && g_mouse.number_keys_enabled)
         disruptor_name_entry_keys_for_pad(keys, pad_keys.data(), static_cast<int>(pad_keys.size()));
     const int row = sample_weapon_keys(keys, g_mouse.number_keys_enabled && keys ? pad_keys.data() : nullptr);
     // A waiting pick lives only while one could be made: focus, the setting, play.
-    const bool possible = g_mouse.number_keys_enabled && focused && weapon_pick_possible();
-    if (!possible) forget_picks();
-    if (!focused) return;
+    const bool scroll = scroll_ready();
+    const bool possible = focused && (g_mouse.number_keys_enabled || scroll) && weapon_pick_possible();
+    if (!possible) {
+        if (scroll) forget_scroll();
+        forget_key_picks();
+        return;
+    }
+    if (!g_mouse.number_keys_enabled) forget_key_picks();
+    if (scroll) {
+        if (wheel_pick_possible()) apply_scroll_picks();
+        else forget_scroll();
+    }
     // One pick a frame: a capsule's frame holds two bytes, and a weapon's pick takes both.
-    const bool wrote = select_weapon(row >= 0 && row < kWeapons ? row : g_mouse.pending_weapon);
-    if (!wrote) select_psionic(row >= kWeapons ? row - kWeapons : g_mouse.pending_psionic);
-    else if (row >= kWeapons) g_mouse.pending_psionic = row - kWeapons;
+    const bool wrote = select_weapon(row >= 0 && row < kWeapons ? Pick{row} : g_mouse.pending_weapon);
+    if (!wrote) select_psionic(row >= kWeapons ? Pick{row - kWeapons} : g_mouse.pending_psionic);
+    else if (row >= kWeapons) g_mouse.pending_psionic = {row - kWeapons};
     const int power = row - kWeapons;
-    if (possible && power >= 0 && g_mouse.psionic_keys_use &&
-        (power_of(psx_read_byte(kCurrentPsionicAddress)) == power || g_mouse.pending_psionic == power)) {
+    if (g_mouse.number_keys_enabled && power >= 0 && g_mouse.psionic_keys_use &&
+        (power_of(psx_read_byte(kCurrentPsionicAddress)) == power || g_mouse.pending_psionic.id == power)) {
         g_mouse.using_power = power;
         g_mouse.use_waited = g_mouse.use_ready = 0;
     }
@@ -853,6 +953,7 @@ void mouse_aim_frame() {
     int16_t axes[4] = {};
     const bool pad = !netplay && !g_mouse.replaying && psx_input_pad_sticks(0, axes) != 0;
     if ((!g_mouse.enabled && !pad) || !sdl_window) {
+        forget_scroll();
         set_residual(0.0);
         return;
     }
@@ -960,7 +1061,8 @@ void mouse_aim_frame() {
         ? disruptor::sticks::read(g_mouse.sticks, {axes[0], axes[1], axes[2], axes[3]}, psx_input_deadzone(), steering, tilting)
         : disruptor::sticks::Reading{};
     if (pad_in_focus) disruptor::sticks::set_movement(stick.movement);
-    apply_number_keys(keys, focused);
+    if (scroll_requested() && (!focused || !steering || !g_mouse.captured || netplay || g_mouse.replaying)) forget_scroll();
+    apply_item_picks(keys, focused);
     apply_modern_controls(keys, g_mouse.swallow_left ? buttons & ~static_cast<uint32_t>(SDL_BUTTON_LMASK) : buttons, stick.press);
     if (demo) g_mouse.fractional_yaw = 0.0;
     double mouse_x = 0.0, mouse_y = 0.0;
@@ -1230,6 +1332,26 @@ extern "C" int disruptor_strafe_side(int scancode) {
 extern "C" int disruptor_number_keys_enabled(void) {
     return g_mouse.number_keys_enabled ? 1 : 0;
 }
+
+extern "C" int disruptor_mouse_wheel_switching_enabled(void) { return g_mouse.wheel_switching ? 1 : 0; }
+
+extern "C" void disruptor_mouse_wheel_switching_set_enabled(int enabled) {
+    g_mouse.wheel_switching = enabled != 0;
+    if (!g_mouse.wheel_switching) forget_scroll();
+}
+
+extern "C" void disruptor_mouse_wheel_modifiers(int modifiers) { g_mouse.scroll_modifiers = modifiers; }
+
+extern "C" int disruptor_mouse_wheel_scroll(float amount) {
+    if (!std::isfinite(amount) || amount == 0.0f) return 0;
+    if (g_mouse.scroll_modifiers & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) return 0;
+    if (!wheel_pick_possible()) { forget_scroll(); return 0; }
+    float &queued = g_mouse.scroll_steps[(g_mouse.scroll_modifiers & KMOD_SHIFT) != 0 ? 1u : 0u];
+    queued = std::clamp(queued - amount, -32.0f, 32.0f);
+    return 1;
+}
+
+extern "C" void disruptor_mouse_wheel_cancel(void) { forget_scroll(); }
 
 extern "C" void disruptor_number_keys_set_enabled(int enabled) {
     if (g_mouse.number_keys_enabled == (enabled != 0)) return;

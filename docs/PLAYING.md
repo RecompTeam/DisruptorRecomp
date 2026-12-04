@@ -144,6 +144,7 @@ Delete it once the repaired copy works.
 | Jump / menu cancel | Space |
 | Use | E |
 | Choose weapon / psionic | Q / R |
+| Cycle weapons / psionics | Mouse wheel / Shift + mouse wheel |
 | Select weapon directly | 1–9 / 0 or the keypad, when Weapon and psionic keys is on |
 | Select psionic directly | The keys you give the powers, when Weapon and psionic keys is on |
 | Map / pause | Tab / P |
@@ -161,6 +162,11 @@ Delete it once the repaired copy works.
 | Mark the moment in a capsule | Ctrl+F11 |
 
 The table shows the Modern scheme, which a new installation has.
+
+**Mouse wheel switching** is under **Controls → Mouse**, on at first.
+Scroll down for the next owned weapon and up for the previous one. Hold either
+Shift key while scrolling to cycle the psionics you own. The game keeps running,
+and the existing selection list shows the choice. Scrolling never uses a psionic.
 
 **Weapon and psionic wheels** replace both selection lists and start off.
 Find the switch under **Controls** in the game or at the bottom of

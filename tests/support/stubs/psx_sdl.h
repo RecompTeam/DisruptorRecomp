@@ -52,6 +52,8 @@ constexpr int SDL_SCANCODE_RIGHT = 79;
 constexpr int SDL_SCANCODE_LEFT = 80;
 constexpr int SDL_SCANCODE_DOWN = 81;
 constexpr int SDL_SCANCODE_UP = 82;
+constexpr int KMOD_LSHIFT = 0x0001, KMOD_RSHIFT = 0x0002, KMOD_SHIFT = KMOD_LSHIFT | KMOD_RSHIFT;
+constexpr int KMOD_CTRL = 0x00C0, KMOD_ALT = 0x0300, KMOD_GUI = 0x0C00;
 constexpr std::uint32_t SDL_BUTTON_LMASK = 0x00000001u;
 constexpr std::uint32_t SDL_BUTTON_MMASK = 0x00000002u;
 constexpr std::uint32_t SDL_BUTTON_RMASK = 0x00000004u;

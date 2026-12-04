@@ -185,7 +185,7 @@ require(
     "    disruptor_capsule_note_residual(yaw_units);\n    gpu_geometry_camera_yaw_residual_set(yaw_units);\n}\n"
     in mouse
     and mouse.count("gpu_geometry_camera_yaw_residual_set(") == 2
-    and "    if ((!g_mouse.enabled && !pad) || !sdl_window) {\n        set_residual(0.0);\n        return;\n    }\n"
+    and "    if ((!g_mouse.enabled && !pad) || !sdl_window) {\n        forget_scroll();\n        set_residual(0.0);\n        return;\n    }\n"
     in mouse,
     "the renderer is handed the remainder of a frame ago, only while the mouse is captured and aims or a stick turns, "
     "and a reset clears both",

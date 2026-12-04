@@ -350,6 +350,9 @@ constexpr Option option_list[] = {
         "A key puts a weapon or a psionic you own in hand\n"
         "Weapons: 1 to 9 and 0 at first, on the keypad too\n"
         "Powers: no keys at first"),
+    toggle<&Settings::has_mouse_wheel_switching, &Settings::mouse_wheel_switching>(
+        "disruptor.mouse_wheel_switching", "Mouse wheel switching", 1,
+        "Scroll for weapons, hold Shift for psionics"),
     toggle<&Settings::has_psionic_keys_use, &Settings::psionic_keys_use>(
         "disruptor.psionic_keys_use", "Psionic keys use the power", 0,
         "A power's key also uses the power once it is in hand\nThe power comes to hand twice as fast\nHolding the key keeps using it, like Psionic attack", needs_number_keys),

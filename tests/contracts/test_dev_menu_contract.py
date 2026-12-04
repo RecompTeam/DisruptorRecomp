@@ -191,6 +191,25 @@ require(
     "menu event consumption must precede save-state hotkeys",
 )
 require(
+    event_body.index("psx_host_input_sink_dispatch(&ev)") < event_body.index("psx_game_mouse_wheel(amount)")
+    and "ev.wheel.windowID == SDL_GetWindowID(sdl_window)" in event_body
+    and "if (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) amount = -amount;" in event_body
+    and "float amount = ev.wheel.preciseY;" in event_body
+    and event_body.index("note_game_wheel_event(ev);") < event_body.index("psx_host_input_sink_dispatch(&ev)")
+    and "psx_game_mouse_wheel_modifiers(ev.key.mod);" in function_body(main_cpp, "note_game_wheel_event")
+    and len(
+        re.findall(r"while \((?:!g_headless && )?SDL_PollEvent\(&ev\)\) \{\n\s*note_game_wheel_event\(ev\);", main_cpp)
+    )
+    == main_cpp.count("SDL_PollEvent(&ev)")
+    and "if (savestate_input_guard_active()) continue;" in event_body
+    and "psx_game_mouse_wheel_cancel();" in event_body
+    and "psx_game_mouse_wheel_cancel();" in function_body(main_cpp, "note_game_wheel_event")
+    and "psx_game_mouse_wheel_modifiers(0);" in function_body(main_cpp, "note_game_wheel_event")
+    and "psx_game_mouse_wheel_cancel();" in function_body(main_cpp, "savestate_input_guard_arm")
+    and "psx_game_mouse_wheel_modifiers(" not in function_body(main_cpp, "savestate_input_guard_arm"),
+    "the wheel takes only the focused game's vertical scroll after UI refusal, with Shift choosing psionics",
+)
+require(
     main_cpp.index("        psx_host_set_ui_capture(psx_host_ui_game_input_captured());\n")
     < main_cpp.index("                sample_pad_into_sio(override);\n")
     and main_cpp.count("if (psx_host_ui_capture_active())") >= 2,
@@ -1015,7 +1034,7 @@ fixed_light_amounts = {
     "disruptor.shot_light_strength",
 }
 require(
-    len(shared_keys) == 88
+    len(shared_keys) == 89
     and staged_keys
     == shared_keys
     - legacy_light_offsets

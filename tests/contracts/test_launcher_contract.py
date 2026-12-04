@@ -92,7 +92,7 @@ rows = re.findall(ROW, options)
 keys = [key for _, key, _, _ in rows]
 constants = dict(re.findall(r"inline constexpr int (\w+) = (-?\d+);", read("src/game/settings/game_user_settings.h")))
 initial = {key: int(constants[value.split("::")[1]] if "::" in value else value) for _, key, _, value in rows}
-require(len(rows) == 88 and len(set(keys)) == 88, "the shared table must hold its 88 options, each key once")
+require(len(rows) == 89 and len(set(keys)) == 89, "the shared table must hold its 89 options, each key once")
 require(
     initial["disruptor.music_volume"] == initial["disruptor.sound_volume"] == 5,
     "the volumes start at their retail defaults",
@@ -104,6 +104,7 @@ require(
 require(initial["disruptor.movie_fill"] == 1, "movie fill starts on")
 require(initial["disruptor.hd_movies"] == 0, "the optional HD pack starts off")
 require(initial["disruptor.enhanced_skyboxes"] == 1, "the enhanced skyboxes stay on for existing and new profiles")
+require(initial["disruptor.mouse_wheel_switching"] == 1, "mouse wheel switching starts enabled")
 bass_default = re.search(r"kDisruptorBassCutDefault = (\d+);", read("src/game/settings/game_user_settings.h"))
 require(
     bass_default is not None and initial["disruptor.bass_cut"] == int(bass_default.group(1)) == 1,

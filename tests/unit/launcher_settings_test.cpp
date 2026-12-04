@@ -413,7 +413,7 @@ void placements() {
             "one Mouse look group: Mouse turning heads it, Vertical mouse look stands beside it");
     const std::pair<std::string_view, int> mouse_look[] = {
         {"disruptor.mouse_aim", 0}, {"disruptor.high_precision_camera", 1}, {"disruptor.invert_horizontal", 1},
-        {"disruptor.horizontal_sensitivity", 1}, {"disruptor.vertical_look", 0}, {"disruptor.invert_vertical", 1},
+        {"disruptor.horizontal_sensitivity", 1}, {"disruptor.mouse_wheel_switching", 0}, {"disruptor.vertical_look", 0}, {"disruptor.invert_vertical", 1},
         {"disruptor.separate_vertical_speed", 1}, {"disruptor.vertical_sensitivity", 1}, {"disruptor.auto_aim", 1},
         {"disruptor.crosshair", 1}, {"disruptor.crosshair_shape", 2}, {"disruptor.crosshair_size", 2},
         {"disruptor.crosshair_colour", 2}, {"disruptor.crosshair_opacity", 2}};
@@ -900,6 +900,7 @@ void defaults_filled(const fs::path& folder) {
     const Settings filled = disruptor::settings::with_defaults(empty);
     require(filled.has_ambient_occlusion && filled.ambient_occlusion, "ambient occlusion starts enabled in the game");
     require(filled.has_enhanced_skyboxes && filled.enhanced_skyboxes, "skyboxes start enhanced in the game");
+    require(filled.has_mouse_wheel_switching && filled.mouse_wheel_switching, "mouse wheel switching starts enabled");
     require(!filled.probe_lighting && !filled.dynamic_shadows && !filled.shot_lights && !filled.sun_lighting && !filled.air_light,
             "experimental lighting starts disabled");
     require(filled.probe_strength == 100 && filled.shadow_strength == 180 && filled.shadow_fill == 50 &&
@@ -917,12 +918,14 @@ void defaults_filled(const fs::path& folder) {
     option("disruptor.horizontal_sensitivity").set(chosen, 300);
     option("disruptor.ambient_occlusion").set(chosen, 0);
     option("disruptor.enhanced_skyboxes").set(chosen, 0);
+    option("disruptor.mouse_wheel_switching").set(chosen, 0);
     option("video.frame_interpolation").set(chosen, 0);
     const Settings kept = disruptor::settings::with_defaults(chosen);
     require(stored(kept, option("disruptor.smooth_fade")) == 0 && stored(kept, option("disruptor.horizontal_sensitivity")) == 300,
             "what the file names stays as it was");
     require(kept.has_ambient_occlusion && !kept.ambient_occlusion &&
                 kept.has_enhanced_skyboxes && !kept.enhanced_skyboxes &&
+                kept.has_mouse_wheel_switching && !kept.mouse_wheel_switching &&
                 kept.has_frame_interpolation && !kept.frame_interpolation,
             "saved disabled effects remain disabled");
     const Option& rate = option("video.frame_interpolation_fps");

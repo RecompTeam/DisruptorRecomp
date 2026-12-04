@@ -151,7 +151,7 @@ require(
     "            (void)psx_game_key((int)ev.key.scancode, (uint32_t)ev.key.key, 0, 1);\n#else\n"
     "            (void)psx_game_key((int)ev.key.keysym.scancode, (uint32_t)ev.key.keysym.sym, 0, 1);\n"
     "#endif\n        }\n#endif\n        /* In-game overlay provider sees events first (host_overlay.h P3). */\n"
-    "        if (psx_host_input_sink_dispatch(&ev)) continue;\n"
+    "        if (psx_host_input_sink_dispatch(&ev)) {\n"
     in host
     and "#ifdef PSX_HAS_GAME_HOST\n"
     "            if (psx_game_key((int)scancode, (uint32_t)key, 1, !(mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI))))\n"

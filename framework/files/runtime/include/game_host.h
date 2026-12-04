@@ -62,6 +62,10 @@ int psx_game_state_load_allowed(void);
 int psx_game_state_save_deferred(void);
 /* A key went down or up. `plain` is set for a press without Ctrl, Alt or the system key and for every release. Nonzero when the game took a press. */
 int psx_game_key(int scancode, uint32_t keycode, int down, int plain);
+/* A vertical mouse-wheel delta, after the host UI had first refusal. Nonzero when taken. */
+void psx_game_mouse_wheel_modifiers(int modifiers);
+int psx_game_mouse_wheel(float amount);
+void psx_game_mouse_wheel_cancel(void);
 /* The scancode of the key that fast-forwards while held, or -1 while it must not, as when the game types with it. */
 int psx_game_fast_forward_key(void);
 /* The keyboard's state as a pad may read it: `count` keys, nonzero for down, copied from `keys` to `kept` with the keys
