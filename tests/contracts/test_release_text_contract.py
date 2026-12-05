@@ -2,13 +2,16 @@
 """Test of the packager's GitHub release: its text, the written page or the changelog section, and its files."""
 
 import ast
+import base64
 import importlib
+import json
 import subprocess
 import sys
 import tempfile
 import zipfile
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 CHANGELOG = (
@@ -258,8 +261,120 @@ with tempfile.TemporaryDirectory() as folder:
         "only the approved codec libraries and notices enter the game's archive, never movies or tools",
     )
 
-MANIFEST = b'{"files": {}}\n'
+MANIFEST_PAYLOAD = b"test program"
+MANIFEST = json.dumps(
+    {
+        "version": "v0.10.2",
+        "source_commit": "c0ffee",
+        "files": {"test.exe": package_release.hashlib.sha256(MANIFEST_PAYLOAD).hexdigest()},
+    }
+).encode()
 ZIP_DIGEST = "a" * 64
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    portable = root / package_release.WINDOWS_PORTABLE
+    program = b"launcher"
+    digest = package_release.hashlib.sha256(program).hexdigest()
+    embedded = json.dumps({"version": "v0.10.2", "source_commit": "c0ffee", "files": {"launcher.exe": digest}}).encode()
+    files = {
+        "current/launcher.exe": program,
+        "current/MANIFEST.json": embedded,
+        "current/sq.version": b"velopack metadata",
+        "Update.exe": b"update",
+        ".portable": b"",
+    }
+
+    def inventory(entries: list[tuple[str, bytes]], staged_manifest: bytes = embedded, **changes) -> dict:
+        with zipfile.ZipFile(portable, "w") as archive:
+            archive.writestr("directory/", b"")
+            for name, data in entries:
+                archive.writestr(name, data)
+        record = {
+            "version": "v0.10.2",
+            "commit": "c0ffee",
+            "files": {
+                portable.name: package_release.hashlib.sha256(portable.read_bytes()).hexdigest(),
+                "DisruptorRecomp-win-Setup.exe": ZIP_DIGEST,
+                "releases.win.json": ZIP_DIGEST,
+                "DisruptorRecomp-0.10.2-full.nupkg": ZIP_DIGEST,
+                "assets.win.json": ZIP_DIGEST,
+                "RELEASES": ZIP_DIGEST,
+            },
+        } | changes
+        return json.loads(
+            package_release.windows_payload_manifest(
+                portable, record, None, staged_manifest, source_pins={"velopack": "1.2.161"}
+            )
+        )
+
+    external = inventory(list(files.items()))
+    require(
+        external["archive"]["sha256"] == package_release.hashlib.sha256(portable.read_bytes()).hexdigest()
+        and external["archive"]["size_bytes"] == portable.stat().st_size
+        and external["source_commit"] == "c0ffee"
+        and external["files"]
+        == {
+            name: {"size_bytes": len(data), "sha256": package_release.hashlib.sha256(data).hexdigest()}
+            for name, data in files.items()
+        }
+        and external["tool_versions"] is None
+        and external["source_tool_pins"] == {"velopack": "1.2.161"}
+        and external["manifest_signing_tool"] is None
+        and external["ci_verification"] is None
+        and set(external["release_assets"])
+        == {portable.name, "DisruptorRecomp-win-Setup.exe", "releases.win.json", "DisruptorRecomp-0.10.2-full.nupkg"},
+        "the detached manifest covers the exact ZIP and every file, including the packaging tools' extras",
+    )
+    require(
+        refused(lambda: inventory(list(files.items()), files={portable.name: ZIP_DIGEST}))
+        and refused(lambda: inventory(list(files.items()), commit="other"))
+        and refused(lambda: inventory(list((files | {"current/launcher.exe": b"changed"}).items())))
+        and refused(lambda: inventory([item for item in files.items() if item[0] != "current/launcher.exe"]))
+        and refused(lambda: inventory([*files.items(), ("update.EXE", b"duplicate")]))
+        and refused(lambda: inventory([*files.items(), ("../outside", b"invalid")]))
+        and refused(lambda: inventory([*files.items(), ("file-as-directory/", b"data")]))
+        and refused(lambda: inventory([*files.items(), ("Update.exe/child", b"data")]))
+        and refused(lambda: inventory([*files.items(), ("current", b"file")]))
+        and refused(lambda: inventory([*files.items(), ("update.exe/", b"")]))
+        and refused(lambda: inventory([item for item in files.items() if item[0] != "current/MANIFEST.json"])),
+        "a manifest is refused on a different packing, wrong commit, changed or missing payload, or ambiguous names",
+    )
+    empty = json.dumps({"version": "v0.10.2", "source_commit": "c0ffee", "files": {}}).encode()
+    null_digest = json.dumps({"version": "v0.10.2", "source_commit": "c0ffee", "files": {"missing.exe": None}}).encode()
+    require(
+        refused(lambda: inventory(list((files | {"current/MANIFEST.json": empty}).items())))
+        and refused(lambda: inventory(list((files | {"current/MANIFEST.json": empty}).items()), empty))
+        and refused(lambda: inventory(list((files | {"current/MANIFEST.json": null_digest}).items()), null_digest)),
+        "the embedded manifest agrees with the stage, contains files, and has actual SHA-256 digests",
+    )
+
+with tempfile.TemporaryDirectory() as folder:
+    build = Path(folder)
+    configuration = build / "CMakeFiles/4.2.3-msvc3"
+    configuration.mkdir(parents=True)
+    for language in ("C", "CXX"):
+        (configuration / f"CMake{language}Compiler.cmake").write_text(
+            f'set(CMAKE_{language}_COMPILER_ID "MSVC")\nset(CMAKE_{language}_COMPILER_VERSION "19.50.35730.0")\n',
+            encoding="utf-8",
+        )
+    cache = {"CMAKE_CACHE_MAJOR_VERSION": "4", "CMAKE_CACHE_MINOR_VERSION": "2", "CMAKE_CACHE_PATCH_VERSION": "3"}
+    with patch.object(package_release.subprocess, "check_output", return_value="10.0.101\n") as dotnet_version:
+        tools = package_release.windows_tool_versions(build, build, cache)
+    require(
+        tools["cmake"] == "4.2.3-msvc3"
+        and tools["c_compiler"] == tools["cxx_compiler"] == "MSVC 19.50.35730.0"
+        and tools["dotnet_sdk"] == "10.0.101"
+        and tools["python"] == sys.version.split()[0]
+        and "velopack" not in tools
+        and "sigstore" not in tools,
+        "record the configured compiler and CMake versions, plus the actual packaging tools, when packing",
+    )
+    dotnet_version.assert_called_once_with(["dotnet", "--version"], cwd=build, text=True)
+    require(
+        package_release.cmake_tool_versions(build, {}) == {"cmake": None, "c_compiler": None, "cxx_compiler": None},
+        "missing historical tool versions are not invented",
+    )
 PULSES = (
     "disruptor: first frame 1.4 s after the start\n"
     "disruptor: +11.7s pulse: 1263 frames in 10.0 s, 7.9 ms a frame, longest 27.4 ms, game 0 frames in 0 vblanks with "
@@ -423,15 +538,142 @@ with tempfile.TemporaryDirectory() as folder:
 
 
 class Recorder:
-    """Stands for subprocess in publish(): records each command and answers git and gh as a test asks."""
+    """Records the external commands, modeling signatures and uploaded bytes for the actual publish/sign code."""
 
-    def __init__(self, runs: list[dict]) -> None:
-        self.runs, self.commands = runs, []
+    def __init__(self, runs: list[dict], remote_mismatch: bool = False, tamper_after_upload: bool = False) -> None:
+        self.runs, self.commands, self.assets = runs, [], []
+        self.asset_data = {}
+        self.body, self.commit, self.draft = "", "", True
+        self.tag_response = ""
+        self.remote_mismatch = remote_mismatch
+        self.tamper_after_upload = tamper_after_upload
+
+    def upload(self, paths: list[Path]) -> None:
+        for path in paths:
+            self.store_asset(path.name, path.read_bytes())
+
+    def store_asset(self, name: str, data: bytes) -> None:
+        self.asset_data[name] = data
+        self.assets = [asset for asset in self.assets if asset["name"] != name]
+        self.assets.append(
+            {"name": name, "size": len(data), "digest": f"sha256:{package_release.hashlib.sha256(data).hexdigest()}"}
+        )
+
+    def replace_provenance(self, name: str) -> None:
+        bundle_name = f"{name}.sigstore.json"
+        bundle = json.loads(self.asset_data[bundle_name])
+        envelope = bundle["dsseEnvelope"]
+        previous_payload = envelope["payload"]
+        statement = json.loads(base64.b64decode(previous_payload))
+        statement["predicate"] = package_release.provenance("v0.10.1", "previous", "2026-11-01T00:00:00Z")
+        envelope["payload"] = base64.b64encode(json.dumps(statement).encode()).decode()
+        self.store_asset(bundle_name, json.dumps(bundle).encode())
+        statements_name = "DisruptorRecomp-win.intoto.jsonl"
+        statements = [json.loads(line) for line in self.asset_data[statements_name].splitlines()]
+        replaced = [envelope if item["payload"] == previous_payload else item for item in statements]
+        self.store_asset(
+            statements_name, "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in replaced).encode()
+        )
 
     def run(self, command, **_):
         self.commands.append(command)
-        answer = package_release.json.dumps(self.runs) if command[:3] == ["gh", "run", "list"] else ""
-        code = 1 if command[:3] == ["gh", "release", "view"] else 0
+        answer, code = "", 0
+        if command[:3] == ["gh", "run", "list"]:
+            require(
+                command[command.index("--repo") + 1] == "RecompTeam/DisruptorRecomp"
+                and command[command.index("--commit") + 1] == "c0ffee"
+                and command[command.index("--workflow") + 1] == "build"
+                and "headSha" in command[command.index("--json") + 1],
+                "CI is queried for the release's specific repository, source commit and workflow",
+            )
+            answer = json.dumps(self.runs)
+        elif command[:2] == ["uvx", package_release.SIGSTORE]:
+            if command[2] == "--version":
+                answer = "sigstore 4.5.1\n"
+            elif command[2] == "attest":
+                predicate = json.loads(Path(command[command.index("--predicate") + 1]).read_bytes())
+                definition = predicate["buildDefinition"]
+                require(
+                    command[command.index("--predicate-type") + 1] == package_release.SLSA_PROVENANCE
+                    and definition["externalParameters"]
+                    == {"repository": package_release.REPOSITORY, "version": "v0.10.2"}
+                    and definition["resolvedDependencies"][0]["digest"]["gitCommit"] == "c0ffee"
+                    and definition["buildType"].endswith("/blob/c0ffee/tools/package_release.py"),
+                    "the signed manifest is a release provenance subject",
+                )
+                for name in command[command.index("--predicate-type") + 2 :]:
+                    subject = Path(name)
+                    digest = package_release.hashlib.sha256(subject.read_bytes()).hexdigest()
+                    statement = {
+                        "_type": "https://in-toto.io/Statement/v1",
+                        "subject": [{"name": subject.name, "digest": {"sha256": digest}}],
+                        "predicateType": package_release.SLSA_PROVENANCE,
+                        "predicate": predicate,
+                    }
+                    bundle = {"dsseEnvelope": {"payload": base64.b64encode(json.dumps(statement).encode()).decode()}}
+                    subject.with_name(f"{subject.name}.sigstore.json").write_text(json.dumps(bundle), encoding="utf-8")
+            elif command[2] == "verify":
+                require(
+                    command[command.index("--cert-identity") + 1] == package_release.SIGNER
+                    and command[command.index("--cert-oidc-issuer") + 1] == package_release.SIGNER_ISSUER,
+                    "the attestations must be checked against the publisher identity",
+                )
+                bundle = Path(command[command.index("--bundle") + 1])
+                try:
+                    payload = json.loads(bundle.read_text(encoding="utf-8"))["dsseEnvelope"]["payload"]
+                    digest = json.loads(base64.b64decode(payload))["subject"][0]["digest"]["sha256"]
+                    subject = command[-1]
+                    actual = (
+                        subject.removeprefix("sha256:")
+                        if subject.startswith("sha256:")
+                        else package_release.hashlib.sha256(Path(subject).read_bytes()).hexdigest()
+                    )
+                    code = int(digest != actual)
+                except (OSError, ValueError, KeyError):
+                    code = 1
+            else:
+                raise AssertionError(f"Unexpected Sigstore command: {command}")
+        elif command[:3] == ["gh", "release", "create"]:
+            paths = [Path(name) for name in command[command.index("--notes-file") + 2 :]]
+            require(
+                "--draft" in command and all(path.parent.name.startswith(".windows-upload-") for path in paths),
+                "the Windows draft is uploaded from a verified snapshot, not the mutable packing directory",
+            )
+            self.body = Path(command[command.index("--notes-file") + 1]).read_text(encoding="utf-8")
+            self.commit = command[command.index("--target") + 1]
+            self.upload(paths)
+            if self.remote_mismatch:
+                self.assets[0]["digest"] = f"sha256:{ZIP_DIGEST}"
+        elif command[:3] == ["gh", "release", "view"]:
+            if "--json" in command and self.assets:
+                answer = json.dumps(
+                    {"body": self.body, "targetCommitish": self.commit, "isDraft": self.draft, "assets": self.assets}
+                )
+            else:
+                code = 1
+        elif command[:3] == ["gh", "release", "download"]:
+            destination = Path(command[command.index("--dir") + 1])
+            for index, argument in enumerate(command):
+                if argument == "--pattern":
+                    name = command[index + 1]
+                    require(
+                        name.endswith((".json", ".jsonl")), "only signed metadata is downloaded to verify the draft"
+                    )
+                    (destination / name).write_bytes(self.asset_data[name])
+        elif command[:3] == ["gh", "release", "upload"]:
+            self.upload([Path(name) for name in command[command.index("--clobber") + 1 :]])
+            if self.tamper_after_upload:
+                next(asset for asset in self.assets if asset["name"] == package_release.WINDOWS_PORTABLE)["digest"] = (
+                    f"sha256:{ZIP_DIGEST}"
+                )
+        elif command[:3] == ["gh", "release", "edit"]:
+            self.draft = False
+        elif command[:3] == ["git", "ls-remote", "--tags"]:
+            require(
+                command[-2:] == ["refs/tags/v0.10.2", "refs/tags/v0.10.2^{}"],
+                "tag verification also requests the peeled commit of an annotated tag",
+            )
+            answer = self.tag_response
         return subprocess.CompletedProcess(command, code, stdout=answer, stderr="")
 
 
@@ -442,6 +684,13 @@ def publish_attempt(
     changed_file: bool = False,
     added_file: bool = False,
     skip_smoke: bool = False,
+    changed_while_signing: str | None = None,
+    remote_mismatch: bool = False,
+    finish_linux: bool = False,
+    tamper_after_upload: bool = False,
+    omit_file: str | None = None,
+    stale_provenance: bool = False,
+    tag_after_windows: str | None = None,
 ) -> list:
     """What publish() did before it stopped or finished: the signing and every command, in order."""
     with tempfile.TemporaryDirectory() as root:
@@ -450,12 +699,26 @@ def publish_attempt(
         (work / "program").mkdir(parents=True)
         (work / "packages").mkdir()
         (work / "program/MANIFEST.json").write_bytes(MANIFEST)
-        for name in windows.player_files:
-            (work / "packages" / name).write_bytes(name.encode())
+        for name in (*windows.player_files, "releases.win.json", "DisruptorRecomp-0.10.2-full.nupkg"):
+            if name == omit_file:
+                continue
+            target = work / "packages" / name
+            if name == package_release.WINDOWS_PORTABLE:
+                with zipfile.ZipFile(target, "w") as archive:
+                    archive.writestr("current/MANIFEST.json", MANIFEST)
+                    archive.writestr("current/test.exe", MANIFEST_PAYLOAD)
+                    archive.writestr("Update.exe", b"update")
+            else:
+                target.write_bytes(name.encode())
         digests = package_release.package_digests(work / "packages")
         smoke = smoke | {"package_sha256": digests["DisruptorRecomp-win-Portable.zip"]}
         record = {"version": "v0.10.2", "platform": "windows", "commit": "c0ffee", "clean": True}
-        record |= {"started": "2026-11-03T00:00:00Z", "files": digests} | record_changes
+        record |= {
+            "started": "2026-11-03T00:00:00Z",
+            "files": digests,
+            "tool_versions": {"python": "3.14.0"},
+            "source_tool_pins": {"velopack": "1.2.161", "sigstore": "4.5.1"},
+        } | record_changes
         if record_changes.get("files") != "absent":
             (work / package_release.PACKED).write_text(package_release.json.dumps(record), encoding="utf-8")
         if changed_file:
@@ -464,7 +727,36 @@ def publish_attempt(
             (work / "packages/DisruptorRecomp-0.10.2-delta.nupkg").write_bytes(b"not packed")
         stamp = package_release.smoke_stamp(output, "v0.10.2", windows)
         stamp.write_text(package_release.json.dumps(smoke), encoding="utf-8")
-        recorder = Recorder(runs)
+        recorder = Recorder(runs, remote_mismatch, tamper_after_upload)
+        manifest_name = package_release.WINDOWS_PAYLOAD_MANIFEST
+        real_sign = package_release.sign
+
+        def record_sign(sign_work, players, *arguments):
+            recorder.commands.append(["sign"])
+            manifest = work / "packages" / manifest_name
+            require(manifest in players, "the new manifest must be signed along with the Windows ZIP")
+            details = json.loads(manifest.read_bytes())
+            require(
+                details["archive"]["sha256"] == record["files"][package_release.WINDOWS_PORTABLE]
+                and details["files"]["Update.exe"]["size_bytes"] == len(b"update")
+                and details["ci_verification"]["scope"] == "source_commit_verification"
+                and details["ci_verification"]["commit"] == "c0ffee"
+                and details["ci_verification"]["run_id"] == 9
+                and details["ci_verification"]["url"].endswith("/actions/runs/9/attempts/1")
+                and details["tool_versions"] == record["tool_versions"]
+                and details["source_tool_pins"] == record["source_tool_pins"]
+                and details["manifest_signing_tool"] == "sigstore 4.5.1",
+                "the signed manifest must describe this exact packed ZIP and the successful CI check, not a CI build",
+            )
+            require(
+                details["release_assets"] == record["files"],
+                "the signed manifest binds every recorded Windows release asset",
+            )
+            bundles = real_sign(sign_work, players, *arguments)
+            if changed_while_signing:
+                (work / "packages" / changed_while_signing).write_bytes(b"changed while signing")
+            return bundles
+
         kept = (
             package_release.subprocess,
             package_release.sign,
@@ -472,13 +764,28 @@ def publish_attempt(
             package_release.checkout_changed,
         )
         package_release.subprocess = recorder
-        package_release.sign = lambda *_: recorder.commands.append(["sign"]) or []
+        package_release.sign = record_sign
         package_release.source_commit = lambda: "c0ffee"
         package_release.checkout_changed = lambda: False
         try:
             stopped = refused(
                 lambda: package_release.publish(work, "v0.10.2", windows, stamp, "Text\n", skip_smoke=skip_smoke)
             )
+            if finish_linux:
+                if stale_provenance:
+                    recorder.replace_provenance("DisruptorRecomp-win-Setup.exe")
+                if tag_after_windows is not None:
+                    recorder.tag_response = f"{tag_after_windows}\trefs/tags/v0.10.2\n"
+                linux_work = output / "v0.10.2/linux"
+                linux_work.mkdir(parents=True)
+                appimage = linux_work / "DisruptorRecomp.AppImage"
+                appimage.write_bytes(b"Linux release")
+                finalized = not refused(
+                    lambda: package_release.add_to_release(
+                        linux_work, "RecompTeam/DisruptorRecomp", "v0.10.2", "c0ffee", linux, [str(appimage)]
+                    )
+                )
+                stopped = stopped or not finalized
         finally:
             (
                 package_release.subprocess,
@@ -486,26 +793,112 @@ def publish_attempt(
                 package_release.source_commit,
                 package_release.checkout_changed,
             ) = kept
+        if not stopped:
+            uploaded = {asset["name"] for asset in recorder.assets}
+            require(
+                {manifest_name, f"{manifest_name}.sigstore.json"} <= uploaded
+                and any(command[:3] == ["uvx", package_release.SIGSTORE, "attest"] for command in recorder.commands)
+                and any(command[:3] == ["uvx", package_release.SIGSTORE, "verify"] for command in recorder.commands),
+                "the manifest and its signature must both be included among the uploaded release assets",
+            )
         added = ["uploaded an unrecorded file"] if any("delta.nupkg" in " ".join(c) for c in recorder.commands) else []
-        return [*(["stopped"] if stopped else []), *(" ".join(command[:3]) for command in recorder.commands), *added]
+        actions = [" ".join(command[:3]) for command in recorder.commands if command[0] != "uvx"]
+        return [*(["stopped"] if stopped else []), *actions, *added]
 
 
-GREEN = [{"status": "completed", "conclusion": "success", "databaseId": 9, "attempt": 1}]
-RED = [{"status": "completed", "conclusion": "failure", "databaseId": 9, "attempt": 1}]
+GREEN = [{"status": "completed", "conclusion": "success", "databaseId": 9, "attempt": 1, "headSha": "c0ffee"}]
+RED = [{"status": "completed", "conclusion": "failure", "databaseId": 9, "attempt": 1, "headSha": "c0ffee"}]
+with tempfile.TemporaryDirectory() as folder:
+    work = Path(folder)
+    packages = work / "packages"
+    packages.mkdir()
+    feed, full = "releases.linux.json", "DisruptorRecomp-0.10.2-linux-full.nupkg"
+    for name in (*linux.player_files, feed, full):
+        (packages / name).write_bytes(name.encode())
+    packed_record = {"version": "v0.10.2", "platform": "linux", "commit": "c0ffee", "clean": True}
+    packed_record["files"] = package_release.package_digests(packages)
+    (work / package_release.PACKED).write_text(json.dumps(packed_record), encoding="utf-8")
+    require(
+        package_release.check_packed(work, "v0.10.2", linux, "c0ffee") == packed_record,
+        "a Linux full package and update feed suffice without a delta",
+    )
+    for missing in (feed, full):
+        absent = packed_record | {
+            "files": {name: digest for name, digest in packed_record["files"].items() if name != missing}
+        }
+        (work / package_release.PACKED).write_text(json.dumps(absent), encoding="utf-8")
+        require(
+            refused(lambda: package_release.check_packed(work, "v0.10.2", linux, "c0ffee")),
+            f"Linux must stop before publication without {missing}",
+        )
+with patch.object(package_release, "subprocess", Recorder([RED[0], GREEN[0] | {"attempt": 2}])):
+    rerun = package_release.check_ci("RecompTeam/DisruptorRecomp", "c0ffee")
+require(
+    rerun["attempt"] == 2 and rerun["url"].endswith("/actions/runs/9/attempts/2"),
+    "the manifest names the successful rerun, not the earlier failed attempt",
+)
 whole = publish_attempt({}, smoke_result(), GREEN)
 require(
     publish_attempt({"files": "absent"}, smoke_result(), GREEN) == ["stopped"]
     and publish_attempt({"clean": False}, smoke_result(), GREEN) == ["stopped"]
     and publish_attempt({"commit": "other"}, smoke_result(), GREEN) == ["stopped"]
     and publish_attempt({}, smoke_result(), GREEN, changed_file=True) == ["stopped"]
+    and publish_attempt({}, smoke_result(), GREEN, omit_file="releases.win.json") == ["stopped"]
+    and publish_attempt({}, smoke_result(), GREEN, omit_file="DisruptorRecomp-0.10.2-full.nupkg") == ["stopped"]
     and publish_attempt({}, smoke_result(passed=False), GREEN) == ["stopped"]
     and publish_attempt({}, smoke_result(), RED) == ["stopped", "gh run list"]
+    and publish_attempt({}, smoke_result(), [GREEN[0] | {"headSha": "other"}]) == ["stopped", "gh run list"]
     and whole[0] == "gh run list"
     and whole[1] == "sign"
-    and whole[-1] == "gh release create"
-    and publish_attempt({}, smoke_result(), GREEN, added_file=True)[-1] == "gh release create",
+    and whole[-2:] == ["gh release create", "gh release view"]
+    and publish_attempt({}, smoke_result(), GREEN, added_file=True)[-2:] == ["gh release create", "gh release view"],
     "publish() signs and uploads only a clean, unchanged packing of the commit that passed the smoke test, after a "
     f"green CI run, and none of the files added after packing: every refusal stops before signing, got {whole}",
+)
+require(
+    "gh release create"
+    not in publish_attempt(
+        {}, smoke_result(), GREEN, changed_while_signing=f"{package_release.WINDOWS_PAYLOAD_MANIFEST}.sigstore.json"
+    )
+    and publish_attempt({}, smoke_result(), GREEN, remote_mismatch=True)[0] == "stopped",
+    "a modified signature bundle or different remote asset digest cannot yield a successful Windows publication",
+)
+finished = publish_attempt({}, smoke_result(), GREEN, finish_linux=True)
+wrong_windows = publish_attempt({}, smoke_result(), GREEN, remote_mismatch=True, finish_linux=True)
+changed_before_finish = publish_attempt({}, smoke_result(), GREEN, finish_linux=True, tamper_after_upload=True)
+stale_signed_origin = publish_attempt({}, smoke_result(), GREEN, finish_linux=True, stale_provenance=True)
+wrong_tag = publish_attempt({}, smoke_result(), GREEN, finish_linux=True, tag_after_windows="other")
+matching_tag = publish_attempt({}, smoke_result(), GREEN, finish_linux=True, tag_after_windows="c0ffee")
+require(
+    finished[-1] == "gh release edit"
+    and wrong_windows[0] == changed_before_finish[0] == "stopped"
+    and "gh release upload" not in wrong_windows
+    and "gh release edit" not in wrong_windows
+    and "gh release upload" in changed_before_finish
+    and "gh release edit" not in changed_before_finish
+    and stale_signed_origin[0] == "stopped"
+    and "gh release upload" not in stale_signed_origin
+    and "gh release edit" not in stale_signed_origin,
+    "Linux can finish only a verified Windows draft and must stop if its assets change before finalization",
+)
+require(
+    matching_tag[-1] == "gh release edit" and wrong_tag[0] == "stopped" and "gh release edit" not in wrong_tag,
+    "Linux must not publish a draft if the remote tag was created at a different commit",
+)
+with patch.object(
+    package_release.subprocess,
+    "run",
+    return_value=subprocess.CompletedProcess(
+        [], 0, "tag-object\trefs/tags/v0.10.2\nc0ffee\trefs/tags/v0.10.2^{}\n", ""
+    ),
+):
+    require(package_release.remote_tag_commit("v0.10.2") == "c0ffee", "annotated tags are compared by peeled commit")
+require(
+    all(
+        publish_attempt({}, smoke_result(), GREEN, changed_while_signing=name) == ["stopped", "gh run list", "sign"]
+        for name in (package_release.WINDOWS_PORTABLE, package_release.WINDOWS_PAYLOAD_MANIFEST)
+    ),
+    "the signed manifest and its archive must still match after signing",
 )
 require(
     publish_attempt({}, {}, GREEN, skip_smoke=True) == whole

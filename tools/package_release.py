@@ -19,6 +19,7 @@ the smoke test and update rehearsal for a release.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import hashlib
 import io
@@ -28,8 +29,10 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
+import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -41,6 +44,8 @@ from release_smoke import LINUX_ARCHIVE, MIN_SECONDS, REQUIRED_CHECKS
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/RecompTeam/DisruptorRecomp"
 PACKAGE_ID = "DisruptorRecomp"
+WINDOWS_PORTABLE = f"{PACKAGE_ID}-win-Portable.zip"
+WINDOWS_PAYLOAD_MANIFEST = f"{WINDOWS_PORTABLE}.manifest.json"
 # The packer must match the Velopack C library the launcher links (src/launcher/CMakeLists.txt).
 VPK = "vpk@1.2.161"
 
@@ -61,7 +66,7 @@ PLATFORMS = {
         "windows",
         "win",
         ".exe",
-        (f"{PACKAGE_ID}-win-Setup.exe", f"{PACKAGE_ID}-win-Portable.zip"),
+        (f"{PACKAGE_ID}-win-Setup.exe", WINDOWS_PORTABLE),
         "**Windows 10 or 11 x64**\n\n"
         f"- Download **{PACKAGE_ID}-win-Setup.exe** and run it\n"
         "- It installs the game into `%LocalAppData%\\DisruptorRecomp`, with shortcuts on the desktop and in the Start "
@@ -70,7 +75,8 @@ PLATFORMS = {
         f"- Or, without installing, unpack **{PACKAGE_ID}-win-Portable.zip** into a folder of its own and run "
         "`Disruptor Recompiled.exe`\n"
         "- The portable copy needs the Microsoft Visual C++ x64 Redistributable\n"
-        "- The portable copy keeps your files in its `data` folder\n",
+        "- The portable copy keeps your files in its `data` folder\n"
+        f"- The signed **{WINDOWS_PAYLOAD_MANIFEST}** lists every file in the portable ZIP with its SHA-256 and size\n",
     ),
     "linux": Platform(
         "linux",
@@ -87,7 +93,7 @@ PLATFORMS = {
     ),
 }
 # The player's file the smoke test starts on each system.
-SMOKE_FILES = {"windows": f"{PACKAGE_ID}-win-Portable.zip", "linux": f"{PACKAGE_ID}.AppImage"}
+SMOKE_FILES = {"windows": WINDOWS_PORTABLE, "linux": f"{PACKAGE_ID}.AppImage"}
 PACKED = "packed.json"
 SIGSTORE = "sigstore@4.5.1"
 SIGNER = "recomp.team@gmail.com"
@@ -171,8 +177,8 @@ def release_text(version: str, root: Path = ROOT) -> str:
 
 def published_names(channel: str, players: list[str], packed: tuple[str, ...], signed: list[str]) -> set[str]:
     """The files a release carries: the players' files, the update feed, its packages and the players' signatures.
-    GitHub shows each file's SHA-256 itself, so no digest files. Velopack's assets list and its legacy RELEASES file stay
-    out: no updater reads them."""
+    The Windows payload manifest is signed with the players' files. Velopack's assets list and its legacy RELEASES
+    file stay out: no updater reads them."""
     return {*players, f"releases.{channel}.json", *packed, *signed}
 
 
@@ -239,6 +245,52 @@ def provenance(version: str, commit: str, started: str) -> dict:
     }
 
 
+def check_attestation(bundle: Path, version: str, commit: str, name: str) -> None:
+    try:
+        envelope = json.loads(bundle.read_bytes())["dsseEnvelope"]
+        statement = json.loads(base64.b64decode(envelope["payload"], validate=True))
+        subjects = statement["subject"]
+        definition = statement["predicate"]["buildDefinition"]
+        source = {"uri": f"git+{REPOSITORY}@refs/tags/{version}", "digest": {"gitCommit": commit}}
+        builder = f"{REPOSITORY}/blob/{commit}/tools/package_release.py"
+        matches = (
+            statement["_type"] == "https://in-toto.io/Statement/v1"
+            and statement["predicateType"] == SLSA_PROVENANCE
+            and len(subjects) == 1
+            and subjects[0]["name"] == name
+            and definition["externalParameters"] == {"repository": REPOSITORY, "version": version}
+            and definition["resolvedDependencies"] == [source]
+            and definition["buildType"] == builder
+            and statement["predicate"]["runDetails"]["builder"]["id"] == builder
+        )
+    except (ValueError, TypeError, KeyError, IndexError) as error:
+        raise SystemExit(f"Invalid release provenance in {bundle.name}: {error}") from error
+    if not matches:
+        raise SystemExit(f"{bundle.name} does not attest {name} in {version} from {commit}")
+
+
+def verify_signed_file(file: Path | str, bundle: Path, version: str, commit: str, name: str) -> None:
+    if not bundle.is_file():
+        raise SystemExit(f"Sigstore left no {bundle.name}")
+    checked = subprocess.run(
+        ["uvx", SIGSTORE, "verify", "identity", "--cert-identity", SIGNER, "--cert-oidc-issuer", SIGNER_ISSUER]
+        + ["--bundle", str(bundle), str(file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if checked.returncode != 0:
+        raise SystemExit(f"{bundle.name} is not signed by {SIGNER}: sign in with that account\n{checked.stderr}")
+    check_attestation(bundle, version, commit, name)
+
+
+def provenance_statements(bundles: list[Path]) -> str:
+    return "".join(
+        json.dumps(json.loads(bundle.read_text(encoding="utf-8"))["dsseEnvelope"], separators=(",", ":")) + "\n"
+        for bundle in bundles
+    )
+
+
 def sign(work: Path, files: list[Path], version: str, commit: str, started: str, channel: str) -> list[Path]:
     """Attests `files` with Sigstore, checks each bundle names the organisation, and returns the bundles and the
     provenance lines that go with the release."""
@@ -251,25 +303,9 @@ def sign(work: Path, files: list[Path], version: str, commit: str, started: str,
     )
     bundles = [file.with_name(f"{file.name}.sigstore.json") for file in files]
     for file, bundle in zip(files, bundles, strict=True):
-        if not bundle.is_file():
-            raise SystemExit(f"Sigstore left no {bundle.name}")
-        checked = subprocess.run(
-            ["uvx", SIGSTORE, "verify", "identity", "--cert-identity", SIGNER, "--cert-oidc-issuer", SIGNER_ISSUER]
-            + ["--bundle", str(bundle), str(file)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if checked.returncode != 0:
-            raise SystemExit(f"{bundle.name} is not signed by {SIGNER}: sign in with that account\n{checked.stderr}")
+        verify_signed_file(file, bundle, version, commit, file.name)
     statements = work / "packages" / f"{PACKAGE_ID}-{channel}.intoto.jsonl"
-    statements.write_text(
-        "".join(
-            json.dumps(json.loads(bundle.read_text(encoding="utf-8"))["dsseEnvelope"], separators=(",", ":")) + "\n"
-            for bundle in bundles
-        ),
-        encoding="utf-8",
-    )
+    statements.write_text(provenance_statements(bundles), encoding="utf-8")
     return [*bundles, statements]
 
 
@@ -305,6 +341,148 @@ def package_digests(packages: Path) -> dict[str, str]:
     }
 
 
+def windows_payload_manifest(
+    archive_path: Path,
+    record: dict,
+    ci: dict | None,
+    expected_manifest: bytes,
+    *,
+    source_pins: dict[str, str] | None = None,
+    manifest_signing_tool: str | None = None,
+) -> bytes:
+    """Inventory the exact packed ZIP without extracting or executing it, including Velopack's own files."""
+    packed = archive_path.read_bytes()
+    digest = hashlib.sha256(packed).hexdigest()
+    if archive_path.name != WINDOWS_PORTABLE or record["files"].get(archive_path.name) != digest:
+        raise SystemExit(f"{archive_path.name} does not match the recorded packing")
+    release_assets = {
+        name: record["files"][name]
+        for name in sorted(content_asset_names(record["version"], PLATFORMS["windows"]))
+        if name in record["files"]
+    }
+    if not required_packed_files(record["version"], PLATFORMS["windows"]) <= release_assets.keys():
+        raise SystemExit("The packing is missing Windows release assets")
+    entries = {}
+    seen = set()
+    file_names = set()
+    directory_names = set()
+    try:
+        with zipfile.ZipFile(io.BytesIO(packed)) as archive:
+            for member in archive.infolist():
+                directory = member.is_dir()
+                name = member.filename.removesuffix("/") if directory else member.filename
+                parts = name.split("/")
+                canonical = name.casefold()
+                parents = {"/".join(parts[:index]).casefold() for index in range(1, len(parts))}
+                if (
+                    member.filename != member.orig_filename
+                    or any(not part or part.endswith((".", " ")) for part in parts)
+                    or "\\" in name
+                    or ":" in name
+                    or any(ord(character) < 32 for character in name)
+                    or canonical in seen
+                    or bool(parents & file_names)
+                    or (not directory and canonical in directory_names)
+                ):
+                    raise ValueError(f"Ambiguous ZIP entry: {name}")
+                seen.add(canonical)
+                directory_names.update(parents)
+                if directory:
+                    if member.file_size:
+                        raise ValueError(f"ZIP directory contains data: {member.filename}")
+                    directory_names.add(canonical)
+                    continue
+                file_names.add(canonical)
+                content = archive.read(member)
+                if len(content) != member.file_size:
+                    raise ValueError(f"ZIP size does not match {name}")
+                entries[name] = {"size_bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+            embedded_bytes = archive.read("current/MANIFEST.json")
+            if embedded_bytes != expected_manifest:
+                raise ValueError("Embedded manifest differs from the staged program's manifest")
+            embedded = json.loads(embedded_bytes)
+            if not isinstance(embedded, dict) or not isinstance(embedded.get("files"), dict):
+                raise TypeError("Invalid embedded manifest")
+            if not embedded["files"]:
+                raise ValueError("Empty embedded manifest")
+            if (embedded.get("version"), embedded.get("source_commit")) != (record["version"], record["commit"]):
+                raise ValueError("Embedded manifest names another release or commit")
+            for name, expected in embedded["files"].items():
+                entry = entries.get(f"current/{name}")
+                if (
+                    entry is None
+                    or not isinstance(expected, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", expected)
+                    or entry["sha256"] != expected
+                ):
+                    raise ValueError(f"Embedded manifest does not match {name}")
+    except (ValueError, TypeError, KeyError, RuntimeError, zipfile.BadZipFile) as error:
+        raise SystemExit(f"Cannot inventory {archive_path.name}: {error}") from error
+    manifest = {
+        "schema": 1,
+        "version": record["version"],
+        "repository": REPOSITORY,
+        "source_commit": record["commit"],
+        "packaging_started_at": record.get("started"),
+        "manifest_generated_at": now(),
+        "archive": {"name": archive_path.name, "size_bytes": len(packed), "sha256": digest},
+        "files": dict(sorted(entries.items())),
+        "release_assets": release_assets,
+        "tool_versions": record.get("tool_versions"),
+        "source_tool_pins": source_pins if source_pins is not None else record.get("source_tool_pins"),
+        "manifest_signing_tool": manifest_signing_tool,
+        "ci_verification": ci,
+    }
+    return (json.dumps(manifest, indent=2) + "\n").encode()
+
+
+def write_windows_payload_manifest(packages: Path, record: dict, ci: dict | None, expected_manifest: bytes) -> Path:
+    destination = packages / WINDOWS_PAYLOAD_MANIFEST
+    tool = subprocess.run(["uvx", SIGSTORE, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    content = windows_payload_manifest(
+        packages / WINDOWS_PORTABLE, record, ci, expected_manifest, manifest_signing_tool=tool
+    )
+    with tempfile.TemporaryDirectory(prefix=".payload-manifest-", dir=packages) as folder:
+        staged = Path(folder) / destination.name
+        staged.write_bytes(content)
+        staged.replace(destination)
+    return destination
+
+
+def cmake_tool_versions(build: Path, cache_entries: dict[str, str]) -> dict[str, str | None]:
+    parts = [cache_entries.get(f"CMAKE_CACHE_{part}_VERSION", "") for part in ("MAJOR", "MINOR", "PATCH")]
+    version = ".".join(parts) if all(parts) else None
+    results = {"cmake": version, "c_compiler": None, "cxx_compiler": None}
+    if version is None:
+        return results
+    configurations = [
+        directory
+        for directory in (build / "CMakeFiles").glob(f"{version}*")
+        if directory.name == version or directory.name.startswith(f"{version}-")
+    ]
+    if len(configurations) != 1:
+        return results
+    configuration = configurations[0]
+    results["cmake"] = configuration.name
+    for language in ("C", "CXX"):
+        compiler = configuration / f"CMake{language}Compiler.cmake"
+        if compiler.is_file():
+            text = compiler.read_text(encoding="utf-8")
+            identity = re.search(rf'set\(CMAKE_{language}_COMPILER_ID "([^"]+)"\)', text)
+            number = re.search(rf'set\(CMAKE_{language}_COMPILER_VERSION "([^"]+)"\)', text)
+            if identity and number:
+                results[f"{language.lower()}_compiler"] = f"{identity[1]} {number[1]}"
+    return results
+
+
+def windows_tool_versions(build: Path, work: Path, cache_entries: dict[str, str]) -> dict[str, str | None]:
+    return {
+        **cmake_tool_versions(build, cache_entries),
+        "python": sys.version.split()[0],
+        "dotnet_sdk": subprocess.check_output(["dotnet", "--version"], cwd=work, text=True).strip(),
+    }
+
+
 def check_packed(work: Path, version: str, platform: Platform, commit: str) -> dict:
     """Stops unless `work` holds a packing of this version from a clean checkout of `commit`, its files unchanged."""
     record_path = work / PACKED
@@ -320,7 +498,7 @@ def check_packed(work: Path, version: str, platform: Platform, commit: str) -> d
         )
     now_digests = package_digests(work / "packages")
     files = record.get("files") or {}
-    if not set(platform.player_files) <= files.keys() or any(
+    if not required_packed_files(version, platform) <= files.keys() or any(
         now_digests.get(name) != digest for name, digest in files.items()
     ):
         raise SystemExit(f"{work / 'packages'} changed since it was packed: pack again")
@@ -363,11 +541,19 @@ def check_smoke(
 
 def ci_passed(runs: list[dict]) -> bool:
     """Whether the newest of the build workflow's runs on a commit, reruns counted, finished green."""
+    return successful_ci_run(runs) is not None
+
+
+def successful_ci_run(runs: list[dict]) -> dict | None:
     newest = max(runs, key=lambda run: (run.get("databaseId") or 0, run.get("attempt") or 0), default=None)
-    return newest is not None and newest.get("status") == "completed" and newest.get("conclusion") == "success"
+    return (
+        newest
+        if newest is not None and newest.get("status") == "completed" and newest.get("conclusion") == "success"
+        else None
+    )
 
 
-def check_ci(repository: str, commit: str) -> None:
+def check_ci(repository: str, commit: str) -> dict:
     """Stops unless the build workflow passed on the commit the release names."""
     shown = subprocess.run(
         [
@@ -381,7 +567,7 @@ def check_ci(repository: str, commit: str) -> None:
             "--workflow",
             "build",
             "--json",
-            "status,conclusion,databaseId,attempt",
+            "status,conclusion,databaseId,attempt,headSha",
         ],
         capture_output=True,
         text=True,
@@ -389,8 +575,40 @@ def check_ci(repository: str, commit: str) -> None:
     )
     if shown.returncode != 0:
         raise SystemExit(f"Cannot read the CI runs of {commit}: {shown.stderr.strip()}")
-    if not ci_passed(json.loads(shown.stdout)):
+    run = successful_ci_run(json.loads(shown.stdout))
+    if run is None or run.get("headSha") != commit:
         raise SystemExit(f"The build workflow has not passed on {commit}: push it and wait for a green run")
+    return {
+        "scope": "source_commit_verification",
+        "workflow": "build",
+        "commit": run["headSha"],
+        "run_id": run["databaseId"],
+        "attempt": run["attempt"],
+        "url": f"https://github.com/{repository}/actions/runs/{run['databaseId']}/attempts/{run['attempt']}",
+        "conclusion": run["conclusion"],
+    }
+
+
+def remote_tag_commit(version: str) -> str | None:
+    reference = f"refs/tags/{version}"
+    peeled = f"{reference}^{{}}"
+    shown = subprocess.run(
+        ["git", "ls-remote", "--tags", REPOSITORY, reference, peeled],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    tags = {}
+    for line in shown.stdout.splitlines():
+        values = line.split()
+        if len(values) != 2 or values[1] not in (reference, peeled) or values[1] in tags:
+            raise SystemExit(f"Cannot determine the remote tag for {version}")
+        tags[values[1]] = values[0]
+    if not tags:
+        return None
+    if reference not in tags:
+        raise SystemExit(f"Cannot determine the remote tag for {version}")
+    return tags.get(peeled, tags[reference])
 
 
 def check_executable(name: str, binary: bytes, platform: Platform) -> None:
@@ -591,7 +809,7 @@ def add_to_release(
     """Uploads `platform`'s files to the draft Windows made from the same commit, adds its install lines and
     publishes it."""
     shown = subprocess.run(
-        ["gh", "release", "view", version, "--repo", repository, "--json", "body,targetCommitish,isDraft"],
+        ["gh", "release", "view", version, "--repo", repository, "--json", "body,targetCommitish,isDraft,assets"],
         capture_output=True,
         text=True,
         check=False,
@@ -601,10 +819,18 @@ def add_to_release(
     release = json.loads(shown.stdout)
     if release["targetCommitish"] != commit:
         raise SystemExit(f"{version} was made from {release['targetCommitish']}, this build from {commit}")
+    windows_digests = (
+        verify_windows_draft(work, repository, version, commit, release["assets"]) if release["isDraft"] else None
+    )
     body = with_install(release["body"].replace("\r\n", "\n"), platform)
     (work / "body.md").write_text(body, encoding="utf-8")
     # A publish run again after a failure replaces what it uploaded and finishes the text.
     subprocess.run(["gh", "release", "upload", version, "--repo", repository, "--clobber", *uploads], check=True)
+    if windows_digests is not None:
+        verify_draft_assets(repository, version, commit, windows_digests, allow_linux=True)
+        tag_commit = remote_tag_commit(version)
+        if tag_commit is not None and tag_commit != commit:
+            raise SystemExit(f"{version} already tags {tag_commit}, not the signed release commit {commit}")
     subprocess.run(finish_command(version, repository, work / "body.md", release["isDraft"]), check=True)
 
 
@@ -627,6 +853,139 @@ def vpk(work: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
 def packed_names(version: str, platform: Platform) -> tuple[str, ...]:
     channel_part = "" if platform.channel == "win" else f"-{platform.channel}"
     return tuple(f"{PACKAGE_ID}-{version[1:]}{channel_part}-{kind}.nupkg" for kind in ("full", "delta"))
+
+
+def required_packed_files(version: str, platform: Platform) -> set[str]:
+    return {*platform.player_files, f"releases.{platform.channel}.json", packed_names(version, platform)[0]}
+
+
+def content_asset_names(version: str, platform: Platform) -> set[str]:
+    return published_names(
+        platform.channel, [*platform.player_files, hd_codec_source_name(platform)], packed_names(version, platform), []
+    )
+
+
+def linux_asset_names(version: str) -> set[str]:
+    platform = PLATFORMS["linux"]
+    signed = [f"{name}.sigstore.json" for name in (*platform.player_files, hd_codec_source_name(platform))]
+    return content_asset_names(version, platform) | {*signed, f"{PACKAGE_ID}-linux.intoto.jsonl"}
+
+
+def windows_upload_snapshot(
+    directory: Path, uploads: list[str], players: list[Path], expected: dict[str, str], version: str, commit: str
+) -> tuple[list[str], dict[str, str]]:
+    paths = [directory / Path(upload).name for upload in uploads]
+    for upload, destination in zip(uploads, paths, strict=True):
+        shutil.copyfile(upload, destination)
+    digests = package_digests(directory)
+    if any(digests.get(name) != digest for name, digest in expected.items()):
+        raise SystemExit("A Windows release file changed before upload")
+    bundles = [directory / f"{player.name}.sigstore.json" for player in players]
+    for player, bundle in zip(players, bundles, strict=True):
+        verify_signed_file(directory / player.name, bundle, version, commit, player.name)
+    statements = directory / f"{PACKAGE_ID}-win.intoto.jsonl"
+    if (
+        statements.read_text(encoding="utf-8") != provenance_statements(bundles)
+        or package_digests(directory) != digests
+    ):
+        raise SystemExit("The Windows upload's provenance or bytes changed")
+    return [str(path) for path in paths], digests
+
+
+def verify_draft_assets(
+    repository: str, version: str, commit: str, digests: dict[str, str], *, allow_linux: bool = False
+) -> None:
+    response = subprocess.run(
+        ["gh", "release", "view", version, "--repo", repository, "--json", "isDraft,targetCommitish,assets"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    release = json.loads(response.stdout)
+    remote = {asset["name"]: asset.get("digest") for asset in release["assets"]}
+    extra = remote.keys() - digests.keys()
+    if allow_linux:
+        extra -= linux_asset_names(version)
+    if (
+        release["isDraft"] is not True
+        or release.get("targetCommitish") != commit
+        or len(remote) != len(release["assets"])
+        or extra
+        or any(remote.get(name) != f"sha256:{digest}" for name, digest in digests.items())
+    ):
+        raise SystemExit("The uploaded Windows draft does not match the verified snapshot. Do not publish it.")
+
+
+def verify_windows_draft(work: Path, repository: str, version: str, commit: str, assets: list[dict]) -> dict[str, str]:
+    """Verify the Windows release from its signed metadata and GitHub asset digests, without downloading binaries."""
+    remote = {asset["name"]: asset for asset in assets}
+    platform = PLATFORMS["windows"]
+    subjects = [*platform.player_files]
+    source = hd_codec_source_name(platform)
+    if source in remote:
+        subjects.append(source)
+    subjects.append(WINDOWS_PAYLOAD_MANIFEST)
+    bundle_names = [f"{name}.sigstore.json" for name in subjects]
+    statements_name = f"{PACKAGE_ID}-win.intoto.jsonl"
+    metadata_names = [WINDOWS_PAYLOAD_MANIFEST, *bundle_names, statements_name]
+    if (
+        len(remote) != len(assets)
+        or not (set(metadata_names) | required_packed_files(version, platform)) <= remote.keys()
+    ):
+        raise SystemExit("The Windows draft lacks its required release files or signed payload manifest")
+    with tempfile.TemporaryDirectory(prefix=".windows-evidence-", dir=work) as folder:
+        directory = Path(folder)
+        download = ["gh", "release", "download", version, "--repo", repository, "--dir", folder]
+        for name in metadata_names:
+            download += ["--pattern", name]
+        subprocess.run(download, check=True)
+        downloaded = package_digests(directory)
+        if set(downloaded) != set(metadata_names) or any(
+            remote[name].get("digest") != f"sha256:{digest}" for name, digest in downloaded.items()
+        ):
+            raise SystemExit("The Windows draft's downloaded metadata does not match GitHub")
+        manifest_path = directory / WINDOWS_PAYLOAD_MANIFEST
+        verify_signed_file(
+            manifest_path,
+            directory / f"{WINDOWS_PAYLOAD_MANIFEST}.sigstore.json",
+            version,
+            commit,
+            WINDOWS_PAYLOAD_MANIFEST,
+        )
+        manifest = json.loads(manifest_path.read_bytes())
+        if not isinstance(manifest, dict):
+            raise TypeError("Invalid signed Windows payload manifest")
+        content = manifest.get("release_assets", {})
+        archive = manifest.get("archive", {})
+        ci = manifest.get("ci_verification", {})
+        if not all(isinstance(value, dict) for value in (content, archive, ci)):
+            raise TypeError("Invalid signed Windows payload manifest metadata")
+        if (
+            manifest.get("schema") != 1
+            or (manifest.get("repository"), manifest.get("version"), manifest.get("source_commit"))
+            != (REPOSITORY, version, commit)
+            or not required_packed_files(version, platform) <= content.keys() <= content_asset_names(version, platform)
+            or not set(subjects[:-1]) <= content.keys()
+            or any(
+                not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in content.values()
+            )
+            or archive.get("name") != WINDOWS_PORTABLE
+            or archive.get("sha256") != content.get(WINDOWS_PORTABLE)
+            or archive.get("size_bytes") != remote[WINDOWS_PORTABLE].get("size")
+            or (ci.get("scope"), ci.get("commit"), ci.get("conclusion"))
+            != ("source_commit_verification", commit, "success")
+            or any(remote.get(name, {}).get("digest") != f"sha256:{digest}" for name, digest in content.items())
+            or (remote.keys() - linux_asset_names(version)) != set(content) | set(metadata_names)
+        ):
+            raise SystemExit("The signed manifest does not describe this Windows draft")
+        for name in subjects[:-1]:
+            verify_signed_file(f"sha256:{content[name]}", directory / f"{name}.sigstore.json", version, commit, name)
+        bundles = [directory / name for name in bundle_names]
+        if (directory / statements_name).read_text(encoding="utf-8") != provenance_statements(
+            bundles
+        ) or package_digests(directory) != downloaded:
+            raise SystemExit("The Windows draft's provenance statements differ from its verified bundles")
+        return {**content, **downloaded}
 
 
 def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str, *, skip_smoke: bool = False) -> None:
@@ -657,13 +1016,26 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
                 LINUX_ARCHIVE,
             )
     repository = REPOSITORY.removeprefix("https://github.com/")
-    check_ci(repository, commit)
+    ci = check_ci(repository, commit)
     packages = work / "packages"
     players = [packages / name for name in platform.player_files]
     source_name = hd_codec_source_name(platform)
     if source_name in record["files"]:
         players.append(packages / source_name)
+    generated = []
+    if platform.name == "windows":
+        generated.append(
+            write_windows_payload_manifest(packages, record, ci, (work / "program/MANIFEST.json").read_bytes())
+        )
+        players.extend(generated)
+    generated_digests = {item.name: hashlib.sha256(item.read_bytes()).hexdigest() for item in generated}
     signed = sign(work, players, version, commit, record["started"], platform.channel)
+    if generated:
+        expected = {WINDOWS_PORTABLE: record["files"][WINDOWS_PORTABLE], **generated_digests}
+        if any(
+            hashlib.sha256((packages / name).read_bytes()).hexdigest() != digest for name, digest in expected.items()
+        ):
+            raise SystemExit("The Windows portable ZIP or its payload manifest changed while signing")
     print(f"Signed {len(players)} files as {SIGNER}")
     ours = published_names(
         platform.channel,
@@ -671,16 +1043,13 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
         packed_names(version, platform),
         [item.name for item in signed],
     )
-    made_now = {item.name for item in signed}
+    made_now = {item.name for item in [*generated, *signed]}
     uploads = [str(packages / name) for name in sorted(ours) if name in record["files"] or name in made_now]
     if platform.name == "linux":
         add_to_release(work, repository, version, commit, platform, uploads)
         return
     (work / "body.md").write_text(release_body(text), encoding="utf-8")
-    tagged = subprocess.run(
-        ["git", "ls-remote", "--tags", REPOSITORY, f"refs/tags/{version}"], capture_output=True, text=True, check=True
-    )
-    if tagged.stdout.strip():
+    if remote_tag_commit(version) is not None:
         raise SystemExit(f"{version} is tagged on GitHub already: the release would not be this build's commit")
     existing = subprocess.run(
         ["gh", "release", "view", version, "--repo", repository], capture_output=True, text=True, check=False
@@ -690,7 +1059,12 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
             f"{version} has a release or a draft already: delete a draft left by a failed run with "
             f"`gh release delete {version} --repo {repository}`, then run again"
         )
-    subprocess.run(create_command(version, repository, commit, work / "body.md", uploads), check=True)
+    expected = record["files"] | generated_digests
+    selected = {path.name: expected[path.name] for path in map(Path, uploads) if path.name in expected}
+    with tempfile.TemporaryDirectory(prefix=".windows-upload-", dir=work) as folder:
+        snapshot, digests = windows_upload_snapshot(Path(folder), uploads, players, selected, version, commit)
+        subprocess.run(create_command(version, repository, commit, work / "body.md", snapshot), check=True)
+        verify_draft_assets(repository, version, commit, digests)
 
 
 @contextmanager
@@ -771,7 +1145,7 @@ def main() -> None:
 
     check_release_inputs()
     with packing_directory(work) as staging:
-        build_packing(staging, args, build, platform, notes, clean)
+        build_packing(staging, args, build, platform, notes, clean, cache_entries)
     packages = work / "packages"
     print(f"Packaged into {packages}")
     show_next_steps(args, platform, packages, stamp)
@@ -780,7 +1154,13 @@ def main() -> None:
 
 
 def build_packing(
-    work: Path, args: argparse.Namespace, build: Path, platform: Platform, notes: str, clean: bool
+    work: Path,
+    args: argparse.Namespace,
+    build: Path,
+    platform: Platform,
+    notes: str,
+    clean: bool,
+    cache_entries: dict[str, str],
 ) -> None:
     started = now()
     stage, packages = work / "program", work / "packages"
@@ -865,8 +1245,16 @@ def build_packing(
     commit = json.loads(payload["MANIFEST.json"])["source_commit"]
     record = {"version": args.version, "platform": platform.name, "commit": commit, "clean": clean}
     record |= {"started": started, "files": package_digests(packages)}
+    if platform.name == "windows":
+        record["tool_versions"] = windows_tool_versions(build, work, cache_entries)
+        record["source_tool_pins"] = {
+            "velopack": VPK.removeprefix("vpk@"),
+            "sigstore": SIGSTORE.removeprefix("sigstore@"),
+        }
     (work / PACKED).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     if args.sign:
+        if platform.name == "windows":
+            players.append(write_windows_payload_manifest(packages, record, None, payload["MANIFEST.json"]))
         sign(work, players, args.version, commit, started, platform.channel)
         print(f"Signed {len(players)} files as {SIGNER}")
 
