@@ -170,6 +170,38 @@ void test_saved_games() {
            "the pause has no saved games and no RETURN: a click there moves nothing and asks nothing");
 }
 
+void test_trigger_presses() {
+    browser::TriggerPresses triggers;
+    constexpr int deadzone = 12000;
+    constexpr auto right = browser::Trigger::right;
+    constexpr auto left = browser::Trigger::left;
+    browser::Model model;
+    browser::Model::Games games{};
+    games[0] = {true, 3u, 5u};
+    model.read = true;
+    model.cursor = browser::kGames;
+    model.press(browser::Key::more, {}, games);
+    const auto start = [&](int value) {
+        return triggers.update(1u, right, value, deadzone) ? model.press(browser::Key::choose, {}, games) : browser::Outcome{};
+    };
+    expect(start(deadzone).act == browser::Do::nothing && triggers.empty(), "resting at the deadzone does not start");
+    const auto selected = start(deadzone + 1);
+    expect(selected.act == browser::Do::play && selected.slot == 0 && selected.mission == 4u && !triggers.empty(),
+           "a trigger press starts the selected mission and stays captured");
+    expect(start(32767).act == browser::Do::nothing && !triggers.empty(), "an analog trigger's continued travel is not a second press");
+    expect(start(0).act == browser::Do::nothing && triggers.empty(), "release ends the capture without starting again");
+    expect(start(32767).act == browser::Do::play, "the next press starts again");
+    expect(triggers.update(1u, left, 32767, deadzone), "the other trigger has an independent press");
+    expect(triggers.update(2u, right, 32767, deadzone), "another controller has an independent press");
+    triggers.remove(1u);
+    expect(!triggers.empty() && !triggers.update(2u, right, 30000, deadzone), "disconnect releases only that controller's triggers");
+    triggers.update(2u, right, 0, deadzone);
+    expect(triggers.empty(), "the last release returns input to the game");
+    triggers.update(1u, left, 32767, deadzone);
+    triggers.clear();
+    expect(triggers.empty(), "losing focus or reopening clears old presses");
+}
+
 void test_pause() {
     browser::Model model;
     model.place = browser::Place::pause;
@@ -372,6 +404,7 @@ int main() {
     test_pause_generation();
     test_front_end();
     test_saved_games();
+    test_trigger_presses();
     test_pause();
     test_question_hover();
     test_captions();

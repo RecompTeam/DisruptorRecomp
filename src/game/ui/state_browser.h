@@ -5,8 +5,10 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 /* The screens of saves: LOAD GAME with the game's four saved games over the eleven save state slots F1 to F11, and the
@@ -200,6 +202,28 @@ inline int step(int cell, Move move, Place place) {
 enum class Key { up, down, left, right, choose, save, erase, back, less, more };
 enum class Ask { none, load, save, erase };
 enum class Do { nothing, load, save, erase, close, play, leave };
+
+enum class Trigger { left, right };
+
+class TriggerPresses {
+public:
+    // SDL sends motion events throughout a trigger's travel, not a button-down event.
+    bool update(uint32_t device, Trigger trigger, int value, int deadzone) {
+        const auto control = std::pair{device, trigger};
+        if (value > deadzone) return held_.insert(control).second;
+        held_.erase(control);
+        return false;
+    }
+
+    bool empty() const { return held_.empty(); }
+    void clear() { held_.clear(); }
+    void remove(uint32_t device) {
+        std::erase_if(held_, [device](const auto &control) { return control.first == device; });
+    }
+
+private:
+    std::set<std::pair<uint32_t, Trigger>> held_;
+};
 
 struct Slot {
     bool present = false;

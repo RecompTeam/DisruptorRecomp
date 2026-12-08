@@ -39,6 +39,7 @@ struct Ui {
     bool leaving = false;
     Clock::time_point opened{}, closing{};
     std::set<int> held;
+    browser::TriggerPresses triggers;
     std::optional<std::pair<float, float>> pointed;
     browser::LoadFade fade;
     std::optional<screen::GameAsk> playing; /* the saved game the fade starts, none for a state */
@@ -67,6 +68,25 @@ browser::Model::Games games_of(const Ui &ui) {
     return games;
 }
 
+void remember_held_triggers(Ui &ui) {
+    ui.triggers.clear();
+#if defined(PSX_SDL3)
+    // A trigger that opened the screen must be released before it can choose a card.
+    const int deadzone = psx_input_deadzone();
+    SDL_LockJoysticks();
+    int count = 0;
+    SDL_JoystickID *pads = SDL_GetGamepads(&count);
+    for (int index = 0; pads && index < count; ++index) {
+        if (SDL_Gamepad *pad = SDL_GetGamepadFromID(pads[index])) {
+            ui.triggers.update(pads[index], browser::Trigger::left, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), deadzone);
+            ui.triggers.update(pads[index], browser::Trigger::right, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), deadzone);
+        }
+    }
+    SDL_free(pads);
+    SDL_UnlockJoysticks();
+#endif
+}
+
 void open(Ui &ui, browser::Place place, uint64_t generation = 0) {
     ui.model = {};
     ui.model.place = place;
@@ -84,6 +104,7 @@ void open(Ui &ui, browser::Place place, uint64_t generation = 0) {
     ui.read = false;
     ui.waiting = false;
     ui.held.clear();
+    remember_held_triggers(ui);
     ui.pointed.reset();
     ui.opened = Clock::now();
 }
@@ -131,7 +152,7 @@ void poll(Ui &ui) {
         close(ui);
     }
     /* Keys and buttons seen down stay the screen's until they go up: the game would take a held one for a new press. */
-    if (ui.phase == Phase::closing && ui.held.empty()) ui.phase = Phase::closed;
+    if (ui.phase == Phase::closing && ui.held.empty() && ui.triggers.empty()) ui.phase = Phase::closed;
     if (ui.phase == Phase::open) {
         if (auto cards = screen::cards_after(ui.seen)) {
             ui.cards = std::move(*cards);
@@ -230,12 +251,15 @@ const char *pad_source_of(const PadControl &control) {
 }
 
 #if defined(PSX_SDL3)
-std::optional<browser::Key> key_of_button(Uint8 button) {
-    const char *name = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(button));
+std::optional<browser::Key> key_of_pad_source(const char *name) {
     if (!name) return std::nullopt;
     for (const PadControl &control : kPadControls)
         if (std::strcmp(pad_source_of(control), name) == 0) return control.key;
     return std::nullopt;
+}
+
+std::optional<browser::Key> key_of_button(Uint8 button) {
+    return key_of_pad_source(SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(button)));
 }
 
 /* The printed name of the pad button a face control is on, a PlayStation pad's in the disc's words. */
@@ -876,18 +900,32 @@ bool state_browser_event(const SDL_Event *event) {
         if (const std::optional<browser::Key> key = key_of_button(event->gbutton.button); key) press(ui, *key);
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_UP: ui.held.erase(1000 + event->gbutton.button); return true;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        const auto axis = static_cast<SDL_GamepadAxis>(event->gaxis.axis);
+        if (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+            const auto trigger = axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? browser::Trigger::left : browser::Trigger::right;
+            if (ui.triggers.update(event->gaxis.which, trigger, event->gaxis.value, psx_input_deadzone())) {
+                disruptor_menu_activity();
+                if (const auto key = key_of_pad_source(SDL_GetGamepadStringForAxis(axis))) press(ui, *key);
+            }
+        }
+        return true;
+    }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         ui.held.insert(2000 + event->button.button);
         if (event->button.button == SDL_BUTTON_LEFT || event->button.button == SDL_BUTTON_RIGHT) click(ui, event->button.button == SDL_BUTTON_RIGHT);
         return true;
     case SDL_EVENT_MOUSE_BUTTON_UP: ui.held.erase(2000 + event->button.button); return true;
-    case SDL_EVENT_WINDOW_FOCUS_LOST: ui.held.clear(); return false;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        ui.held.clear();
+        ui.triggers.clear();
+        return false;
     case SDL_EVENT_GAMEPAD_REMOVED:
         std::erase_if(ui.held, [](int held) { return held >= 1000 && held < 2000; });
+        ui.triggers.remove(event->gdevice.which);
         return false;
     case SDL_EVENT_MOUSE_MOTION:
-    case SDL_EVENT_MOUSE_WHEEL:
-    case SDL_EVENT_GAMEPAD_AXIS_MOTION: return true;
+    case SDL_EVENT_MOUSE_WHEEL: return true;
     default: return false;
     }
 #else
