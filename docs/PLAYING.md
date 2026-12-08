@@ -163,7 +163,7 @@ Delete it once the repaired copy works.
 
 The table shows the Modern scheme, which a new installation has.
 
-**Mouse wheel switching** is under **Controls → Mouse**, on at first.
+**Mouse wheel switching** is under **Controls → Mouse → Weapons and psionics**, on at first.
 Scroll down for the next owned weapon and up for the previous one. Hold either
 Shift key while scrolling to cycle the psionics you own. The game keeps running,
 and the existing selection list shows the choice. Scrolling never uses a psionic.
@@ -281,19 +281,23 @@ only while the keys are a scheme's own: keys you set yourself stay.
   it back.
   The view moves smoothly between the game's 256 heading steps.
 - **Invert horizontal** and **Sensitivity** are under Mouse turning.
-- **Vertical mouse look** needs Mouse turning and starts off. It tilts as fast
+- **Vertical mouse look** needs Mouse turning and starts on. It tilts as fast
   as the view turns unless **Separate vertical speed** is on.
-- **Auto-aim** is under Vertical mouse look and starts off. Off, a shot goes
+- Speeds are shown as a multiple of the default speed, 1.0x.
+
+### Aiming
+
+- **Auto-aim** needs Vertical mouse look and starts off. Off, a shot goes
   where you look. On, it rises or falls to the enemy the game picks, as in the
   original. Homing shots follow their target either way.
-- **Crosshair** is under Vertical mouse look and starts on. It puts a mark in
+- **Crosshair** needs Vertical mouse look and starts on. It puts a mark in
   the middle of the screen while you play. Its shape (a dot, a plus or a
   ring), size, colour and opacity are set under it, and the launcher shows
   how it will look. **Crosshair size** starts at 70%.
 - **Impact indicator**, off at first, adds a small ring where the central
   shot is expected to meet a visible level surface with Auto-aim off. The
   central crosshair stays still and the shots themselves are unchanged.
-- Speeds are shown as a multiple of the default speed, 1.0x.
+  Set the ring's size, colour and opacity separately under Impact indicator.
 
 ### Gamepad
 
@@ -445,6 +449,8 @@ and smooth distance fade are built in.
   own order puts a far one over a near one.
 - **Skyboxes** offers Original and Enhanced. Original keeps the disc's skies
   and flat backgrounds, with the existing widescreen and vertical look fixes.
+  Enhanced adds moving cloud layers on outdoor levels, keeping their distant
+  skylines and the views into space.
   The choice applies the next time the game starts.
 - **Sprites face the camera** stands enemies, pickups and shots in the world
   like cut-outs that face you. Without it they turn with the view when you
@@ -490,6 +496,7 @@ Open **Experimental** in the launcher or in the game's settings.
 
 - **Field of view** goes from 81° to 103°, measured at 4:3. It starts at the
   original 90°. Raise it to see more at the sides.
+  Panini projection reduces stretching at wide angles and keeps the sky and level together.
 - **Dynamic shadows** adds shadows from level lights, including sunlight and
   moonlight where available. Enemies, bodies and pickups cast shadows. Set
   `sun_lighting = false` under `[disruptor]` in `settings.toml` to turn off sunlight and moonlight while keeping other dynamic shadows.

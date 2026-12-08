@@ -109,9 +109,10 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | **Enhancements** | 60 FPS gameplay | On | Runs gameplay at up to 60 FPS |
 | | In-between frames | On (60 FPS) | Adds frames for smoother motion, up to 320 FPS |
 | | Draw distance | Original | 1.25x draws the world a quarter farther |
-| | Camera sway | Light | Choose Normal, Light or Off for movement while walking |
+| | Camera sway | Light | Choose Original, Light or Off for movement while walking |
 | | Anti-aliasing (MSAA / SSAA) | Off | Smoother edges |
 | | Texture filtering | Nearest (original) | Bilinear, Trilinear, Anisotropic or xBR filtering for the world and sprites |
+| | Skyboxes | Enhanced | Original disc skies or enhanced skies |
 | | Sprites face the camera | Off | Enemies, pickups and shots stand in the world like cut-outs and face you |
 | | Ambient occlusion | On | Shades corners and the floor beneath objects |
 | | Skip the logos and the title movie | Off | Skips the boot intro, also available from the arrow beside Play |
@@ -119,10 +120,12 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | | Mouse turning | On | Turns the view smoothly with the mouse |
 | | Weapon and psionic keys | Off | Bind up to two keys per weapon or power |
 | | Psionic keys use the power | Off | Equips a power faster and uses it from the same key |
-| | Vertical mouse look | Off | Looks up and down with the mouse |
+| | Vertical mouse look | On | Looks up and down with the 3D camera |
 | | Auto-aim | Off | Uses the game's original target selection with Vertical mouse look |
 | | Crosshair | On | Adds a dot, plus or ring with Vertical mouse look |
 | | Crosshair size | 70% | Changes the size of the aiming mark |
+| | Impact indicator | Off | Adds a separate marker showing the expected hit point |
+| | Mouse wheel switching | On | Scroll for weapons, hold Shift for psionics |
 | | Stick layout | Dual analog | On a gamepad the left stick moves and strafes, the right stick turns |
 | | Analog movement | On | A small tilt of the movement stick lets you walk slowly |
 | | Controller vibration | Off | Feel shots and hits on a controller that supports vibration |
@@ -136,6 +139,7 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | | Weapon and psionic wheels | Off | Selects weapons and powers on wheels |
 
 <p align="center">
+  Panini camera projection is built in<br>
   Geometry correction, perspective-correct textures, gap filling, depth sorting and smooth distance fade are built in
 </p>
 

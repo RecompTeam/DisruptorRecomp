@@ -2,6 +2,59 @@
 
 What changed in each release. The launcher shows the section of its own version on its home page.
 
+## v0.21.0
+
+### Camera and enhanced skies
+
+- Real three-dimensional vertical look with Panini projection to reduce wide-angle stretching
+- Vertical mouse look is enabled by default
+- Enhanced skies with moving atmospheres, distant station towers, Neptune, a revised Earth and moonlit mountain silhouettes
+- Original or Enhanced skyboxes under Enhancements
+- Demos use the selected field of view
+
+### Performance and display
+
+- Less CPU and GPU work when matching and drawing geometry in regular and In-between frames
+- Reduced video memory use at high internal resolutions without lowering the visible resolution
+- More efficient depth drawing, gap filling and geometry uploads
+- Skip unnecessary intermediate-frame preparation when native gameplay already matches the 60 FPS target
+- Improved frame delivery under load and when a display forces synchronized swaps
+
+### Effects and controls
+
+- Smoother Blast, TerraBlast and Drain animation
+- Continuous liquid motion on Mars, Io and Dream
+- Mouse wheel switches weapons, Shift with the wheel switches psionics, enabled by default
+- Optional Impact indicator with separate size, colour and opacity, off by default
+- Mouse settings grouped into Mouse look, Aiming and Weapons and psionics
+- Gamepad triggers work in Load Game with custom Fire and Confirm bindings
+- Fixed the impact marker after weapon changes and during lift movement
+
+### Save states
+
+- Redesigned pause Save States screen with the game visible behind its panel
+- Fixed mouse hover highlighting in save state confirmations
+
+### Level and picture fixes
+
+- Fixed reported geometry gaps at steep viewing angles and during fast turns
+- Fixed the reported wall and window openings in Training (Mission 1)
+- Improved distant building visibility and fog on Chemical Factory (Mission 2)
+- Fixed disappearing door surfaces in Rooftops (Mission 3)
+- Fixed HUD transparency and sky clipping in Jupiter Station (Mission 4)
+- Fixed reported floor and ceiling gaps on Mars (Mission 6)
+- Fixed lava escaping its boundaries, floor seams and an incorrect railing texture on Io (Mission 8)
+- Fixed camera jumps, vanishing floors, white wall flashes and Blast floor gaps on Dream (Mission 11)
+- Fixed unintended coloured light from weapon and psionic selection lists
+
+### Compatibility
+
+- Fixed HD movie playback in the Linux AppImage
+- Fixed Windows portable startup on FAT32 and exFAT drives
+- Request the high-performance GPU on Windows systems with switchable graphics
+- More useful graphics adapter details in troubleshooting reports
+- Signed Windows payload manifest for file verification
+
 ## v0.20.0
 
 ### HD movies
