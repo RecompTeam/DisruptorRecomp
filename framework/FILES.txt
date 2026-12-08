@@ -69,6 +69,7 @@ runtime/include/mod_packages.h
 runtime/include/mod_runtime.h
 +runtime/include/movie_filter.h
 runtime/include/overlay_dispatch_preamble.c.inc
++runtime/include/path_identity.h
 runtime/include/psx_cyc.h
 +runtime/include/psx_cyc_overclock.h
 runtime/include/psx_native_span.h

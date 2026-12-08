@@ -178,7 +178,7 @@ void check_ancestors(fs::path path, const fs::path& program, const fs::path& req
     if (program.empty()) return;
     while (!path.empty()) {
         std::error_code failed;
-        if (fs::equivalent(path, program, failed))
+        if (psx_file_equivalent(path, program, failed))
             throw std::runtime_error("Move your player data outside the program folder before updating: " + text(requested));
         if (path == path.root_path()) break;
         path = path.parent_path();
@@ -224,7 +224,7 @@ fs::path physical_directory(const fs::path& path, const fs::path& protected_prog
             if (!fs::exists(resolved)) throw std::runtime_error("Broken player data link in " + text(path));
         }
         resolved = fs::canonical(resolved);
-        if (!protected_program.empty() && fs::equivalent(resolved, protected_program))
+        if (!protected_program.empty() && psx_file_equivalent(resolved, protected_program))
             throw std::runtime_error("Move your player data outside the program folder before updating: " + text(path));
     }
     check_ancestors(resolved, protected_program, path);
@@ -279,7 +279,7 @@ void require_no_installed_inputs(const fs::path& program) {
         auto extension = text(name.extension());
         for (char& letter : extension)
             if (letter >= 'A' && letter <= 'Z') letter = static_cast<char>(letter - 'A' + 'a');
-        if (link || (has_input && fs::equivalent(program / *name.begin(), input)) || extension == ".bin" || extension == ".cue" || extension == ".chd" ||
+        if (link || (has_input && psx_file_equivalent(program / *name.begin(), input)) || extension == ".bin" || extension == ".cue" || extension == ".chd" ||
             extension == ".iso" || extension == ".img")
             throw std::runtime_error("Move the existing input files or links outside the program folder before updating: " + text(entry.path()));
     }
@@ -314,7 +314,7 @@ fs::path prepare(const fs::path& program, const fs::path& chosen) {
 
 void seed(const fs::path& program, const fs::path& user) {
     std::error_code failed;
-    if (fs::equivalent(program, user, failed)) return;
+    if (psx_file_equivalent(program, user, failed)) return;
     for (const char* name : shipped) {
         const fs::path from = program / name;
         const fs::path to = user / name;

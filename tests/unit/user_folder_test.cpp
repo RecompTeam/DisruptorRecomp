@@ -1,4 +1,5 @@
 #include "game/settings/user_folder.h"
+#include "path_identity.h"
 
 #include <cstdlib>
 #include <cwctype>
@@ -236,6 +237,43 @@ void test_prepared_folder() {
     fs::remove_all(root);
 }
 
+void test_moved_portable_profile() {
+    const fs::path root = fresh("disruptor-user-folder-test-portable");
+    const fs::path original = root / "original";
+    const fs::path program = velopack(original, true);
+    put(program / "keybinds.ini", "shipped keys");
+    const fs::path data = original / "data";
+    expect(prepare(program) == data && read(data / "keybinds.ini") == "shipped keys",
+           "a fresh portable copy prepares its sibling data folder");
+    put(data / "keybinds.ini", "player keys");
+    put(data / "saves" / "saved", "player progress");
+    const fs::path moved = root / "moved copy";
+    fs::rename(original, moved);
+    const fs::path moved_program = moved / "current";
+    const fs::path moved_data = moved / "data";
+    expect(prepare(moved_program) == moved_data && read(moved_data / "keybinds.ini") == "player keys" &&
+               read(moved_data / "saves" / "saved") == "player progress",
+           "moving a portable copy preserves its files and resolves the new data folder");
+    expect(moved_out(moved_program / "saves" / "new", moved_program, moved_data) == moved_data / "saves" / "new",
+           "new writable paths are still redirected after moving");
+    expect(throws([&] { ensure_directory(moved_program, moved_program / "unsafe"); }) && !fs::exists(moved_program / "unsafe"),
+           "a moved copy still refuses data inside its replaceable program folder");
+    fs::create_directory(moved_program / "input");
+    require_no_installed_inputs(moved_program);
+    put(moved_program / "input" / "notes.txt", "keep me");
+    expect(throws([&] { require_no_installed_inputs(moved_program); }) && read(moved_program / "input" / "notes.txt") == "keep me",
+           "the update guard still protects existing input data");
+    std::error_code failed;
+    expect(psx_file_equivalent(moved_program, moved_program / ".", failed) && !failed,
+           "the same directory compares equal through another spelling");
+    expect(!psx_file_equivalent(moved_program, moved_data, failed) && !failed,
+           "distinct existing directories are not equivalent and do not produce an error");
+    const fs::path missing = moved / "missing";
+    expect(!psx_file_equivalent(missing, missing, failed) && failed && throws([&] { psx_file_equivalent(missing, missing); }),
+           "genuine file lookup failures are not reported as successful comparisons");
+    fs::remove_all(root);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -253,6 +291,7 @@ int main(int argc, char** argv) {
     test_seeding();
     test_moving_out();
     test_prepared_folder();
+    test_moved_portable_profile();
     if (g_failures == 0) std::cout << "User folder tests passed\n";
     return g_failures == 0 ? 0 : 1;
 }

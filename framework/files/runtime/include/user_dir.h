@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <system_error>
+#include "path_identity.h"
 
 /* `path` with its part inside `program` placed in `user`, any other path as it is. Whether it lies inside is asked of
  * the file system, so another spelling of the program folder, in another case on Windows, counts too. */
@@ -15,7 +16,7 @@ inline std::filesystem::path psx_moved_to_user_dir(const std::filesystem::path &
     const fs::path normal = path.lexically_normal();
     std::error_code failed;
     for (fs::path folder = normal; !folder.empty(); folder = folder.parent_path()) {
-        if (fs::equivalent(folder, program, failed)) {
+        if (psx_file_equivalent(folder, program, failed)) {
             const fs::path inside = normal.lexically_relative(folder);
             return inside.empty() || inside == "." ? user : user / inside;
         }

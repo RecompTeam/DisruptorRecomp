@@ -1,6 +1,7 @@
 #include "player_files.h"
 
 #include "disc_import.h"
+#include "path_identity.h"
 
 #include <algorithm>
 #include <array>
@@ -47,7 +48,7 @@ std::optional<std::string> whole(const fs::path& path) {
 bool within(const fs::path& inner, const fs::path& outer) {
     std::error_code failed;
     for (fs::path folder = fs::weakly_canonical(inner, failed); !failed && !folder.empty(); folder = folder.parent_path()) {
-        if (fs::equivalent(folder, outer, failed)) return true;
+        if (psx_file_equivalent(folder, outer, failed)) return true;
         failed.clear();
         if (folder == folder.parent_path()) break;
     }

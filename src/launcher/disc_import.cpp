@@ -1,6 +1,7 @@
 #include "disc_import.h"
 
 #include "chd_image.h"
+#include "path_identity.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -592,7 +593,7 @@ VerifiedDisc import_disc(const fs::path& selected, const fs::path& library,
     const auto destination = library / profile->id;
     fs::path backup;
     if (fs::exists(destination)) {
-        if (!fs::equivalent(fs::canonical(destination).parent_path(), library))
+        if (!psx_file_equivalent(fs::canonical(destination).parent_path(), library))
             throw std::runtime_error("The installed disc directory points outside its library");
         try {
             return verify_disc(installed_image(destination), cancelled, progress, profiles);
