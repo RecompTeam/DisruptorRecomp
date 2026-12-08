@@ -138,11 +138,6 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | | Light from shots and blasts | Off | Lights nearby surfaces and enemies during combat |
 | | Weapon and psionic wheels | Off | Selects weapons and powers on wheels |
 
-<p align="center">
-  Panini camera projection is built in<br>
-  Geometry correction, perspective-correct textures, gap filling, depth sorting and smooth distance fade are built in
-</p>
-
 ---
 
 <p align="center">
