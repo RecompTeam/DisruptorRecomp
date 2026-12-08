@@ -1,8 +1,8 @@
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9735c0b0d 100644
+index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a5f75d587 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
-@@ -11,7 +11,11 @@
+@@ -11,7 +11,12 @@
   */
  
  #include "gpu.h"
@@ -11,10 +11,11 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +#include "gte_pose.h"
  #include "gpu_gl_renderer.h"
 +#include "gpu_world_texel.h"
++#include "gpu_view_projection.h"
  #include "mod_texture_banks.h"
  #include "display_scanout.h"
  #include "pgxp.h"
-@@ -38,7 +42,25 @@
+@@ -38,7 +43,25 @@
  #include "ws_cull_edge.h"
  #include "ws_backdrop_margin.h"
  #include "ws_aspect_cone_math.h"
@@ -40,7 +41,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  #include "ws_primitive_roles.h"
  #include "ws_scene_latch.h"
  #include "ws_backdrop_extent.h"
-@@ -225,6 +247,40 @@
+@@ -225,6 +248,45 @@
   * in native-wide mode. */
  static int      ws_mode    = 0;
  static int      ws_cfg_num = 4, ws_cfg_den = 3;
@@ -51,7 +52,12 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +static double   s_geometry_camera_yaw_residual = 0.0;
 +static double   s_geometry_camera_projection_center_y = 120.0;
 +static double   s_geometry_camera_projection_focal_scale = 1.0;
++static PsxCameraFrameLatch s_geometry_camera_frame = {
++    .draw = {0.0, 120.0, 1.0, PSX_CAMERA_LEGACY}, .next = {0.0, 120.0, 1.0, PSX_CAMERA_LEGACY}, .target_base = -1};
 +static double   s_geometry_camera_cull_focal_scale = 1.0;
++static double   s_geometry_camera_visibility_factor = 1.0;
++static double   s_geometry_camera_present_factor = 1.0;
++static int32_t  s_geometry_camera_source_top = 0, s_geometry_camera_source_bottom = 240;
 +static int      s_geometry_camera_portal_projection = 0;
 +static uint64_t ws_geometry_world_triangles = 0;
 +static uint64_t ws_geometry_precise_triangles = 0;
@@ -81,13 +87,13 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  static void ws_nw_sync_target(void);
  
  #define WS_TAG_BUCKETS 4096                  /* power of two */
-@@ -236,6 +292,19 @@
+@@ -236,6 +298,19 @@
      int screen_space;
      WsPrepassPacketGuard packet_guard;
      int32_t stretch_left, stretch_right, left_anchor, right_anchor;
 +    uint32_t signature;
 +    uint8_t content_validated;
-+    uint8_t placed, sized, shadow, whole, effect;
++    uint8_t placed, sized, shadow, whole, effect, base_actor;
 +    uint32_t pose_actor;
 +    float light;                /* the game's gain for a shot's light, 0 for no light */
 +    float muzzle_u, muzzle_v, muzzle_power;
@@ -101,7 +107,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  } WsTag;
  static WsTag    ws_tags[WS_TAG_BUCKETS];
  static WsHudAnchorTag ws_hud_anchor_tags[WS_HUD_ANCHOR_TABLE_SIZE];
-@@ -260,6 +329,8 @@
+@@ -260,6 +335,8 @@
  
  /* Forward decls: defined later but used by psx_ws_backdrop_x above them. */
  static int32_t ws_scale_about(int32_t x, int32_t ax);
@@ -110,7 +116,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  static int32_t ws_disp_x(void);
  static int32_t ws_disp_w(void);
  static int32_t ws_disp_h(void);
-@@ -326,6 +397,8 @@
+@@ -326,6 +403,8 @@
   * intro-cutscene flicker). Only a genuine full-2D screen — no GTE projection for
   * this many consecutive frames (save/options/memory-card) — reverts to 4:3. */
  #define WS_GTE_GAME_MODE_HYSTERESIS 45u
@@ -119,7 +125,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  void gpu_ws_set_gte_game_mode(int on) { ws_gte_game_mode_cfg = on ? 1 : 0; }
  void gpu_pgxp_rederive_enable(void);
  void gpu_ws_set_precise_nclip(int on) {
-@@ -403,6 +476,7 @@
+@@ -403,6 +482,7 @@
  
  void psx_ws_note_gte_project(int nverts) {
      uint32_t f = (uint32_t)s_frame_count;
@@ -127,7 +133,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      if (f != ws_gte_frame) {
          if (f == ws_gte_frame + 1u) ws_gte_prev_verts = ws_gte_count;
          else                        ws_gte_prev_verts = 0;
-@@ -433,16 +507,23 @@
+@@ -433,16 +513,23 @@
  static int ws_mod_world_scene(void) {
      return ws_mode == 2 && s_ws_world_scene_predicate && s_ws_world_scene_predicate();
  }
@@ -154,7 +160,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  
  /* True when the current frame is presented at native 4:3 (NOT stretched), so
   * ALL squash must be suppressed and the content rendered pixel-native:
-@@ -528,8 +609,17 @@
+@@ -528,8 +615,17 @@
      s_ws_native_scene_predicate = predicate;
  }
  
@@ -173,7 +179,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      if (s_ws_native_scene_predicate && s_ws_native_scene_predicate())
          return 1;
      int hold_enabled = ws_mode == 2 && s_ws_retained_scene_predicate != NULL;
-@@ -546,7 +636,7 @@
+@@ -546,7 +642,7 @@
          ws_last_world3d_stamp = ws_sust_world3d_stamp = expired;
          ws_ovh_count = 0;
      }
@@ -182,7 +188,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      if (!game_mode) ws_scene_latch.confirmed = 0;
      int native_43 = !game_mode || ws_2d_only_scene();
      if (!hold_enabled && native_43) return 1;      /* unchanged default */
-@@ -561,6 +651,17 @@
+@@ -561,6 +657,17 @@
              hold, native_43, s_ws_fmv_cached, origin);
      return s_ws_fmv_cached;
  }
@@ -200,7 +206,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  
  /* Squash applies only when configured AND the frame is being stretched. */
  static int ws_active(void) { return ws_configured() && !gpu_ws_present_native_43(); }
-@@ -1335,6 +1436,36 @@
+@@ -1335,6 +1442,36 @@
      if (widened > ws_angle_max_widened)
          ws_angle_max_widened = widened;
      return widened;
@@ -237,7 +243,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  int psx_ws_angle_site(uint32_t pc, uint32_t instr, uint32_t *out) {
-@@ -1664,6 +1795,12 @@
+@@ -1664,6 +1801,12 @@
      return (int)(w / 2u);
  }
  
@@ -250,7 +256,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  int psx_ws_x_margin(void) {
      if (ws_local_view_only && !ws_local_view_scope) return 0;
      if (ws_margin_override >= 0) return ws_margin_override;
-@@ -1679,14 +1816,14 @@
+@@ -1679,14 +1822,14 @@
      if (ws_native_wide_configured())
          /* A constant envelope covers both possible edge origins. Do not shrink
           * actor activation as the view slides, or prebuilt spawn lists go stale. */
@@ -270,7 +276,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* A pixel quantity of the current display mode on the 320-pixel basis. */
-@@ -1992,7 +2129,7 @@
+@@ -1992,7 +2135,7 @@
   * Off-map columns fill tile 0 (the renderer skips them) = the engine's own void; at a
   * horizontal map-loop seam (engine early-return) we skip the column. Gated on
   * native-wide + ~320 mode, so 4:3 and the 512 hi-res title stay byte-identical. */
@@ -279,7 +285,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  
  static void bg2d_clear_column(int layer, int ringcol, int worldY) {
      int rows = 0x12;
-@@ -2243,6 +2380,20 @@
+@@ -2243,6 +2386,20 @@
      return ((int32_t)sx < bound - psx_ws_x_margin()) ? 1 : 0;
  }
  
@@ -300,7 +306,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  /* Signed left-edge widen for the funnel's `bltz maxSX, reject`: reject only
   * when the prim ends left of the REVEALED edge (maxSX < -margin). Returns the
   * branch predicate. Identity at margin 0 (4:3). */
-@@ -2344,6 +2495,28 @@
+@@ -2344,6 +2501,28 @@
      if (!ws_active()) return (int16_t)x;
      int32_t cx = ws_disp_x() + ws_disp_w() / 2;   /* screen centre (=160 @ 320) */
      return ws_scale_about((int16_t)x, cx);
@@ -329,7 +335,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* Backdrop PRELOAD predicate + value substitution ([widescreen.cull]
-@@ -2645,17 +2818,10 @@
+@@ -2645,17 +2824,10 @@
      ws_nw_sync_target();
  }
  
@@ -350,7 +356,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      uint32_t now = (uint32_t)s_frame_count;
      uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
      uint32_t victim = idx;
-@@ -2667,11 +2833,423 @@
+@@ -2667,11 +2839,451 @@
      }
      ws_tags[victim].key      = key;
      ws_tags[victim].stamp    = now;
@@ -377,6 +383,15 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +
 +#define TEMPORAL_SPRITE_BUCKETS 4096
 +static WsTag temporal_sprites[TEMPORAL_SPRITE_BUCKETS];
++typedef struct {
++    GpuBlastAnimation animation;
++    float light;
++} TemporalBlast;
++static TemporalBlast temporal_blasts[TEMPORAL_SPRITE_BUCKETS];
++
++static TemporalBlast *temporal_blast_slot(const WsTag *tag) {
++    return &temporal_blasts[tag - temporal_sprites];
++}
 +typedef struct {
 +    const WsTag *bodies[256];  /* one per deferred actor slot */
 +    size_t count;
@@ -405,7 +420,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +}
 +
 +void gpu_temporal_note_sprite(CPUState *cpu, uint32_t primitive_addr,
-+                              int32_t depth) {
++                              int32_t depth, int base_actor) {
 +    if (!cpu || !cpu->read_word || depth <= 0) return;
 +    const uint32_t key = psx_mod_gpu_dma_resolve_address(primitive_addr);
 +    WsTag *t = key ? temporal_sprite_slot(key, 1) : NULL;
@@ -419,6 +434,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +    t->signature = psx_ws_ft4_signature_words(words);
 +    t->content_validated = 1;
 +    t->placed = t->sized = t->shadow = t->whole = t->effect = 0;
++    t->base_actor = base_actor != 0;
 +    t->pose_actor = 0;
 +    t->light = 1.0f;
 +    t->ground = t->reach = 0.0f;
@@ -431,7 +447,24 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +void gpu_temporal_effect_sprite(uint32_t primitive_addr) {
 +    const uint32_t key = psx_mod_gpu_dma_resolve_address(primitive_addr);
 +    WsTag *t = key ? temporal_sprite_slot(key, 0) : NULL;
-+    if (t && t->stamp == (uint32_t)s_frame_count) t->effect = 1;
++    if (t && t->stamp == (uint32_t)s_frame_count) {
++        t->effect = 1;
++        temporal_blast_slot(t)->animation.next = 0;
++    }
++}
++
++static GpuBlastAnimation s_blast_draw;
++
++GpuBlastAnimation gpu_current_blast_animation(void) { return s_blast_draw; }
++
++void gpu_temporal_blast_sprite(uint32_t primitive_addr, GpuBlastAnimation animation, float light) {
++    if (!ws_geometry_correction || gr_backend() != GR_BACKEND_OPENGL || animation.next > 0xffffffu ||
++        ((animation.next >> 20) & 7u) == 0u || animation.previous > 0xffffffu || animation.fade_ticks > 8u ||
++        !isfinite(light) || light < 0.0f) return;
++    const uint32_t key = psx_mod_gpu_dma_resolve_address(primitive_addr);
++    WsTag *t = key ? temporal_sprite_slot(key, 0) : NULL;
++    if (!t || t->stamp != (uint32_t)s_frame_count || !t->effect || !t->content_validated) return;
++    *temporal_blast_slot(t) = (TemporalBlast){animation, light};
 +}
 +
 +void gpu_temporal_light_sprite(uint32_t primitive_addr, float gain) {
@@ -570,10 +603,10 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +        t->placed, t->sized, t->shadow, t->whole, t->centre_x, t->offset_y, t->row, t->width, t->height);
 +    gpu_temporal_sprite_sides(&sprite, (float)x, (float)y, w, h, raw_w, raw_h,
 +                              squashed ? (float)ws_xnum / (float)ws_xden : 1.0f, gpu_shadow_shape(),
-+                              (float)s_geometry_camera_projection_center_y, sides);
-+    const float scale = (float)s_geometry_camera_projection_focal_scale;
++                              (float)s_geometry_camera_frame.draw.centre_y, sides);
++    const float scale = (float)s_geometry_camera_frame.draw.focal_scale;
 +    if (scale != 1.0f) {
-+        const float center = (float)ws_disp_w() * 0.5f, horizon = (float)s_geometry_camera_projection_center_y;
++        const float center = (float)ws_disp_w() * 0.5f, horizon = (float)s_geometry_camera_frame.draw.centre_y;
 +        sides[0] = gpu_sprite_fov_delta((float)x, sides[0], center, scale);
 +        sides[1] = gpu_sprite_fov_delta((float)y, sides[1], horizon, scale);
 +        sides[2] = gpu_sprite_fov_delta((float)(x + w), sides[2], center, scale);
@@ -590,11 +623,11 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +        t->placed, t->sized, t->shadow, t->whole, t->centre_x, t->offset_y, t->row, t->width, t->height);
 +    GpuSpriteCard turned;
 +    if (!gpu_sprite_card(&sprite, (float)x, (float)y, w, h, raw_w, raw_h, squashed ? (float)ws_xnum / (float)ws_xden : 1.0f,
-+                         (float)s_geometry_camera_projection_center_y, &turned))
++                         (float)s_geometry_camera_frame.draw.centre_y, &turned))
 +        return 0;
-+    const float scale = (float)s_geometry_camera_projection_focal_scale;
++    const float scale = (float)s_geometry_camera_frame.draw.focal_scale;
 +    if (scale != 1.0f) {
-+        const float center = (float)ws_disp_w() * 0.5f, horizon = (float)s_geometry_camera_projection_center_y;
++        const float center = (float)ws_disp_w() * 0.5f, horizon = (float)s_geometry_camera_frame.draw.centre_y;
 +        turned.x[0] = gpu_sprite_fov_delta((float)x, turned.x[0], center, scale);
 +        turned.x[1] = gpu_sprite_fov_delta((float)(x + w), turned.x[1], center, scale);
 +        for (int corner = 0; corner < 4; ++corner)
@@ -709,6 +742,10 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +    const uint32_t key = psx_mod_gpu_dma_resolve_address(start);
 +    if (key && end > start) psx_supplemental_add(&supplemental, key, key + (end - start));
 +}
++void gpu_supplemental_projected_packets(uint32_t start, uint32_t end) {
++    const uint32_t key = psx_mod_gpu_dma_resolve_address(start);
++    if (key && end > start) psx_supplemental_add_projected(&supplemental, key, key + (end - start));
++}
 +void gpu_supplemental_band(uint32_t start, uint32_t end, int32_t left, int32_t right) {
 +    const uint32_t key = psx_mod_gpu_dma_resolve_address(start);
 +    if (key && end > start) psx_supplemental_band(&supplemental, key, key + (end - start), left, right);
@@ -720,10 +757,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +    return key ? psx_supplemental_find_again(&supplemental, &supplemental_last, key) : NULL;
 +}
 +/* Whether the command being run comes from a packet only the widened walk admits. */
-+static int gp0_supplemental(void) {
-+    const PsxSupplementalRange *range = gp0_supplemental_range();
-+    return range && range->left > range->right;
-+}
++static int gp0_supplemental(void) { return psx_supplemental_whole_kind(gp0_supplemental_range()); }
 +static int s_piece_outside = -1;  /* the piece of a face being drawn lies outside its band, see band_pieces */
 +
 +void gpu_sky_fog_tile(CPUState *cpu, uint32_t primitive_addr) {
@@ -775,7 +809,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  static int ws_hud_command_words(uint32_t command_addr, uint32_t *words,
-@@ -3073,7 +3651,7 @@
+@@ -3073,7 +3685,7 @@
          uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
          for (int i = 0; i < WS_TAG_PROBES; i++) {
              WsTag *t = &ws_tags[(idx + i) & (WS_TAG_BUCKETS - 1)];
@@ -784,7 +818,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
                  (!t->screen_space || (ws_mode == 1 && variant == 0 &&
                                        ws_screen_packet_matches(t)))) {
                  *out_ax = t->anchor_x;
-@@ -3217,7 +3795,7 @@
+@@ -3217,7 +3829,7 @@
          uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
          for (int i = 0; i < WS_TAG_PROBES; i++) {
              WsTag *t = &ws_tags[(idx + i) & (WS_TAG_BUCKETS - 1)];
@@ -793,7 +827,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
                  (!t->screen_space || (ws_mode == 1 && variant == 0 &&
                                        ws_screen_packet_matches(t))))
                  return 1;
-@@ -3263,6 +3841,12 @@
+@@ -3263,6 +3875,12 @@
      GpuDisplayInfo di;
      gpu_get_display_info(&di);
      return di.height ? (int32_t)di.height : 240;
@@ -806,7 +840,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* Full-screen fades and environmental filters are authored as 320x240 TILEs.
-@@ -3285,13 +3869,14 @@
+@@ -3285,13 +3903,14 @@
   * the middle third to centre. A composite (counter box + digits) sits inside
   * one zone, so its pieces share a pivot and stay aligned. (Full-2D menu
   * screens never reach here — they get zero squash + 4:3 pillarbox instead.) */
@@ -825,7 +859,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* Automatic UI correction is deliberately tied to draw provenance, not to
-@@ -3465,60 +4050,137 @@
+@@ -3465,60 +4084,137 @@
      return 1;
  }
  
@@ -999,7 +1033,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
          *x0 = ws_scale_about(*x0, ws_hud_pivot(*x0, w));
          return (int)ws_scale_len(w);
      }
-@@ -3646,6 +4308,10 @@
+@@ -3646,6 +4342,10 @@
   * the game's dedicated HUD packet arena reaches here, never world polygons. */
  static void ws_nw_hud_shift_vertices(int32_t *vx, int count) {
      if (count <= 0) return;
@@ -1010,7 +1044,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      int32_t explicit_delta = 0;
      if (ws_nw_explicit_hud_delta(&explicit_delta)) {
          if (explicit_delta)
-@@ -3731,10 +4397,13 @@
+@@ -3731,10 +4431,13 @@
   * CPU-visible transfer remains ordered because GP0 accepts no next command
   * until this payload is complete. Maximum PS1 transfer = full VRAM (1 MiB). */
  static uint16_t vram_write_pixels[1024 * 512];
@@ -1024,7 +1058,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  static int      s_d24_present_hold = 0; /* vblanks to skip Swap after GP1(07h) */
  /* Whether the latest guest VBlank was held: presents after it skip their
   * Swap. Both the count and this flag are guest state, set only at guest
-@@ -3745,7 +4414,57 @@
+@@ -3745,7 +4448,57 @@
   * rollback load, so replay != live). */
  static int      s_d24_present_skip = 0;
  static uint32_t s_d24_prev_disp_h = 0;  /* last GP1(07h) band height */
@@ -1083,7 +1117,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  
  static void gp0_commit_cpu_to_vram(void) {
      for (uint32_t row = 0; row < vram_write_h; row++)
-@@ -3755,7 +4474,19 @@
+@@ -3755,7 +4508,19 @@
                       ((vram_write_x + col) & 1023u)];
      gr_vram_upload_commit(vram_write_x, vram_write_y,
                            vram_write_w, vram_write_h, vram_write_pixels);
@@ -1104,7 +1138,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      gp0_state = GP0_IDLE;
      vram_write_remaining = 0;
      text_xlate_vram_upload(vram_write_x, vram_write_y,
-@@ -3773,6 +4504,36 @@
+@@ -3773,6 +4538,36 @@
  /* Texture page / draw mode (set by GP0(E1h), reflected in GPUSTAT bits 0-10) */
  static uint32_t texpage_x;         /* bits 0-3: texture page X base (N*64) */
  static uint32_t texpage_y;         /* bit 4: texture page Y base (0 or 256) */
@@ -1141,9 +1175,27 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  static uint32_t semi_transparency; /* bits 5-6 */
  static uint32_t texpage_colors;    /* bits 7-8: 4bit/8bit/15bit */
  static uint32_t dither_enabled;    /* bit 9 */
-@@ -4000,25 +4761,209 @@
+@@ -3999,26 +4794,287 @@
+ /* Point the renderer's wide mirror at the current back buffer (draw_area_left)
   * when native-wide is active and that buffer is a known display buffer; else
   * disable mirroring for this draw. Called when the draw env changes. */
++static void geometry_camera_presentation_apply(void);
++
++static void geometry_camera_wide_configure(int width, int offset) {
++    gr_wide_configure(width, offset);
++    const double ratio = ws_mode == 1 && ws_xden != 0 ? (double)ws_xnum / (double)ws_xden : 1.0;
++    if (psx_camera_frame_resize(&s_geometry_camera_frame, width, offset, ws_disp_w(), ratio, gr_backend())) {
++        gl_renderer_invalidate_camera_bands();
++        geometry_camera_presentation_apply();
++    }
++}
++
++static void geometry_camera_wide_target(int base) {
++    if (base >= 0) gr_wide_set_target(base);
++    else gr_wide_disable_target();
++    if (psx_camera_frame_select(&s_geometry_camera_frame, base, (int)draw_area_top)) geometry_camera_presentation_apply();
++}
++
  static void ws_nw_sync_target(void) {
 -    if (!ws_native_wide_active()) {
 +    const int native_wide = ws_native_wide_active();
@@ -1151,14 +1203,19 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +    const int visual_only = ws_geometry_correction;
 +    if (!native_wide && !visual_only) {
          gr_wide_set_view(0, 0, 0, 0);
-         gr_wide_disable_target(); return;
-     }
+-        gr_wide_disable_target(); return;
+-    }
 -    gr_wide_configure(ws_nw_present_width(), ws_nw_offset());
 -    int local_base = 0;
 -    if (ws_local_viewport_draw_target(&local_base)) {
 -        gr_wide_set_target(local_base);
--        return;
--    }
++        geometry_camera_wide_target(-1);
++        if (psx_camera_frame_resize(&s_geometry_camera_frame, 0, 0, 0, 1.0, gr_backend())) {
++            gl_renderer_invalidate_camera_bands();
++            geometry_camera_presentation_apply();
++        }
+         return;
+     }
 -    if (ws_local_viewport_cfg) { gr_wide_disable_target(); return; }
 -    int display_base = 0;
 -    if (ws_display_viewport_draw_target(&display_base)) {
@@ -1166,24 +1223,25 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 -        return;
 +    if (!native_wide) {
 +        /* Classic squash reuses the wide surface as a same-width mirror, so canonical VRAM stays integer-exact. */
-+        gr_wide_configure((int)ws_disp_w(), 0);
++        geometry_camera_wide_configure((int)ws_disp_w(), 0);
 +    } else {
-+        gr_wide_configure(ws_nw_present_width(), ws_nw_offset());
++        geometry_camera_wide_configure(ws_nw_present_width(), ws_nw_offset());
 +        int local_base = 0;
 +        if (ws_local_viewport_draw_target(&local_base)) {
-+            gr_wide_set_target(local_base);
++            geometry_camera_wide_target(local_base);
 +            return;
 +        }
-+        if (ws_local_viewport_cfg) { gr_wide_disable_target(); return; }
++        if (ws_local_viewport_cfg) { geometry_camera_wide_target(-1); return; }
 +        int display_base = 0;
 +        if (ws_display_viewport_draw_target(&display_base)) {
-+            gr_wide_set_target(display_base);
++            geometry_camera_wide_target(display_base);
 +            return;
 +        }
      }
      uint32_t base = draw_area_left;
-     if (ws_is_fb_base(base)) gr_wide_set_target((int)base);
-     else                     gr_wide_disable_target();
+-    if (ws_is_fb_base(base)) gr_wide_set_target((int)base);
+-    else                     gr_wide_disable_target();
++    geometry_camera_wide_target(ws_is_fb_base(base) ? (int)base : -1);
 +}
 +
 +extern void gte_geometry_correction_set(int enabled);
@@ -1307,21 +1365,43 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +
 +/* The part of a game step the presentation turns the world by, in the game's units. */
 +static double geometry_camera_presentation_yaw(void) {
-+    return ws_geometry_correction && isfinite(s_geometry_camera_yaw_residual) ? s_geometry_camera_yaw_residual : 0.0;
++    const double yaw = s_geometry_camera_frame.draw.yaw;
++    return ws_geometry_correction && isfinite(yaw) ? yaw : 0.0;
 +}
 +
-+static void geometry_camera_presentation_update(void) {
++static void geometry_camera_presentation_apply(void) {
 +    double center = (double)ws_disp_w() * 0.5;
 +    /* Y stays relative to the drawing band, GL adds the GP0(E5) offset after flushing the prior batch. */
-+    const double center_y =
-+        (double)s_geometry_camera_projection_center_y;
-+    const double focal_y = center * s_geometry_camera_projection_focal_scale;
++    const double center_y = s_geometry_camera_frame.draw.centre_y;
++    const double focal_y = center * s_geometry_camera_frame.draw.focal_scale;
 +    double focal_x = focal_y;
 +    if (ws_mode == 1 && ws_xden != 0)
 +        focal_x = focal_x * (double)ws_xnum / (double)ws_xden;
++    s_geometry_camera_present_factor=1.0;
++    s_geometry_camera_source_top=0;s_geometry_camera_source_bottom=240;
++#ifdef PSX_HAS_GAME_HOST
++    if(ws_geometry_correction && center_y!=120.0 && focal_y>0.0 && s_geometry_camera_frame.draw.mode!=PSX_CAMERA_LEGACY) {
++        const PsxCameraBounds bounds=psx_camera_cull_bounds(atan((center_y-120.0)/focal_y),120.0/focal_y);
++        if(psx_camera_source_rows(bounds,center_y,focal_y,&s_geometry_camera_source_top,&s_geometry_camera_source_bottom)){
++            s_geometry_camera_present_factor=bounds.horizontal_scale;
++        }
++    }
++#endif
 +    gr_set_presentation_yaw(geometry_camera_presentation_yaw(), GEOMETRY_CAMERA_FULL_TURN,
 +                            center, center_y, focal_x, focal_y);
 +}
++
++static void geometry_camera_presentation_update(void) {
++    int mode = PSX_CAMERA_LEGACY;
++#ifdef PSX_HAS_GAME_HOST
++    if (ws_geometry_correction && gr_backend() == GR_BACKEND_OPENGL) mode = psx_game_camera_projection_mode();
++#endif
++    const PsxCameraFramePose pose = {isfinite(s_geometry_camera_yaw_residual) ? s_geometry_camera_yaw_residual : 0.0,
++                                     s_geometry_camera_projection_center_y, s_geometry_camera_projection_focal_scale, mode};
++    if (psx_camera_frame_request(&s_geometry_camera_frame, pose)) geometry_camera_presentation_apply();
++}
++
++int gpu_geometry_camera_draw_mode(void) { return s_geometry_camera_frame.draw.mode; }
 +
 +void gpu_geometry_camera_yaw_residual_set(double yaw_units) {
 +    s_geometry_camera_yaw_residual = yaw_units;
@@ -1348,10 +1428,43 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +void gpu_geometry_camera_projection_focal_scale_set(double scale) {
 +    if (!isfinite(scale) || scale <= 0.0) scale = 1.0;
 +    s_geometry_camera_cull_focal_scale = scale;
++    s_geometry_camera_visibility_factor = 1.0;
 +    if (scale == s_geometry_camera_projection_focal_scale) return;
 +    s_geometry_camera_projection_focal_scale = scale;
 +    geometry_camera_presentation_update();
 +}
++
++void gpu_geometry_camera_visibility_scale_set(double scale) {
++    s_geometry_camera_cull_focal_scale = isfinite(scale) && scale > 0.0 ? scale : 1.0;
++    s_geometry_camera_visibility_factor = fmin(1.0,s_geometry_camera_cull_focal_scale/s_geometry_camera_projection_focal_scale);
++}
++
++double gpu_geometry_camera_visibility_factor(void) { return s_geometry_camera_visibility_factor; }
++
++/* The game measures a yaw-only opening with its culling focal length. Its background tiles stay in screen space. */
++int32_t gpu_ws_backdrop_projection_edge(int32_t edge, int right) {
++    const int32_t width = ws_disp_w();
++    const PsxCameraFramePose pose = s_geometry_camera_frame.next;
++    if (!ws_geometry_correction || pose.mode == PSX_CAMERA_LEGACY || ws_mode == 2 ||
++        width != 320 || edge <= 0 || edge >= width) return edge;
++    const double centre = width * 0.5;
++    const double ratio = ws_mode == 1 && ws_configured() && ws_xden != 0 ? (double)ws_xnum / ws_xden : 1.0;
++    const double source_scale = s_geometry_camera_portal_projection ? s_geometry_camera_cull_focal_scale : 1.0;
++    const double focal_y = centre * pose.focal_scale, focal_x = focal_y * ratio;
++    if (!(focal_x > 1.0 && source_scale > 0.0 && isfinite(focal_x) && isfinite(source_scale))) return edge;
++    const double pitch = atan((pose.centre_y - 120.0) / focal_y);
++    const PsxCameraBounds bounds = psx_camera_cull_bounds(pitch, 120.0 / focal_y);
++    if (!(bounds.horizontal_scale > 0.05) || !isfinite(bounds.vertical_min) || !isfinite(bounds.vertical_max)) return edge;
++    const PsxCameraProjection lens = psx_camera_projection(pitch, focal_x, focal_y, centre,
++        psx_camera_compression(pose.mode, centre, focal_x));
++    const double yaw = fmax(-4.0, fmin(4.0, pose.yaw)) * (6.28318530717958647692 / GEOMETRY_CAMERA_FULL_TURN);
++    const double tangent = (edge - centre) / (centre * ratio * source_scale);
++    const double projected = centre + psx_camera_opening_edge(lens, bounds, tangent, yaw, centre, right);
++    const int32_t rounded = (int32_t)(right ? ceil(projected) : floor(projected));
++    return right ? (rounded > edge ? rounded : edge) : (rounded < edge ? rounded : edge);
++}
++
++void gpu_geometry_camera_projection_changed(void) { geometry_camera_presentation_update(); }
 +
 +void gpu_geometry_camera_portal_projection(int on) {
 +    s_geometry_camera_portal_projection = on && s_geometry_camera_cull_focal_scale != 1.0;
@@ -1359,11 +1472,12 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +
 +void gpu_geometry_camera_projection_end(void) {
 +    s_geometry_camera_cull_focal_scale = 1.0;
++    s_geometry_camera_visibility_factor = 1.0;
 +    s_geometry_camera_portal_projection = 0;
  }
  
  static void ws_clear_all_reveal_margins(void) {
-@@ -4052,20 +4997,44 @@
+@@ -4052,20 +5108,46 @@
   * a guessed finite-map side here: MMX6's authored layers enter the reveal at
   * different times, so the side guess produced a moving black trim over valid
   * stage art. A stale reveal tile is safer than deleting submitted content. */
@@ -1377,6 +1491,8 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +}
 +#endif
 +
++static int ddgi_hud_widgets_wanted(void);
++
  void gpu_ws_begin_linked_list(void) {
 +#ifdef PSX_HAS_GAME_HOST
 +    s_impact_noted_band = -1;
@@ -1384,7 +1500,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +#endif
      gp0_ot_rank = 0xFFFFu;
 +    ws_hud_held_seen = 0;
-+    psx_ws_hud_widgets_list(&ws_hud, ws_hud.count && ws_active() ? psx_read_word(ws_hud_table_pointer) : 0u);
++    psx_ws_hud_widgets_list(&ws_hud, ws_hud.count && (ws_active() || ddgi_hud_widgets_wanted()) ? psx_read_word(ws_hud_table_pointer) : 0u);
  }
  
  void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
@@ -1408,7 +1524,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  void gpu_ws_restore_linked_list_rank(uint32_t rank) {
-@@ -4131,6 +5100,13 @@
+@@ -4131,6 +5213,13 @@
          gpu_vram_dirty_mark_all();
      }
      gr_init(vram);
@@ -1422,7 +1538,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  
      /* Reset GP0 state machine (+ leftover cmd/xfer crumbs that survive in
       * gpu_snapshot and fork av digests on rematch). */
-@@ -4217,9 +5193,22 @@
+@@ -4217,9 +5306,27 @@
      ws_scene_hold_reset(&s_ws_scene_hold);
      ws_world_scale_reset(&ws_world_scale, (uint32_t)s_frame_count);
      s_d24_upload_x1 = 0;
@@ -1439,13 +1555,18 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +    s_geometry_camera_yaw_residual = 0.0;
 +    s_geometry_camera_projection_center_y = 120.0;
 +    s_geometry_camera_projection_focal_scale = 1.0;
++    psx_camera_frame_reset(&s_geometry_camera_frame);
++    gl_renderer_invalidate_camera_bands();
 +    s_geometry_camera_cull_focal_scale = 1.0;
++    s_geometry_camera_visibility_factor = 1.0;
++    s_geometry_camera_present_factor = 1.0;
++    s_geometry_camera_source_top=0;s_geometry_camera_source_bottom=240;
 +    s_geometry_camera_portal_projection = 0;
 +    geometry_camera_presentation_update();
  }
  
  void gpu_init(void) {
-@@ -4515,6 +5504,8 @@
+@@ -4515,6 +5622,8 @@
      }
      split_trace_reset(&split_trace_this);
      gpustat_poll_count = 0;
@@ -1454,7 +1575,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      /* Trusted package-selected plugins run on guest VBlank, independent of
       * host presentation, pacing, turbo, or skipped frames. */
      mod_runtime_on_vblank();
-@@ -4546,31 +5537,33 @@
+@@ -4546,31 +5655,33 @@
   * width — MotK's Star Wars crawl leaves ~8px of stale VRAM on the right.
   * Only FB-class A0s (w >= 256 halfwords) grow the span; texture uploads must
   * not collapse it. During present-hold, ignore updates entirely. */
@@ -1499,7 +1620,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  int gpu_depth24_present_hold_tick(void) {
-@@ -4731,8 +5724,9 @@
+@@ -4731,8 +5842,9 @@
   * (lim == 0) only the last `margin` columns are blanked: blanking [0..w) left
   * MotK's FMV permanently black after the GP1(07h) hold reset the span.
   * Returns the source rows staged. */
@@ -1511,7 +1632,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      if (!di || !buf || w == 0u || di->screen_height == 0u)
          return 0u;
      const size_t count = (size_t)w * di->screen_height;
-@@ -4747,16 +5741,24 @@
+@@ -4747,16 +5859,24 @@
      for (uint32_t y = 0; y < rows; y++)
          gpu_depth24_present_row(di, di->screen_source_skip_y + y,
                                  source + (size_t)y * w, w);
@@ -1542,7 +1663,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  int gpu_display_is_depth24(void) {
-@@ -4885,8 +5887,8 @@
+@@ -4885,8 +6005,8 @@
      *y = sign_extend((word >> 16) & 0x7FFu, 11);
  }
  
@@ -1552,7 +1673,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  static int s_native_wide_projection_correction = 0;
  static PGXPProjectiveScope s_render_pgxp_scope;
  static int s_render_projective, s_render_scope;
-@@ -5006,6 +6008,10 @@
+@@ -5006,6 +6126,10 @@
  
  void gpu_texture_correction_set(int enabled) {
      s_texture_correction_enabled = enabled ? 1 : 0;
@@ -1563,7 +1684,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      gpu_pgxp_rederive_enable();
  }
  
-@@ -5013,229 +6019,616 @@
+@@ -5013,229 +6137,642 @@
      return s_texture_correction_enabled;
  }
  
@@ -1851,6 +1972,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +static PsxPinnedPlaces s_pinned_places;
 +static float s_near_place[4][3];
 +static int s_near_face;  /* the polygon has a corner at or behind the viewer's plane: the mirror takes its triangles with a w */
++static int s_projected_near;  /* a signed-w world face with a proven projection into the newly exposed rows */
 +/* The polygon resolved last is the game's grown second copy of the one before it. */
 +static int s_precise_grown;
 +#if defined(PSX_HAS_GAME_HOST) && !defined(PSX_DISABLE_FRAME_INTERPOLATION)
@@ -1905,12 +2027,19 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +}
 +#endif
 +
++void gpu_current_dream_origin(void) {
++#if defined(PSX_HAS_GAME_HOST) && !defined(PSX_DISABLE_FRAME_INTERPOLATION)
++    gpu_static_fog_packet_origin(gp0_words_needed < 16 ? gp0_words_needed : 16);
++#endif
++}
++
 +static int resolve_precise_vertices(const int *indices, int count,
 +                                    int triangle_count,
 +                                    const int32_t *vx, const int32_t *vy,
 +                                    int32_t *fx, int32_t *fy) {
 +    s_precise_grown = 0;
 +    s_near_face = 0;
++    s_projected_near = 0;
 +#ifndef PSX_DISABLE_FRAME_INTERPOLATION
 +    memset(s_precise_vertex_depth, 0, sizeof(s_precise_vertex_depth));
 +    memset(s_precise_vertex_surface, 0, sizeof(s_precise_vertex_surface));
@@ -2016,8 +2145,15 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +        }
 +    }
 +
-+    /* A corner at or behind the viewer's plane has no pixel of its own: the mirror takes the polygon with a w and clips it. */
-+    if (viewed && psx_near_polygon(view, pinned, count)) {
++    /* Saturated or oversized source rows also need the homogeneous display path when the view pitches past the PS1 picture. */
++    const int near_polygon = viewed && psx_near_polygon(view, pinned, count);
++    const int projected_recovery = count == 4 && (triangle_count < 2 || resolved != count) && (opcode & 0xfeu) == 0x3cu;
++    const int projected_world = viewed && (near_polygon || projected_recovery) && live && !(opcode & 2u) &&
++        gr_has_column_band() && s_geometry_camera_frame.draw.mode != PSX_CAMERA_LEGACY &&
++        (s_geometry_camera_source_top < 0 || s_geometry_camera_source_bottom > 240) &&
++        psx_projected_world_polygon(view, s_packet_corners, count) &&
++        psx_projected_world_rows(view, count, s_geometry_camera_source_top, s_geometry_camera_source_bottom);
++    if (near_polygon || (projected_recovery && projected_world)) {
 +        for (int i = 0; i < count; ++i) {
 +            if (!got[i]) {
 +                parse_vertex(gp0_cmd_buf[indices[i]], &raw_x[i], &raw_y[i]);
@@ -2032,6 +2168,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +            }
 +        }
 +        s_near_face = 1;
++        s_projected_near = projected_world;
 +        resolved = count;
 +    }
 +    if (!triangle_count && !s_near_face) return 0;
@@ -2147,7 +2284,26 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 -        if (src != PGXP_SRC_NATIVE) {
 -            any_precise = 1;
 -            n_precise++;
--        }
++    ++ws_geometry_precise_triangles;
++#ifdef PSX_HAS_GAME_HOST
++    if (psx_game_impact_active && !s_precise_grown && !(gp0_cmd_buf[0] & 0x02000000u)) {
++        const uint32_t pose = s_packet_corners[a].pose;
++        if (pose && s_packet_corners[b].pose == pose && s_packet_corners[c].pose == pose)
++            psx_game_impact_triangle(pose, s_packet_corners[a].identity, s_packet_corners[b].identity,
++                                     s_packet_corners[c].identity, draw_area_top, draw_area_bottom, geometry_camera_presentation_yaw());
++    }
++#endif
++    gr_set_world_triangle(1);
++    if (s_precise_grown) gr_set_world_triangle(2);  /* the game's grown second copy */
++    else {
++        int supplemental_kind = s_piece_outside >= 0 ? s_piece_outside : gp0_supplemental();
++        if (supplemental_kind == PSX_SUPPLEMENTAL_PROJECTED_GUARD) {
++            const uint32_t pose = s_packet_corners[a].pose;
++            if (!pose || s_packet_corners[b].pose != pose || s_packet_corners[c].pose != pose ||
++                !s_packet_corners[a].viewed || !s_packet_corners[b].viewed || !s_packet_corners[c].viewed ||
++                !((s_packet_corners[a].identity & s_packet_corners[b].identity & s_packet_corners[c].identity) >> 63) ||
++                (gp0_cmd_buf[0] & 0x02000000u)) supplemental_kind = 1;
+         }
 -        /* PGXP depth (G1.14): only a value-validated dataflow shadow carries
 -         * SZ, also when the seam clamp kept the native position. */
 -        vz[i] = sz;
@@ -2202,18 +2358,8 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 - * triangles, like any other world quad: one with some corners precise (say a
 - * CPU-built sprite with one corner copied from SXY) would otherwise become
 - * mixed triangles, so it keeps the shortcut and counts as rect_partial. */
-+    ++ws_geometry_precise_triangles;
-+#ifdef PSX_HAS_GAME_HOST
-+    if (psx_game_impact_active && !s_precise_grown && !(gp0_cmd_buf[0] & 0x02000000u)) {
-+        const uint32_t pose = s_packet_corners[a].pose;
-+        if (pose && s_packet_corners[b].pose == pose && s_packet_corners[c].pose == pose)
-+            psx_game_impact_triangle(pose, s_packet_corners[a].identity, s_packet_corners[b].identity,
-+                                     s_packet_corners[c].identity, draw_area_top, draw_area_bottom, geometry_camera_presentation_yaw());
++        if (supplemental_kind) gr_set_world_triangle(supplemental_kind + 2);
 +    }
-+#endif
-+    gr_set_world_triangle(1);
-+    if (s_precise_grown) gr_set_world_triangle(2);  /* the game's grown second copy */
-+    else if (s_piece_outside >= 0 ? s_piece_outside : gp0_supplemental()) gr_set_world_triangle(s_piece_outside > 0 ? s_piece_outside + 2 : 3);  /* admitted only by the widened walk */
 +#ifndef PSX_DISABLE_FRAME_INTERPOLATION
 +    gr_set_temporal_depth_triangle(psx_pinned_depth_mode(s_precise_vertex_depth[a], s_precise_vertex_depth[b], s_precise_vertex_depth[c]),
 +                                   (float)s_precise_vertex_depth[a],
@@ -2386,7 +2532,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* Write a single pixel to VRAM with draw area clipping and mask bit handling */
-@@ -5273,13 +6666,18 @@
+@@ -5273,13 +6810,18 @@
   * and contributed the original generalized fix in psxrecomp PR #73:
   * https://github.com/mstan/psxrecomp/pull/73
   * Keep that credit with this guarded framebuffer-target variant. */
@@ -2409,7 +2555,43 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  static inline void draw_area_host_x_bounds(int32_t *left, int32_t *right) {
-@@ -5429,8 +6827,8 @@
+@@ -5316,8 +6858,33 @@
+     }
+     int32_t left, right;
+     draw_area_host_x_bounds(&left, &right);
+-    return maxx < left || minx > right
+-        || maxy < (int32_t)draw_area_top  || miny > (int32_t)draw_area_bottom;
++    const int outside=maxx<left || minx>right || maxy<(int32_t)draw_area_top || miny>(int32_t)draw_area_bottom;
++    if(!outside || s_geometry_camera_present_factor>=1.0)return outside;
++    if(n<3 || n>4 || !geometry_diag_presentation_live() || gr_backend()!=GR_BACKEND_OPENGL ||
++       draw_area_bottom<draw_area_top || draw_area_bottom-draw_area_top<239u || gp0_cmd_source_addr==UINT32_MAX || psx_ws_prim_is_tagged())return 1;
++    const double centre=draw_offset_x+(double)ws_disp_w()*0.5;
++    const int32_t source_left=(int32_t)floor(centre+(left-centre)/s_geometry_camera_present_factor);
++    const int32_t source_right=(int32_t)ceil(centre+(right-centre)/s_geometry_camera_present_factor);
++    if(maxx<source_left || minx>source_right || maxy<draw_offset_y+s_geometry_camera_source_top ||
++       miny>draw_offset_y+s_geometry_camera_source_bottom)return 1;
++    const uint32_t op=gp0_cmd_buf[0]>>24;
++    if(op<0x20u || op>0x3fu || n!=((op&8u)?4:3))return 1;
++    const unsigned stride=1u+((op&4u)!=0)+((op&16u)!=0);
++    uint32_t grown_addr[4]={0},grown_word[4]={0};
++#ifdef PSX_HAS_GAME_HOST
++    const int grown=n==4 && psx_game_grown_quad_sources(gp0_cmd_source_addr,gp0_cmd_buf,grown_addr,grown_word);
++#else
++    const int grown=0;
++#endif
++    for(int i=0;i<n;++i){
++        const unsigned index=1u+stride*(unsigned)i;
++        uint32_t addr=grown_addr[i];const uint32_t word=grown?grown_word[i]:gp0_cmd_buf[index];
++        int32_t px,py;uint16_t z;GtePrecisionView view;
++        if(!grown && !gp0_source_word_address((int)index,&addr))return 1;
++        if((!gte_precision_load_word(addr,word,&px,&py,&z) || !z) && !gte_precision_load_view_word(addr,word,&view))return 1;
++    }
++    /* The canonical pass still has its original scissor. Only the proven world face reaches the turned display. */
++    return 0;
+ }
+ 
+ static inline int draw_area_out_rect(int32_t x, int32_t y, int w, int h) {
+@@ -5429,8 +6996,8 @@
      }
      if (draw_area_out_bbox(vx, vy, 3)) return;
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2420,7 +2602,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      gr_draw_flat_triangle(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2], color);
  }
  
-@@ -5511,6 +6909,7 @@
+@@ -5511,6 +7078,7 @@
          gr_draw_flat_rect(x, y, w, h, color);
          return;
      }
@@ -2428,7 +2610,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      if (!radial_mask && !screen_mask) {
          ws_nw_backdrop_stretch_quad(vx, vy);
          ws_nw_hud_shift_vertices(vx, 4);
-@@ -5539,16 +6938,19 @@
+@@ -5539,16 +7107,19 @@
              return;
          }
      }
@@ -2454,7 +2636,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
          gr_draw_flat_triangle(vx[2], vy[2], vx[1], vy[1], vx[3], vy[3], color);
      }
  }
-@@ -5572,8 +6974,8 @@
+@@ -5572,8 +7143,8 @@
      }
      if (draw_area_out_bbox(vx, vy, 3)) return;
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2465,7 +2647,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      gr_draw_gouraud_triangle(vx[0], vy[0], c[0],
                               vx[1], vy[1], c[1],
                               vx[2], vy[2], c[2]);
-@@ -5620,18 +7022,21 @@
+@@ -5620,18 +7191,21 @@
          }
      }
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2493,7 +2675,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
          gr_draw_gouraud_triangle(vx[2], vy[2], c[2],
                                   vx[1], vy[1], c[1],
                                   vx[3], vy[3], c[3]);
-@@ -5717,7 +7122,41 @@
+@@ -5717,7 +7291,45 @@
      return 1;
  }
  
@@ -2517,7 +2699,11 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +        ? (int32_t)draw_area_left : left;
 +    const int32_t visible_right = right < PSX_SUPPLEMENTAL_FAR && right > (int32_t)draw_area_right + 1
 +        ? (int32_t)draw_area_right + 1 : right;
-+    const int kind = psx_supplemental_span_kind(s_near_face, least, most, visible_left, visible_right);
++    const int two_edges = s_projected_near
++        ? visible_left > -PSX_SUPPLEMENTAL_FAR && visible_right < PSX_SUPPLEMENTAL_FAR &&
++            psx_near_spans_both(s_near_place[a], s_near_place[b], s_near_place[c], visible_left, visible_right)
++        : least < visible_left && most > visible_right;
++    const int kind = psx_supplemental_span_kind(s_near_face, s_projected_near, two_edges);
 +    const int count = psx_coverage_span_pieces(left, right, pieces);
 +    for (int piece = 0; piece < count; ++piece)
 +        if (pieces[piece].outside) pieces[piece].outside = kind;
@@ -2535,7 +2721,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  static void gp0_exec_textured_tri(void) {
      if (native_wide_projective_draw()) return;
      uint32_t color24 = gp0_cmd_buf[0] & 0xFFFFFFu;
-@@ -5750,13 +7189,21 @@
+@@ -5750,13 +7362,21 @@
      if (draw_area_out_bbox(vx, vy, 3)) return;
  
      setup_textured_draw(color24, semi_trans, raw_texture);
@@ -2564,7 +2750,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* Execute textured quad (GP0 0x2C-0x2F) */
-@@ -5788,11 +7235,16 @@
+@@ -5788,11 +7408,16 @@
  
      /* Widescreen: tagged billboard quads carry CPU-computed pixel offsets the
       * GTE squash never saw — re-squash every X around the prim's anchor. */
@@ -2583,7 +2769,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      ws_auto_ui_transform_quad(vx, vy);
      ws_nw_backdrop_stretch_quad(vx, vy);   /* full-frame 2D backdrop image stretch (no-op else) */
      ws_nw_hud_shift_vertices(vx, 4);
-@@ -5801,14 +7253,22 @@
+@@ -5801,14 +7426,23 @@
          vx[i] += draw_offset_x;
          vy[i] += draw_offset_y;
      }
@@ -2601,7 +2787,8 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +    if (draw_area_out_bbox(vx, vy, 4)) {
 +#ifndef PSX_DISABLE_FRAME_INTERPOLATION
 +        /* A wider field can bring a world sprite into the picture after this integer packet's clip. */
-+        if (!as_rect || s_geometry_camera_projection_focal_scale >= 1.0 || !(tag = temporal_sprite_tag()))
++        if (!as_rect || (s_geometry_camera_frame.draw.focal_scale >= 1.0 && s_geometry_camera_present_factor >= 1.0) ||
++            !(tag = temporal_sprite_tag()))
 +#endif
 +            return;
 +    }
@@ -2610,7 +2797,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      static const int k_quad_words[4] = { 1, 3, 5, 7 };
      if (as_rect) {
          const int n_precise = textured_quad_precise_vertices(k_quad_words);
-@@ -5829,6 +7289,44 @@
+@@ -5829,37 +7463,102 @@
          int top_v   = vy[0] < vy[2] ? v[0] : v[2];
          int bot_v   = vy[0] < vy[2] ? v[2] : v[0];
          if (w > 0 && h > 0) {
@@ -2643,7 +2830,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +                    card[6] = card[7] = 1.0f;
 +                }
 +                const int mirror = right_u < left_u;
-+                const float scale = (float)s_geometry_camera_projection_focal_scale;
++                const float scale = (float)s_geometry_camera_frame.draw.focal_scale;
 +                const float span = (mirror ? -(float)w : (float)w) * scale;
 +                card[8] = noted->upper[mirror ? 2 : 0] * span;
 +                card[9] = noted->upper[mirror ? 0 : 2] * span;
@@ -2651,11 +2838,27 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +                card[3] += noted->upper[mirror ? 1 : 3] * h * scale;
 +                gr_set_animated_sprite_card(card, noted->pose_actor);
 +            } else if (carded) gr_set_sprite_card(card);
++            if (noted && noted->effect) {
++                s_blast_draw = temporal_blast_slot(noted)->animation;
++                if (s_blast_draw.next) {
++                    /* The sampled bounds exclude the low edge of a mirrored rect. */
++                    const uint32_t mirrored = (right_u < left_u ? 1u << 4 : 0u) | (bot_v < top_v ? 1u << 12 : 0u);
++                    s_blast_draw.next += mirrored;
++                    s_blast_draw.previous += mirrored;
++                }
++            }
 +#endif
              if (right_u - left_u == w && bot_v - top_v == h) {
                  gr_draw_textured_rect(x, y, w, h, left_u, top_v,
                                        clut_x, clut_y, tpage);
-@@ -5841,25 +7339,44 @@
+-                return;
+-            }
+-            gr_draw_textured_rect_scaled(x, y, w, h, left_u, top_v,
++            } else gr_draw_textured_rect_scaled(x, y, w, h, left_u, top_v,
+                                          right_u, bot_v,
+                                          clut_x, clut_y, tpage);
++            if (s_blast_draw.next) s_blast_draw.next = 0;
+             return;
          }
      }
  
@@ -2716,7 +2919,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      }
  }
  
-@@ -5902,31 +7419,21 @@
+@@ -5902,31 +7601,21 @@
                        !gl_renderer_select_texture_bank(host_bank))) return;
  
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2763,7 +2966,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* Execute shaded textured quad (GP0 0x3C-0x3F) */
-@@ -5958,7 +7465,9 @@
+@@ -5958,7 +7647,9 @@
      set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
      int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
      int rej_b = gpu_triangle_rejected(vx, vy, 2, 1, 3);
@@ -2774,7 +2977,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  
      ws_screen_transform_quad(vx);
      ws_auto_ui_transform_quad(vx, vy);
-@@ -5969,26 +7478,47 @@
+@@ -5969,26 +7660,47 @@
      }
      if (draw_area_out_bbox(vx, vy, 4)) return;
  
@@ -2841,7 +3044,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      }
  }
  
-@@ -6062,22 +7592,7 @@
+@@ -6062,22 +7774,7 @@
          return;
      }
      ws_expand_fullscreen_rect(&x0, y0, &w, h);
@@ -2865,7 +3068,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      x0 += ws_nw_hud_shift(x0, w);   /* native-wide HUD corner re-anchor (no-op else) */
      x0 += draw_offset_x; y0 += draw_offset_y;
      if (draw_area_out_rect(x0, y0, w, h)) return;
-@@ -6210,35 +7725,147 @@
+@@ -6210,35 +7907,148 @@
      /* Widescreen: tagged sprite parts squash around their projected anchor;
       * untagged SPRTs are screen-space 2D (HUD/menus) and squash around the
       * display centre. Texels keep full coverage via the scaled-rect path. */
@@ -2905,7 +3108,8 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 +            if (ws_backdrop_placed()) {
 +                /* The remainder of a turn scrolls the panorama by its share of a heading step, against the heading. */
 +                const double scale = (double)ws_xnum / (double)ws_xden;
-+                const double turn = isfinite(s_geometry_camera_yaw_residual) ? s_geometry_camera_yaw_residual : 0.0;
++                const double yaw = s_geometry_camera_frame.draw.yaw;
++                const double turn = isfinite(yaw) ? yaw : 0.0;
 +                placed.moved = (float)(turn * (double)ws_backdrop_period / 256.0 * scale);
 +                placed.left = (float)(psx_ws_screen_tile_edge(frame_x, centre, ws_xnum, ws_xden) - (double)x0);
 +                placed.right = (float)(psx_ws_screen_tile_edge(frame_x + w, centre, ws_xnum, ws_xden) - (double)right);
@@ -3025,7 +3229,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* Execute 1x1 dot (GP0 0x68-0x6B) */
-@@ -6247,7 +7874,7 @@
+@@ -6247,7 +8057,7 @@
      uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
      int32_t x, y;
      parse_vertex(gp0_cmd_buf[1], &x, &y);
@@ -3034,7 +3238,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      x += ws_nw_hud_shift(x, 1);
      x += draw_offset_x; y += draw_offset_y;
      if (draw_area_out_point(x, y)) return;
-@@ -6281,12 +7908,12 @@
+@@ -6281,12 +8091,12 @@
      int raw_texture = (gp0_cmd_buf[0] >> 24) & 1;
      int32_t x0, y0;
      parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -3050,7 +3254,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      int u0 = gp0_cmd_buf[2] & 0xFF;
      int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
      uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
-@@ -6294,8 +7921,9 @@
+@@ -6294,8 +8104,9 @@
      uint16_t clut_y = (clut >> 6) & 0x1FF;
  
      setup_textured_draw(color24, semi_trans, raw_texture);
@@ -3062,7 +3266,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
                                       clut_x, clut_y, current_texpage());
      else
          gr_draw_textured_rect(x0, y0, 8, 8, u0, v0, clut_x, clut_y, current_texpage());
-@@ -6307,16 +7935,12 @@
+@@ -6307,16 +8118,12 @@
      uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
      int32_t x0, y0;
      parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -3083,7 +3287,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* Execute 16x16 textured sprite (GP0 0x7C-0x7F) */
-@@ -6329,14 +7953,9 @@
+@@ -6329,14 +8136,9 @@
      /* Never suppress MMX6 BG packets at a guessed finite-map boundary. The
       * classifier cannot distinguish an authored layer entering the reveal from
       * a stale ring slot; suppressing here caused the stage-start black flicker. */
@@ -3101,7 +3305,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      x0 += draw_offset_x; y0 += draw_offset_y;
      int u0 = gp0_cmd_buf[2] & 0xFF;
      int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
-@@ -6344,23 +7963,15 @@
+@@ -6344,23 +8146,15 @@
      uint16_t clut_x = (clut & 0x3F) * 16;
      uint16_t clut_y = (clut >> 6) & 0x1FF;
  
@@ -3130,7 +3334,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  /* ---- GP0 command execution ---- */
-@@ -6382,19 +7993,24 @@
+@@ -6382,21 +8176,35 @@
      uint32_t width = ((gp0_cmd_buf[2] & 0x3FFu) + 0xFu) & ~0xFu;  /* round up to 16 */
      uint32_t height = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
  
@@ -3158,9 +3362,20 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
 -         (ws_local_viewport_draw_target(&local_base) &&
 +         (ws_native_wide_active() && ws_local_viewport_draw_target(&local_base) &&
            dst_x == (uint32_t)local_base))) {
++        const int prior_base = s_geometry_camera_frame.target_base, prior_row = s_geometry_camera_frame.target_row;
++        // The wide clear covers the whole mirror width even if the canonical fill was narrower.
++        if (gr_backend() == GR_BACKEND_OPENGL) {
++            psx_camera_frame_forget(&s_geometry_camera_frame, (int)dst_x, (int)dst_y, (int)height);
++            if (psx_camera_is_frame_band((int)dst_y, (int)height))
++                psx_camera_frame_store(&s_geometry_camera_frame, (int)dst_x, (int)dst_y, s_geometry_camera_frame.next);
++        }
++        if (psx_camera_frame_select(&s_geometry_camera_frame, (int)dst_x, (int)dst_y)) geometry_camera_presentation_apply();
          gr_wide_clear((int)dst_x, (int)dst_y, (int)height, color16);
++        if (psx_camera_frame_select(&s_geometry_camera_frame, prior_base, prior_row)) geometry_camera_presentation_apply();
      }
-@@ -6431,6 +8047,11 @@
+ }
+ 
+@@ -6431,6 +8239,11 @@
      gr_set_texture_window(texture_window_value);
  }
  
@@ -3172,7 +3387,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  static void gp0_exec_draw_area_tl(void) {
      /* 0xE3 — Set Drawing Area Top-Left
       * Bits 0-9: X
-@@ -6441,7 +8062,12 @@
+@@ -6441,7 +8254,12 @@
      split_trace_note_draw_area();
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
@@ -3185,7 +3400,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      gpu_timeline_note(GTL_DRAW_AREA, draw_area_left, draw_area_top);
  }
  
-@@ -6455,6 +8081,7 @@
+@@ -6455,6 +8273,7 @@
      split_trace_note_draw_area();
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
@@ -3193,7 +3408,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
  }
  
-@@ -6463,8 +8090,10 @@
+@@ -6463,8 +8282,10 @@
       * Bits 0-10: X (signed 11-bit)
       * Bits 11-21: Y (signed 11-bit) */
      uint32_t param = gp0_cmd_buf[0] & 0x00FFFFFFu;
@@ -3204,7 +3419,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      if (draw_offset_y < g_doff_min_this) g_doff_min_this = draw_offset_y;
      if (draw_offset_y > g_doff_max_this) g_doff_max_this = draw_offset_y;
      g_doff_cnt_this++;
-@@ -6551,8 +8180,11 @@
+@@ -6551,8 +8372,11 @@
      /* 0 means max dimension */
      vram_write_w = (w == 0) ? 0x400 : (uint16_t)w;
      vram_write_h = (h == 0) ? 0x200 : (uint16_t)h;
@@ -3216,7 +3431,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      /* A full history retains old uploads; later transfers must not append
       * to the last slot and overflow its diagnostic word counter. */
      a0_capture_slot = -1;
-@@ -6647,6 +8279,7 @@
+@@ -6647,6 +8471,7 @@
      uint32_t h = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
      vram_read_w = (w == 0) ? 0x400 : (uint16_t)w;
      vram_read_h = (h == 0) ? 0x200 : (uint16_t)h;
@@ -3224,7 +3439,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  
      /* Record for debug */
      {
-@@ -6760,6 +8393,8 @@
+@@ -6760,6 +8585,8 @@
              return 0;  /* unknown */
      }
  }
@@ -3233,7 +3448,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  
  int gpu_gp0_command_word_count(uint8_t opcode) {
      return gp0_command_word_count(opcode);
-@@ -6922,7 +8557,100 @@
+@@ -6922,7 +8749,100 @@
      return gap <= WS_UI_GROUP_STACK_GAP;
  }
  
@@ -3334,7 +3549,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      ws_ui_prepass_count = 0;
      ws_ui_prepass_nodes_reset();
      ws_ui_prepass_rank = 0xFFFFu;
-@@ -7614,8 +9342,13 @@
+@@ -7614,8 +9534,13 @@
          gr_wide_set_view(ws_view_enabled(), v.shift, v.pad_left, v.pad_right);
      }
  
@@ -3348,7 +3563,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
          int32_t cvx, cvy;
          parse_vertex(gp0_cmd_buf[1], &cvx, &cvy);
          ws_census_record(opcode, cvx, cvy);
-@@ -7623,6 +9356,11 @@
+@@ -7623,6 +9548,11 @@
          ws_note_backdrop(opcode);   /* ...and its finite-backdrop veto */
      }
  
@@ -3360,7 +3575,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      /* Categorize for diagnostics */
      if (opcode <= 0x01) gp0_nop_count++;
      else if (opcode == 0x02) gp0_fill_count++;
-@@ -7715,7 +9453,7 @@
+@@ -7715,7 +9645,7 @@
              gp0_exec_mono_rect();
              break;
          case 0x64: case 0x65: case 0x66: case 0x67:
@@ -3369,7 +3584,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
              break;
          case 0x68: case 0x69: case 0x6A: case 0x6B:
              gp0_exec_mono_dot();
-@@ -7735,13 +9473,10 @@
+@@ -7735,13 +9665,10 @@
              uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
              int32_t x0, y0;
              parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -3385,7 +3600,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
              break;
          }
          case 0x7C: case 0x7D: case 0x7E: case 0x7F:
-@@ -7766,7 +9501,17 @@
+@@ -7766,7 +9693,23 @@
              int h = (gp0_cmd_buf[3] >> 16) & 0x1FF;
              if (w == 0) w = 0x400;
              if (h == 0) h = 0x200;
@@ -3394,8 +3609,14 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
              gr_copy_rect(src_x, src_y, dst_x, dst_y, w, h);
 +            const int copied = psx_ws_frame_kinds_copied(&ws_frame_kinds, (uint32_t)src_x, (uint32_t)src_y, (uint32_t)dst_x, (uint32_t)dst_y,
 +                                                         (uint32_t)w, (uint32_t)h, (uint32_t)ws_disp_w(), (uint32_t)ws_disp_h());
-+            if (copied == 1 && src_x + w <= 0x400 && dst_x + w <= 0x400 && src_y + h <= 0x200 && dst_y + h <= 0x200)
-+                gr_wide_copy_frame(src_x, src_y, dst_x, dst_y, h);
++            if (copied == 1 && src_x + w <= 0x400 && dst_x + w <= 0x400 && src_y + h <= 0x200 && dst_y + h <= 0x200) {
++                const int mirror_copied = gr_wide_copy_frame(src_x, src_y, dst_x, dst_y, h);
++                if (h == PSX_CAMERA_FRAME_ROWS) {
++                    psx_camera_frame_copy(&s_geometry_camera_frame, src_x, src_y, dst_x, dst_y, mirror_copied);
++                } else psx_camera_frame_forget(&s_geometry_camera_frame, dst_x, dst_y, h);
++                if (psx_camera_frame_select(&s_geometry_camera_frame, s_geometry_camera_frame.target_base,
++                                            s_geometry_camera_frame.target_row)) geometry_camera_presentation_apply();
++            }
 +            if (copied == 2)
 +                gr_wide_copy_rows((int)psx_ws_frame_kinds_holder(&ws_frame_kinds, (uint32_t)dst_x, (uint32_t)dst_y, (uint32_t)w, (uint32_t)h,
 +                                                                  (uint32_t)ws_disp_w(), (uint32_t)ws_disp_h())->x,
@@ -3403,7 +3624,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
              break;
          }
  
-@@ -8010,6 +9755,7 @@
+@@ -8010,6 +9953,7 @@
          polyline_has_prev = 0;
          gr_set_semi_transparency(polyline_semi_trans, (int)semi_transparency);
          gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
@@ -3411,7 +3632,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
          gp0_draw_count++;
          /* Record polyline header (variable-length body not captured;
           * just enough so per-frame stream shows the polyline existed). */
-@@ -8045,6 +9791,45 @@
+@@ -8045,6 +9989,45 @@
      g_exec_phase = prev_phase;
  }
  
@@ -3457,7 +3678,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  /* ---- GP1 write (0x1F801814 write) ---- */
  
  static void gp1_reset(void) {
-@@ -8091,8 +9876,10 @@
+@@ -8091,8 +10074,10 @@
      /* GP1(05h): Start of display area in VRAM
       * bits 0-9: X (in halfwords, 0-1023)
       * bits 10-18: Y (0-511) */
@@ -3470,7 +3691,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      ws_note_display_base(display_area_x);  /* learn the display buffer set (native-wide) */
      gpu_timeline_note(GTL_DISP_START, display_area_x, display_area_y);
  }
-@@ -8101,8 +9888,13 @@
+@@ -8101,8 +10086,13 @@
      /* GP1(06h): Horizontal display range
       * bits 0-11: X1
       * bits 12-23: X2 */
@@ -3486,7 +3707,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  }
  
  static void gp1_v_display_range(uint32_t val) {
-@@ -8112,6 +9904,10 @@
+@@ -8112,6 +10102,10 @@
      uint32_t y1 = val & 0x3FF;
      uint32_t y2 = (val >> 10) & 0x3FF;
      uint32_t h = (y2 > y1) ? (y2 - y1) : 0u;
@@ -3497,7 +3718,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      /* MotK intro→crawl retargets the band while staying in depth24. Stale
       * trailing RGB from the prior movie would flash for a frame or two —
       * reset the upload span and hold present (skip Swap) for 3 vblanks. */
-@@ -8134,14 +9930,22 @@
+@@ -8134,14 +10128,22 @@
       * bit 6: horizontal resolution 2 (0=normal, 1=368)
       * bit 7: "reverseflag" */
      uint32_t new_depth = (val >> 4) & 1;
@@ -3522,7 +3743,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      display_depth = new_depth;
      vertical_interlace = (val >> 5) & 1;
      /* GPUSTAT.13 holds the legacy constant 0 in progressive (see the vblank
-@@ -8285,8 +10089,10 @@
+@@ -8285,8 +10287,10 @@
      WH(vram_write_col); WH(vram_write_row); WU(vram_write_remaining);
      WI(vram_read_active); WH(vram_read_x); WH(vram_read_y); WH(vram_read_w); WH(vram_read_h);
      WH(vram_read_col); WH(vram_read_row);
@@ -3535,7 +3756,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      WU(s_d24_prev_disp_h);
  #undef WU
  #undef WI
-@@ -8320,14 +10126,13 @@
+@@ -8320,14 +10324,13 @@
      RH(vram_write_col); RH(vram_write_row); RU(vram_write_remaining);
      RI(vram_read_active); RH(vram_read_x); RH(vram_read_y); RH(vram_read_w); RH(vram_read_h);
      RH(vram_read_col); RH(vram_read_row);
@@ -3557,7 +3778,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  #undef RU
  #undef RI
  #undef RH
-@@ -8341,11 +10146,16 @@
+@@ -8341,11 +10344,16 @@
  }
  void gpu_snapshot_write(uint8_t *p) {
      PstW w; uint32_t n = gpu_snapshot_bytes();
@@ -3575,7 +3796,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
  void gpu_cosim_dump(char *out, int cap) {
      if (!out || cap <= 0) return;
      char *p = out;
-@@ -8390,6 +10200,13 @@
+@@ -8390,6 +10398,13 @@
      if (len != gpu_snapshot_bytes()) return 0;
      pst_r_init(&r, p, len);
      if (!gpu_snap_parse(&r)) return 0;
@@ -3589,16 +3810,51 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..81e9b4d746ae73264f3629a6162cd1e9
      (void)psx_video_timing_set_pal((int)video_mode);
      ws_reset_scene_history();
      ws_scene_hold_reset(&s_ws_scene_hold);
-@@ -8406,6 +10223,8 @@
+@@ -8406,6 +10421,10 @@
       * on a stale draw area after savestate load. */
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
 +    gr_set_draw_offset(draw_offset_x, draw_offset_y);
++    psx_camera_frame_reset(&s_geometry_camera_frame);
++    gl_renderer_invalidate_camera_bands();
 +    geometry_camera_presentation_update();
      /* GP0(E1h) bit 9 is restored with the registers; the renderer only
       * learns it from E1, so push it now (else dithering keeps the pre-load
       * setting until the game's next E1). */
-@@ -8590,5 +10409,10 @@
+@@ -8453,6 +10472,10 @@
+     WsSceneHold s_ws_scene_hold;
+     uint32_t s_ws_fmv_frame_cache;
+     int s_ws_fmv_cached;
++    PsxCameraFrameLatch s_geometry_camera_frame;
++    double s_geometry_camera_yaw_residual, s_geometry_camera_projection_center_y, s_geometry_camera_projection_focal_scale;
++    double s_geometry_camera_cull_focal_scale, s_geometry_camera_visibility_factor;
++    int s_geometry_camera_portal_projection;
+ } GpuPassPresentationState;
+ static GpuPassPresentationState s_pass_presentation;
+ 
+@@ -8524,6 +10547,13 @@
+     PASS_VALUE(s_ws_scene_hold);
+     PASS_VALUE(s_ws_fmv_frame_cache);
+     PASS_VALUE(s_ws_fmv_cached);
++    PASS_VALUE(s_geometry_camera_frame);
++    PASS_VALUE(s_geometry_camera_yaw_residual);
++    PASS_VALUE(s_geometry_camera_projection_center_y);
++    PASS_VALUE(s_geometry_camera_projection_focal_scale);
++    PASS_VALUE(s_geometry_camera_cull_focal_scale);
++    PASS_VALUE(s_geometry_camera_visibility_factor);
++    PASS_VALUE(s_geometry_camera_portal_projection);
+ #undef PASS_VALUE
+ }
+ 
+@@ -8573,6 +10603,7 @@
+     /* Target sync may classify the scene before render_pass.c restores RAM.
+      * Do not retain history learned from the synthetic draw or that query. */
+     gpu_pass_scene_transfer(1);
++    geometry_camera_presentation_apply();
+     s_pass_regs_len = 0;
+ }
+ 
+@@ -8590,5 +10621,10 @@
      return h;
  }
  

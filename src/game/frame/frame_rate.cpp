@@ -58,6 +58,12 @@ struct WindowAccumulator {
 std::atomic<bool> g_unlocked{false};
 std::atomic<uint32_t> g_cpu_shift{kDefaultCpuShift};
 WindowAccumulator g_window;
+struct NativeCadence {
+    uint32_t last_start = 0, last_gate = 0;
+    unsigned fast = 0, slow = 0;
+    bool sampled = false, ready = false;
+};
+NativeCadence g_native_cadence;
 std::atomic<uint32_t> g_last_frames{0};
 std::atomic<uint32_t> g_last_vblanks{0};
 std::atomic<uint32_t> g_last_late_frames{0};
@@ -79,7 +85,29 @@ void publish_window(uint32_t vblanks) {
     g_last_peak_permille.store(peak, std::memory_order_relaxed);
 }
 
-void record_frame(const CPUState *cpu) {
+void observe_native_cadence(uint32_t last_frame, uint32_t now, uint32_t crossed, bool unlocked) {
+    auto &cadence = g_native_cadence;
+    if (!unlocked) {
+        cadence = NativeCadence{};
+        return;
+    }
+    const uint32_t interval = last_frame - cadence.last_start;
+    if (!cadence.sampled || interval > 2u || now - cadence.last_gate > 2u) cadence = NativeCadence{};
+    if (cadence.sampled && interval == 1u && crossed == 0u) {
+        cadence.slow = 0u;
+        if (cadence.fast < 4u) ++cadence.fast;
+        if (cadence.fast == 4u) cadence.ready = true;
+    } else {
+        cadence.fast = 0u;
+        if (cadence.slow < 2u) ++cadence.slow;
+        if (cadence.slow == 2u) cadence.ready = false;
+    }
+    cadence.sampled = true;
+    cadence.last_start = last_frame;
+    cadence.last_gate = now;
+}
+
+void record_frame(const CPUState *cpu, bool unlocked) {
     const uint32_t now = psx_mod_read_word(kVBlankCounter);
     const uint32_t last_frame = cpu->gpr[kLastFrameVBlankRegister];
     const uint32_t crossed = now - last_frame;
@@ -87,11 +115,13 @@ void record_frame(const CPUState *cpu) {
         now - g_window.start_vblank > 2u * kWindowVBlanks;
     if (crossed > 600u || stale_window) {
         g_window = WindowAccumulator{};
+        g_native_cadence = NativeCadence{};
         return;
     }
     /* A sliced entry block re-enters the hook for the same guest call. */
     if (last_frame == g_window.last_frame_vblank) return;
     g_window.last_frame_vblank = last_frame;
+    observe_native_cadence(last_frame, now, crossed, unlocked);
 
     const uint32_t remaining =
         std::min(interrupts_cycles_to_vblank(), kVBlankCycles);
@@ -140,12 +170,13 @@ void vsync_entry(CPUState *cpu, uint32_t address) {
 
     const bool follows = simulation_follows_elapsed_vblanks();
     const bool unlocked = g_unlocked.load(std::memory_order_relaxed) && follows;
+    if (!unlocked && g_native_cadence.sampled) g_native_cadence = NativeCadence{};
     if (frame_loop_poll) {
         /* A fixed step a frame slows the game when a frame runs past the floor: the demo did at 1.25x, 16:9. */
         if (unlocked || !follows) set_cpu_shift(g_cpu_shift.load(std::memory_order_relaxed));
         return;
     }
-    record_frame(cpu);
+    record_frame(cpu, unlocked);
     /* VSync(2) waits to the second VBlank after the previous VSync, which is
      * what the retail "elapsed < 2" branch did with a second VSync(0). */
     if (!unlocked) cpu->gpr[4] = kRetailFloorVBlanks;
@@ -186,6 +217,17 @@ extern "C" int disruptor_frame_rate_unlocked(void) {
 extern "C" int disruptor_frame_rate_gameplay_unlocked(void) {
     return g_unlocked.load(std::memory_order_relaxed) && simulation_follows_elapsed_vblanks() ? 1 : 0;
 }
+
+extern "C" int disruptor_frame_rate_native_ready(void) {
+    if (!g_native_cadence.sampled) return 0;
+    if (psx_mod_read_word(kVBlankCounter) - g_native_cadence.last_gate > 2u || !disruptor_frame_rate_gameplay_unlocked()) {
+        g_native_cadence = NativeCadence{};
+        return 0;
+    }
+    return g_native_cadence.ready ? 1 : 0;
+}
+
+extern "C" void disruptor_frame_rate_reset_native_cadence(void) { g_native_cadence = NativeCadence{}; }
 
 extern "C" void disruptor_frame_rate_set_unlocked(int enabled) {
     g_unlocked.store(enabled != 0, std::memory_order_relaxed);

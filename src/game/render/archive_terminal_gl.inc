@@ -99,7 +99,6 @@ static void archive_terminal_release(int context_current) {
     ARCHIVE_STRING(DISRUPTOR_ARCHIVE_GLASS_BOTTOM) ");\n" \
     "const float archive_corner = float(" ARCHIVE_STRING(DISRUPTOR_ARCHIVE_GLASS_CORNER) ");\n"
 #define ARCHIVE_TERMINAL_SAMPLE \
-    "  if (v_material_animation.x < 0.0) {\n" \
     "    int tag = -int(v_material_animation.x) - 1;\n" \
     "    vec2 on_panel = mod(sample_uv, 32.0) + vec2(float(tag & 1) * 31.0, 0.0);\n" \
     "    float corner = (on_panel.y < archive_lo.y + archive_corner || on_panel.y >= archive_hi.y - archive_corner)\n" \
@@ -112,5 +111,4 @@ static void archive_terminal_release(int context_current) {
     "      ivec2 pixel = min(ivec2(texel * vec2(size.x, height)), ivec2(size.x, height) - 1);\n" \
     "      pixel.y += (tag >> 1) * height;\n" \
     "      rgb = texelFetch(u_archive_terminal, pixel, 0).rgb; stp = 0; return true;\n" \
-    "    }\n" \
-    "  }\n"
+    "    }\n"

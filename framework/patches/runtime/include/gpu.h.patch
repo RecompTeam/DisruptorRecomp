@@ -1,5 +1,5 @@
 diff --git a/runtime/include/gpu.h b/runtime/include/gpu.h
-index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80263b417e 100644
+index 12e9533d7a880b9de3d42a11187216f44b8d217c..6fcd0f6ecb9bfa6220dc410279804bd58a69de19 100644
 --- a/runtime/include/gpu.h
 +++ b/runtime/include/gpu.h
 @@ -1,4 +1,4 @@
@@ -47,7 +47,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
  
  typedef struct {
      uint32_t left, top, right, bottom;
-@@ -183,6 +194,128 @@
+@@ -183,6 +194,132 @@
   * env var, if set, overrides this. Default 0 (raw) is byte-identical. */
  void gpu_set_screen_kind(int kind);
  
@@ -58,6 +58,10 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
 +/* Display-relative projection horizon shared with the yaw homography, rounded to a pixel. Invalid values reset to 120. */
 +void gpu_geometry_camera_projection_center_y_set(double center_y);
 +double gpu_geometry_camera_projection_center_y_get(void);
++void gpu_geometry_camera_visibility_scale_set(double scale);
++double gpu_geometry_camera_visibility_factor(void);
++void gpu_geometry_camera_projection_changed(void);
++int gpu_geometry_camera_draw_mode(void);
 +void gpu_geometry_correction_stats(uint64_t *world_triangles,
 +                                   uint64_t *precise_triangles);
 +
@@ -176,17 +180,24 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
  /* Widescreen proportion correction (active only when aspect != 4:3 and the
   * game's [widescreen] block opts in — see config_loader.h). Tagged
   * character/billboard prims are re-squashed around their projected anchor;
-@@ -193,6 +326,75 @@
+@@ -193,6 +330,85 @@
   * (render the wider FOV into a wider frame, present 1:1; GTE not squashed). */
  void gpu_ws_configure(int aspect_num, int aspect_den,
                        uint32_t sprite_anchor_addr, int hud_sprt_squash, int mode);
 +/* Adds an audited world primitive to the classic-squash provenance table. Host metadata only, ignored outside classic-wide gameplay. */
 +/* Camera depth of a CPU-projected POLY_FT4 sprite, for frame interpolation. */
 +void gpu_temporal_note_sprite(CPUState *cpu, uint32_t primitive_addr,
-+                              int32_t depth);
++                              int32_t depth, int base_actor);
 +void gpu_temporal_sprites_begin_frame(void);
 +/* The sprite just noted is a shot, an impact or a blast: it casts no shadow. */
 +void gpu_temporal_effect_sprite(uint32_t primitive_addr);
++/* Bit 23 of previous selects local linear sampling without changing the adjacent picture location. */
++#define GPU_EFFECT_DRAIN_FILTER 0x800000u
++typedef struct GpuBlastAnimation {
++    uint32_t next, previous, fade_ticks, tick;
++} GpuBlastAnimation;
++void gpu_temporal_blast_sprite(uint32_t primitive_addr, GpuBlastAnimation animation, float light);
++GpuBlastAnimation gpu_current_blast_animation(void);
 +/* The sprite just noted is a shot whose light the game sets apart: gain times what its picture gives. */
 +void gpu_temporal_light_sprite(uint32_t primitive_addr, float gain);
 +/* The unrounded centre column of the sprite just noted and its distance from its row, 16.16. */
@@ -205,6 +216,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
 +#define PSX_PACKET_FOG_DETAIL_BASE 4096
 +int gpu_current_packet_fade(void);
 +int gpu_current_fortress_pool_shift(uint16_t page, uint16_t clut_x, uint16_t clut_y, int u, int v);
++void gpu_current_dream_origin(void);
 +/* The sky tile being drawn is painted with its opening's last fog step (gpu_sky_fog.h). */
 +int gpu_sky_fogged(void);
 +void gpu_ws_tag_primitive(CPUState *cpu, uint32_t primitive_addr,
@@ -217,6 +229,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
 +void gpu_sky_fog_background(int32_t bottom);
 +void gpu_supplemental_frame(void);
 +void gpu_supplemental_packets(uint32_t start, uint32_t end);
++void gpu_supplemental_projected_packets(uint32_t start, uint32_t end);
 +void gpu_supplemental_band(uint32_t start, uint32_t end, int32_t left, int32_t right);
 +/* The level's sky panorama: `rows` x `columns` cells of 64x60 8-bit texels, x and y in VRAM each, `period` texels a full
 + * turn, seen through a projection of focal `focal`. No rows: none known. */
@@ -232,6 +245,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
 +/* The panorama the tiles show, as the game has it for the frame being built: scroll, period and column width in frame pixels, and the widened span the tiles fill. */
 +void gpu_ws_backdrop_scroll(int32_t scroll, int32_t period, int32_t column);
 +void gpu_ws_backdrop_span(int32_t left, int32_t right);
++int32_t gpu_ws_backdrop_projection_edge(int32_t edge, int right);
 +/* Size of the widescreen HUD in percent, 50 to 100. 100 is the authored size. */
 +void gpu_ws_set_hud_scale(int percent);
 +int gpu_ws_hud_scale(void);
@@ -252,7 +266,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
  /* [widescreen] full_2d: opt a pure-2D sprite game into the widescreen present
   * path (treat every in-game frame as gameplay, since it never tags 3D prims). */
  void gpu_ws_set_full_2d(int on);
-@@ -315,6 +517,13 @@
+@@ -315,6 +531,13 @@
   * full-2D menu/title screen), so the squash is suppressed and content drawn
   * pixel-native. The present path uses the same predicate to pillarbox. */
  int  gpu_ws_present_native_43(void);
@@ -266,7 +280,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
  /* Per-side X cull-margin (screen/world units) emitted into the game's draw-
   * cull immediates by the recompiler ([widescreen.cull]); 0 unless stretching. */
  int  psx_ws_x_margin(void);
-@@ -428,6 +637,8 @@
+@@ -428,6 +651,8 @@
  int psx_ws_cull_packed_x_site(uint32_t pc, uint32_t instr, uint32_t x,
                                uint32_t width, uint32_t *out);
  uint32_t psx_ws_angle_widen(uint32_t vanilla);
@@ -275,7 +289,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
  int psx_ws_angle_site(uint32_t pc, uint32_t instr, uint32_t *out);
  /* bound * (half_extent + margin) / half_extent; identity at 4:3. */
  int32_t psx_ws_cull_scale(int32_t bound, int32_t half_extent);
-@@ -461,6 +672,9 @@
+@@ -461,6 +686,9 @@
   * widen for the paired `bltz maxSX` reject. Identity at 4:3. */
  int  psx_ws_cull_slti(uint32_t sx, uint32_t imm);
  int  psx_ws_cull_slti_lower(uint32_t sx, uint32_t imm);
@@ -285,7 +299,7 @@ index 12e9533d7a880b9de3d42a11187216f44b8d217c..a29b0112e6488accc236c7a511326b80
  int  psx_ws_cull_bltz(uint32_t v);
  /* [widescreen.cull] bgez_sites: `bgez SX, keep` keeps while SX >= -margin
   * (the exact partner of bltz_sites; see ws_cull_edge.h). Identity at 4:3. */
-@@ -625,6 +839,11 @@
+@@ -625,6 +853,11 @@
   * final screenX store to squash it around the screen centre (identity at 4:3).
   * Pulls far backdrop pieces in from past the 320px edge to cover the 16:9 FOV. */
  int  psx_ws_backdrop_x(int x);

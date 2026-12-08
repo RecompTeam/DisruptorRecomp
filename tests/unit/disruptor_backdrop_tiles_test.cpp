@@ -39,6 +39,9 @@ std::array<std::uint8_t, 2 * 1024 * 1024> g_ram{};
 auto g_marks = std::make_unique<PsxWsScreenTiles>();
 Aspect g_aspect{1, 1};
 bool g_widescreen = false;
+bool g_project_openings = false;
+bool g_netplay = false;
+std::vector<std::int32_t> g_projected_edges;
 std::uint32_t g_now = 0;
 std::int32_t g_told_scroll = 0, g_told_period = 0, g_told_column = 0, g_told_left = 0, g_told_right = 0;
 std::int32_t g_own_told_left = 0, g_own_told_right = 0;
@@ -78,11 +81,21 @@ void expect(bool condition, const char *message) {
 
 extern "C" {
 
+int g_ls_mode = 0;
+int g_ls_replay_active = 0;
+int psx_netplay_active(void) { return g_netplay ? 1 : 0; }
+
 /* Same bodies as the gpu.c wrappers, minus the renderer's own state. */
 std::int32_t gpu_ws_widen_x(std::int32_t x, int round_up) {
     if (!g_widescreen) return x;
     return psx_ws_widen_about(x, kFrameCentre, g_aspect.numerator,
                               g_aspect.denominator, round_up);
+}
+
+std::int32_t gpu_ws_backdrop_projection_edge(std::int32_t edge, int right) {
+    if (!g_project_openings) return edge;
+    g_projected_edges.push_back(edge);
+    return right ? edge + 12 : edge - 8;
 }
 
 void gpu_ws_tag_screen_tile(CPUState *cpu, std::uint32_t primitive_addr) {
@@ -395,6 +408,42 @@ void test_the_fog_hears_the_measured_span() {
         run_edge_seams(69, 137, 0, kReloadSeam);
         expect(g_own_told_left == 69, "a later row's reload leaves the measured left edge alone");
     }
+}
+
+void test_openings_cover_projected_edges() {
+    g_widescreen = true;
+    g_aspect = {3, 4};
+    g_project_openings = true;
+    g_projected_edges.clear();
+    seed_word(80u, 0u);
+    run_edge_seams(146, 200, 0);
+    expect(g_projected_edges == std::vector<std::int32_t>{142, 204}, "the existing clear margin is included before projection");
+    expect(g_told_left == gpu_ws_widen_x(134, 0) && g_told_right == gpu_ws_widen_x(216, 1),
+           "the widened tile span covers the projected opening instead of ending at the yaw-only edge");
+    expect(g_own_told_left == 146 && g_own_told_right == 200, "fog priority still uses the original measured span");
+    run_edge_seams(146, 200, 0, kReloadSeam);
+    expect(g_told_left == gpu_ws_widen_x(134, 0), "the next panorama row starts at the same projected left edge");
+    g_projected_edges.clear();
+    seed_word(80u, 3u);
+    run_edge_seams(146, 200, 0);
+    expect(g_projected_edges == std::vector<std::int32_t>{146, 200} &&
+               g_told_left == gpu_ws_widen_x(138, 0) && g_told_right == gpu_ws_widen_x(212, 1),
+           "a fogged opening also follows the projection without the extra clear margin");
+    expect(g_own_told_left == 146 && g_own_told_right == 200, "fog priority retains the original measured interval");
+    g_projected_edges.clear();
+    seed_word(80u, 0u);
+    g_ls_mode = 1;
+    run_edge_seams(146, 200, 0);
+    g_ls_mode = 0;
+    g_ls_replay_active = 1;
+    run_edge_seams(146, 200, 0);
+    g_ls_replay_active = 0;
+    g_netplay = true;
+    run_edge_seams(146, 200, 0);
+    g_netplay = false;
+    expect(g_projected_edges.empty() && g_told_left == gpu_ws_widen_x(142, 0) && g_told_right == gpu_ws_widen_x(204, 1),
+           "the new camera-dependent opening expansion leaves comparison and netplay behavior unchanged");
+    g_project_openings = false;
 }
 
 void test_seams_are_guarded_by_their_instruction_words() {
@@ -802,6 +851,7 @@ int main() {
     test_openings_reach_past_their_edges();
     test_the_fog_hears_the_measured_span();
     test_only_clear_openings_reach_past_their_edges();
+    test_openings_cover_projected_edges();
     test_seams_are_guarded_by_their_instruction_words();
     test_a_tile_tells_its_panorama_column();
     test_mark_buys_one_draw_of_the_same_packet();

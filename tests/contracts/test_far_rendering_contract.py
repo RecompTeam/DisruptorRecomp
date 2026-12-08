@@ -69,6 +69,16 @@ distance_sites = {
     0x80043184: 0x8F820494,  # billboard post-pass CLUT-row selection
 }
 diagnostic_sites = {
+    0x80040FD4: 0x24429D18,
+    0x8003A498: 0x00230821,
+    0x8003A7A4: 0x00230821,
+    0x8003A858: 0x00230821,
+    0x8003A6C8: 0x24639D18,
+    0x8003A7BC: 0x24639D18,
+    0x8003A870: 0x24639D18,
+    0x80041100: 0x26319D18,
+    0x800240CC: 0x24A59D18,
+    0x8002DAE8: 0x25299D18,
     0x8003A0F8: 0x93B300C0,  # recursion-depth load
     0x8003A390: 0xA082001F,  # completed unique-room mark
     0x8003A92C: 0x00005812,  # first portal-distance candidate
@@ -85,8 +95,16 @@ diagnostic_sites = {
 expected_sites = {
     **distance_sites,
     **diagnostic_sites,
+    0x80046370: 0x21EEFD00,  # the bounded light-table lookup before its guard
     0x80046C18: 0x3021003F,  # the mesh renderer's shared-sides drop test
+    0x800462B0: 0x8FDE0000,  # vertex wave mode load
+    0x80046B80: 0x8FFF0000,  # face wave mode load
+    0x800479FC: 0x8D6B0000,  # split wave mode load
     0x8004791C: 0xACAD0004,  # the near split's middle point
+    0x80047A50: 0x3108003F,  # the near split's four shared-sides tests
+    0x80047B10: 0x3108003F,
+    0x80047BD0: 0x3108003F,
+    0x80047C94: 0x3108003F,
     0x80047AD0: 0xAF290030,  # the near split's quarters' texture words
     0x80047B90: 0xAF290030,
     0x80047D18: 0xAF290030,
@@ -107,6 +125,12 @@ found_sites = {
 }
 require(found_sites == expected_sites, "code generation must retain exactly the reviewed far/diagnostic opcodes")
 require(not (set(found_sites) & excluded_sites), "guest-state writers and unrelated loads must never be substituted")
+require(
+    "cpu->gpr[mode_register] == disruptor::blast_wave::kMode && gpu_geometry_correction_enabled()" in source
+    and "cpu->gpr[mode_register] = disruptor::blast_wave::mesh_mode(cpu->gpr[mode_register], true);" in source
+    and "!psx_netplay_active() && !comparator_active())" in source,
+    "the wave correction only changes the three renderer-local mode loads in enhanced gameplay",
+)
 source_table_start = source.index("constexpr auto kDistanceLoadSites")
 source_table = source[source_table_start : source.index("struct SessionDiagnostics", source_table_start)]
 require(
@@ -286,12 +310,16 @@ require(
 
 writes = re.findall(r"psx_mod_write_word\(([^,]+),", source)
 require(
-    sorted(writes) == ["address"] * 5 + ["kFadeStart"] * 2 + ["kFarDistance"] * 4 + ["kVisibleEnd"] * 2
+    sorted(writes)
+    == ["address"] * 6 + ["kFadeStart"] * 2 + ["kFarDistance"] * 4 + ["kVisibleEnd"] * 4 + ["kVisibleSpanBase + offset"]
     and body(source, "void restore_distances").count("psx_mod_read_word(") == 2
     and body(source, "void close_spans").count("psx_mod_write_word(") == 2
     and body(source, "void show_objects").count("psx_mod_write_word(") == 1
     and body(source, "void open_spans").count("psx_mod_write_word(") == 2
-    and body(source, "void keep_game_rooms").count("psx_mod_write_word(") == 2,
+    and body(source, "void keep_game_rooms").count("psx_mod_write_word(") == 2
+    and "std::min(end - base, kRetailVisibleRooms * kVisibleSpanStride)"
+    in body(source, "void restore_relocated_visible_list")
+    and "offset < bytes" in body(source, "void restore_relocated_visible_list"),
     "far rendering writes only the two distance globals, the visible list and the object lists of rooms only the wider "
     "walk reached or a portal beside the camera added, and reads each before giving it back (the behaviour is the unit "
     "test's)",
@@ -452,6 +480,7 @@ if image_path.exists():
         0x80046180: 0x8CA90010,  # lw t1,16(a1): its right
         0x80046268: 0x8CF6004C,  # lw s6,76(a3)
         0x8004626C: 0x8CF70050,  # lw s7,80(a3)
+        0x80046370: 0x21EEFD00,  # subtract the original light-table byte limit
         0x80046390: 0x01767822,  # sub t7,t3,s6: signed against the left
         0x8004639C: 0x01777822,  # sub t7,t3,s7: signed against the right
         0x80046C1C: 0x1C20FFDE,  # a polygon whose outcodes share a side is dropped

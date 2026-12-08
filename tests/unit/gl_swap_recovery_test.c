@@ -12,12 +12,13 @@ static FakeContext game, presenter;
 static SDL_GLContext s_ctx = &game, s_interp_ctx = &presenter, current;
 static SDL_Window *s_win;
 static int driver, refuse_bind, invalidations, s_swap_interval = 1;
-static uint64_t ticks, swap_duration;
+static uint64_t ticks, swap_duration, interval_delay;
+static unsigned swap_calls;
 
 static int watch_driver_swaps(void) { return driver; }
 static uint64_t SDL_GetPerformanceCounter(void) { return ticks; }
 static uint64_t SDL_GetPerformanceFrequency(void) { return 1000; }
-static void SDL_GL_SwapWindow(SDL_Window *window) { (void)window; ticks += swap_duration; }
+static void SDL_GL_SwapWindow(SDL_Window *window) { (void)window; ++swap_calls; ticks += swap_duration; }
 static const char *SDL_GetError(void) { return "test refusal"; }
 static void glcap_forget(void) { ++invalidations; }
 
@@ -30,6 +31,7 @@ static bool native_make_current(SDL_Window *window, SDL_GLContext context) {
 static bool native_set_interval(int requested) {
     if (!current) return false;
     ++current->sets;
+    ticks += interval_delay;
     if ((!requested && current->reject_off) || (requested > 0 && current->reject_on) ||
         (requested < 0 && current->reject_adaptive)) return false;
     current->interval = requested;
@@ -75,11 +77,19 @@ uint64_t psx_host_wait_until(uint64_t deadline, uint64_t frequency, uint64_t max
 
 #define CHECK(result) do { if (!(result)) { fprintf(stderr, "failed line %d\n", __LINE__); return 1; } } while (0)
 
+static void delay_before_swap(void *opaque) {
+    ticks += *(const uint64_t *)opaque;
+}
+
 int main(void) {
     psx_present_reset_recovery();
     CHECK(glcap_make_current(s_win, s_ctx) == 0);
     apply_swap_interval();
     CHECK(game.interval == 1 && presenter.sets == 0);
+    uint64_t measured_swap = 0, measured_end = 0;
+    swap_duration = 25;
+    gl_window_swap_timed(&s_game_clock, &measured_end, &measured_swap);
+    CHECK(measured_swap == 25 && measured_end == ticks && psx_present_slow_count() == 0);
     swap_duration = 1500;
     gl_window_swap(&s_game_clock, NULL);
     CHECK(psx_present_slow_count() == 0);
@@ -188,6 +198,33 @@ int main(void) {
     game.reject_adaptive = game.fail_zero_query = 0;
     for (unsigned i = 0; i < SWAP_RETRY_COUNT; ++i) gl_window_swap(&s_game_clock, NULL);
     CHECK(game.interval == -1 && !psx_present_vsync_disabled() && !psx_present_clock_uncertain(PSX_VIDEO_OPENGL));
+    psx_present_reset_recovery();
+    need_restore(&s_game_restore, 1);
+    s_game_restore.retry_after = 1;
+    interval_delay = 10;
+    uint64_t expires = ticks + 5, canceled_end = 0, canceled_swap = 0, submitted = 0, prepare_delay = 0;
+    const unsigned prior_swaps = swap_calls;
+    CHECK(!gl_window_swap_timed_checked(&s_game_clock, &canceled_end, &canceled_swap, expires,
+                                        &submitted, delay_before_swap, &prepare_delay));
+    CHECK(swap_calls == prior_swaps && !canceled_end && !canceled_swap && !submitted && ticks > expires && game.interval == 1);
+    need_restore(&s_game_restore, 1);
+    s_game_restore.retry_after = 1;
+    interval_delay = 2;
+    prepare_delay = 4;
+    expires = ticks + 5;
+    CHECK(!gl_window_swap_timed_checked(&s_game_clock, &canceled_end, &canceled_swap, expires,
+                                        &submitted, delay_before_swap, &prepare_delay));
+    CHECK(swap_calls == prior_swaps && !canceled_end && !canceled_swap && !submitted && ticks > expires);
+    need_restore(&s_game_restore, 1);
+    s_game_restore.retry_after = 1;
+    interval_delay = 2;
+    prepare_delay = 1;
+    expires = ticks + 20;
+    CHECK(gl_window_swap_timed_checked(&s_game_clock, &canceled_end, &canceled_swap, expires,
+                                       &submitted, delay_before_swap, &prepare_delay));
+    CHECK(swap_calls == prior_swaps + 1 && canceled_end == ticks && canceled_swap == swap_duration &&
+          submitted + swap_duration == canceled_end);
+    interval_delay = 0;
     puts("GL and software recovery: PASS");
     return 0;
 }

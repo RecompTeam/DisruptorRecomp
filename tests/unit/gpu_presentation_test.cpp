@@ -1,5 +1,6 @@
 #include "gpu_presentation.h"
 
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -13,6 +14,41 @@ void expect(bool condition, const char *message) {
     if (condition) return;
     ++g_failures;
     if (g_failures <= 20) std::cerr << "FAIL: " << message << '\n';
+}
+
+void test_ao_grid() {
+    const auto full_hd = psx_ao_grid(1920, 1080, 1);
+    expect(full_hd.width == 1920 && full_hd.height == 1080, "Full HD keeps the original AO grid");
+    const auto high = psx_ao_grid(2560, 1440, 1);
+    expect(high.width == 1280 && high.height == 720, "larger images shade one quarter of their display pixels");
+    const auto odd = psx_ao_grid(2559, 1441, 1);
+    expect(odd.width == 1280 && odd.height == 721, "odd viewport sizes round the shading grid up");
+    const auto diagnostic = psx_ao_grid(3840, 2160, 0);
+    expect(diagnostic.width == 3840 && diagnostic.height == 2160, "diagnostics retain a sample at every display pixel");
+    const auto short_view = psx_ao_grid(3840, 800, 1);
+    expect(short_view.width == 3840 && short_view.height == 800, "short views retain their vertical detail");
+}
+
+void test_temporal_target_layout() {
+    PsxTemporalTargetLayout compact{},legacy{},full{};
+    expect(psx_temporal_target_layout(320,240,8,512,1,&compact) &&
+           compact.width_pixels==2560 && compact.visible_rows==1920 && compact.storage_rows==2048,
+           "half-height storage keeps binary UV scaling and a clear guard band");
+    expect(psx_temporal_target_layout(320,240,8,512,0,&legacy) && legacy.storage_rows==4096,
+           "the diagnostic legacy surface retains its old storage height");
+    expect(std::abs(compact.v0*compact.storage_rows-4.0f)<0.001f &&
+           std::abs(compact.v1*compact.storage_rows-1916.0f)<0.001f &&
+           std::abs(legacy.v0*legacy.storage_rows-4.0f)<0.001f &&
+           std::abs(legacy.v1*legacy.storage_rows-1916.0f)<0.001f,
+           "compact and legacy mappings sample the same native pixel centres");
+    expect(psx_temporal_target_layout(320,256,4,512,1,&full) && full.storage_rows==1025,
+           "a visible band reaching the half-height boundary retains one clear guard texel");
+    expect(psx_temporal_target_layout(320,512,4,512,1,&full) && full.storage_rows==2048,
+           "a full-height surface needs no extra guard texel");
+    expect(!psx_temporal_target_layout(INT_MAX,240,8,512,1,&full) &&
+           !psx_temporal_target_layout(320,513,4,512,1,&full) &&
+           !psx_temporal_target_layout(320,240,0,512,1,&full),
+           "invalid and overflowing dimensions are refused before any allocation");
 }
 
 void test_live_display_reserves_a_native_slot() {
@@ -94,27 +130,84 @@ void test_live_display_preserves_endpoints_when_the_source_rate_changes() {
     }
 }
 
-void test_live_display_retimes_only_an_early_quiet_slot() {
+void test_live_display_clock_keeps_slots_and_never_catches_up() {
+    constexpr uint64_t period = 8333, lead = 1500, slack = 1000;
+    expect(psx_live_presentation_next_slot(100000, 100500, 100200, period, lead, slack) == 108333,
+           "small swap jitter leaves the next slot on the original lattice");
+    expect(psx_live_presentation_next_slot(100000, 102100, 102000, period, lead, slack) == 110333,
+           "a late swap moves the next deadline forward by a full interval");
+    expect(psx_live_presentation_next_slot(100000, 121000, 100000, period, lead, slack) == 124999,
+           "empty or missed slots are skipped rather than delivered in a burst");
+    expect(psx_live_presentation_next_slot(100000, 105000, 100000, period, 7000, slack) == 108333,
+           "an incomplete preparation lead starts immediately without dropping a still-future slot");
+    expect(psx_live_presentation_next_slot(0, 105000, 100000, period, lead, slack) == 108333,
+           "a new pair cannot follow a direct swap too closely");
+    expect(!psx_live_presentation_slot_after_swap(104959, 100000, period, slack) &&
+               psx_live_presentation_slot_after_swap(108333, 100000, period, slack),
+           "the recorded 4.96 ms catch-up interval is rejected at 120 FPS");
+}
+
+void test_live_display_prepares_and_retries_inside_the_same_slot() {
+    constexpr uint64_t freq = 1000000, period = 8333;
+    const uint64_t slack = psx_live_presentation_slack(period, freq);
+    expect(slack == 1000 && psx_live_presentation_cost(0, freq) == 1000,
+           "the clock only tolerates a small fraction of a presentation interval");
+    expect(psx_live_presentation_lead(period, 2000, slack) == 3000 &&
+               psx_live_presentation_lead(period, 10000, slack) == period - slack,
+           "preparation lead is bounded even when the optional GPU work grows expensive");
+    expect(psx_live_presentation_retry(100000, 103000, 101500, 500) == 101500,
+           "a predicted capture can wake the presenter before its existing deadline");
+    expect(psx_live_presentation_retry(100000, 103000, 104000, 500) == 0 &&
+               psx_live_presentation_retry(102700, 103000, 0, 500) == 0,
+           "a retry cannot shift an expired slot or steal the next one");
+}
+
+void test_live_display_keeps_a_ready_pairs_endpoint_at_the_next_slot() {
+    constexpr uint64_t period = 8333, source = 16683, lead = 1500, slack = 1000;
     PsxLivePresentation plan{};
-    psx_live_presentation_sample(&plan, 10, 16000, 8000, 1);
-    expect(psx_live_presentation_idle_slot(&plan, 122000, 100000, 11000, 2000, 1000) == 128000,
-           "an early empty slot can follow the recent time a normal capture needs");
-    expect(psx_live_presentation_idle_slot(&plan, 122000, 100000, 22000, 2000, 1000) == 129000,
-           "a late capture does not consume the time reserved for a native frame");
-    expect(psx_live_presentation_idle_slot(&plan, 121100, 100000, 22000, 2000, 1000) == 129000,
-           "an unused slot can be probed just before the next original slot");
-    expect(psx_live_presentation_idle_slot(&plan, 125000, 100000, 9000, 2000, 1000) == 0,
-           "the existing short retry serves a nearly aligned slot");
-    expect(psx_live_presentation_idle_slot(&plan, 116500, 100000, 11000, 2000, 1000) == 0,
-           "retiming cannot consume an entire display interval");
-    psx_live_presentation_sample(&plan, 30, 16000, 10000, 1);
-    expect(psx_live_presentation_idle_slot(&plan, 122000, 100000, 11000, 2000, 1000) == 0,
-           "cadences outside the two-to-one window keep their existing slot clock");
-    for (const uint64_t source : {14999u, 15000u, 17000u, 17001u}) {
-        plan = {};
-        psx_live_presentation_sample(&plan, 1, source, 8000, 1);
-        const bool adjusted = psx_live_presentation_idle_slot(&plan, 122000, 100000, 11000, 2000, 1000) != 0;
-        expect(adjusted == (source == 15000 || source == 17000), "the timing window includes both boundaries");
+    expect(psx_live_presentation_sample(&plan, 1, source, period, 1) == 0.5f,
+           "a complete pair gets its midpoint first");
+    const uint64_t midpoint = 111530;
+    const uint64_t endpoint = psx_live_presentation_next_slot(108333, midpoint, midpoint, period, lead, slack);
+    expect(endpoint == midpoint + period && psx_live_presentation_sample(&plan, 1, source, period, 1) == 1.0f,
+           "a delayed midpoint still holds its native endpoint for a full target interval");
+    psx_live_presentation_shown(&plan, 1, 1.0f);
+    expect(psx_live_presentation_sample(&plan, 2, source, period, 0) == 1.0f,
+           "backpressure drops optional work instead of growing a queue of endpoints");
+}
+
+void test_live_display_rechecks_expiry_after_wait_and_leads_synchronized_swaps() {
+    constexpr uint64_t period = 8333, slack = 1000, deadline = 108333;
+    expect(psx_live_presentation_optional_on_time(107900, deadline + slack),
+           "an optional picture prepared before its slot may wait for it");
+    expect(!psx_live_presentation_optional_on_time(109433, deadline + slack) &&
+               !psx_live_presentation_optional_on_time(deadline + slack, deadline + slack),
+           "an overshooting timer expires the prepared optional picture before swap");
+    expect(psx_live_presentation_swap_target(deadline, 100000, period, slack, 0) == deadline,
+           "immediate and adaptive presentation wait for the target slot");
+    const uint64_t submit = psx_live_presentation_swap_target(deadline, 100000, period, slack, 1);
+    expect(submit == 107333 && submit < deadline &&
+               psx_live_presentation_slot_after_swap(submit, 100000, period, slack),
+           "synchronized presentation submits before the intended 120 Hz vblank without risking a short interval");
+    expect(psx_live_presentation_swap_target(deadline, 100500, period, slack, 1) == 107833,
+           "a late preceding swap limits the synchronized submission lead");
+}
+
+void test_live_display_canceled_optional_reserves_the_endpoint_at_higher_ratios() {
+    constexpr uint64_t period = 8333;
+    for (const unsigned slots : {2u, 3u, 4u}) {
+        const uint64_t source = period * slots;
+        PsxLivePresentation plan{};
+        expect(psx_live_presentation_sample(&plan, 1, source, period, 1) == 1.0f / static_cast<float>(slots),
+               "the first optional phase is available at every display ratio");
+        psx_live_presentation_drop_optional(&plan, 1);
+        expect(psx_live_presentation_sample(&plan, 1, source, period, 1) == 1.0f,
+               "a canceled optional draw reserves the next slot for the native endpoint, even at 4:1");
+        expect(psx_live_presentation_previous_due(&plan, 2, source, period),
+               "a newer published pair still preserves the retained native endpoint after cancellation");
+        psx_live_presentation_shown(&plan, 1, 1.0f);
+        expect(psx_live_presentation_sample(&plan, 2, source, period, 1) == 1.0f / static_cast<float>(slots),
+               "the next complete pair may interpolate again after the endpoint is shown");
     }
 }
 
@@ -228,11 +321,23 @@ void test_pictures_it_can_no_longer_draw_are_missed() {
 }  // namespace
 
 int main() {
+    test_ao_grid();
+    test_temporal_target_layout();
+    expect(psx_live_native_rate_matches(59.94, 60.0) && psx_live_native_rate_matches(59.94, 59.8) &&
+               psx_live_native_rate_matches(50.0, 50.0),
+           "rounded NTSC or PAL target rates match native cadence");
+    expect(!psx_live_native_rate_matches(50.0, 60.0) && !psx_live_native_rate_matches(59.94, 90.0) &&
+               !psx_live_native_rate_matches(59.94, 30.0) && !psx_live_native_rate_matches(59.94, -1.0),
+           "a higher target, lower explicit cap or uncapped target keeps its own presenter");
     test_live_display_reserves_a_native_slot();
     test_live_display_carries_fractional_slots();
     test_live_display_smooths_capture_jitter();
     test_live_display_preserves_endpoints_when_the_source_rate_changes();
-    test_live_display_retimes_only_an_early_quiet_slot();
+    test_live_display_clock_keeps_slots_and_never_catches_up();
+    test_live_display_prepares_and_retries_inside_the_same_slot();
+    test_live_display_keeps_a_ready_pairs_endpoint_at_the_next_slot();
+    test_live_display_rechecks_expiry_after_wait_and_leads_synchronized_swaps();
+    test_live_display_canceled_optional_reserves_the_endpoint_at_higher_ratios();
     test_the_log_numbers_pictures_from_its_start();
     test_a_full_log_counts_the_lost_and_keeps_numbering();
     test_a_frame_is_named_by_its_vblank();

@@ -6,6 +6,7 @@
 #include "gpu_ddgi.h"
 #include "gpu.h"
 #include "gpu_render.h"
+#include "gpu_world_texel.h"
 #include "gte_precision.h"
 #include "mod_plugins.h"
 
@@ -23,6 +24,8 @@ constexpr uint32_t kCameraHeight = 0x800775D0u; /* in eighths of the vertices' u
 constexpr uint32_t kCameraZ = 0x800775C8u;     /* a vertex the GTE gets is world z less this */
 constexpr uint32_t kMission = 0x80071354u;     /* gp+0x208 */
 constexpr uint32_t kLoadedMission = 0x80071518u;
+constexpr uint32_t kTextureTable = 0x8007162Cu;
+constexpr uint32_t kTextureCount = 0x800717B4u;
 
 constexpr float kFactoryFence[][2]{{-27904.0f, 21760.0f}, {-15104.0f, 21760.0f}, {-15104.0f, 86208.0f}};
 
@@ -34,7 +37,7 @@ constexpr GpuDdgiSkyLight kRooftopsSun{132.0f, 26.0f, {0.96f, 0.98f, 1.0f}, 0.80
 constexpr GpuDdgiSkyLight kJupiterSun{26.2376f, 45.6823f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1, nullptr, 0};
 constexpr GpuDdgiSkyLight kTritonMoon{328.0f, 18.0f, {0.46f, 0.66f, 1.0f}, 0.40f, 0.10f, 1.15f, 0.28f, 1, nullptr, 0};
 constexpr GpuDdgiSkyLight kMissionSixSun{48.63f, 32.26f, {1.0f, 0.83f, 0.57f}, 0.62f, 0.55f, 1.8f, 0.0f, 1, nullptr, 0};
-constexpr GpuDdgiSkyLight kPrisonMoon{132.0f, 16.0f, {0.54f, 0.61f, 0.92f}, 0.32f, 0.10f, 1.6f, 0.18f, 1, nullptr, 0};
+constexpr GpuDdgiSkyLight kPrisonMoon{132.0f, 41.0f, {0.54f, 0.61f, 0.92f}, 0.32f, 0.10f, 1.6f, 0.18f, 1, nullptr, 0};
 
 const GpuDdgiSkyLight *sky_light(int mission) {
     switch (mission) {
@@ -57,12 +60,27 @@ void camera_offset(int32_t offset[3]) {
 }
 
 extern "C" int disruptor_draw_band_top(uint32_t context);
+extern "C" void disruptor_note_draw_pose(int top, uint32_t sequence);
+
+bool flow_layout(uint32_t first, int mission) {
+    const uint32_t table = psx_mod_read_word(kTextureTable), count = psx_mod_read_word(kTextureCount);
+    const uint32_t tiles = mission == 9 ? 9u : 4u;
+    const uint32_t end = first + tiles;
+    if (count < end || count > 1024u || (table & 3u) || table < 0x80000000u || table > 0x80200000u - end * 8u)
+        return false;
+    uint32_t words[18];
+    for (uint32_t index = 0; index < 2u * tiles; ++index)
+        words[index] = psx_mod_read_word(table + first * 8u + index * 4u);
+    return (mission == 9 ? psx_io_lava_layout(words) : psx_flow_layout(words, mission)) != 0;
+}
 
 void world_draw(CPUState *cpu, uint32_t) {
     gpu_temporal_sprites_begin_frame();
     gte_pose_begin();
+    const int band = cpu ? disruptor_draw_band_top(cpu->gpr[4]) : -1;
+    disruptor_note_draw_pose(band, gte_pose_current_sequence());
     if (disruptor::impact_indicator::enabled())
-        disruptor::impact_indicator::begin_pose(gte_pose_current_sequence(), cpu ? disruptor_draw_band_top(cpu->gpr[4]) : -1);
+        disruptor::impact_indicator::begin_pose(gte_pose_current_sequence(), band);
     const uint8_t mission = psx_mod_read_byte(kMission);
     const uint8_t loaded_mission = psx_mod_read_byte(kLoadedMission);
     const bool loaded = mission == loaded_mission;
@@ -71,9 +89,12 @@ void world_draw(CPUState *cpu, uint32_t) {
     if (gauntlet) camera_offset(eye);
     disruptor::archive_terminal::update(gauntlet, eye);
     const bool factory = mission == 2u && loaded;
-    const int material_mission = factory || mission == 13u ? mission : 0;
+    const bool dream = mission == 11u && loaded_mission == 12u && flow_layout(104u, 12);
+    const bool mars = mission == 6u && loaded && flow_layout(150u, 6);
+    const bool io = mission == 8u && loaded_mission == 9u && flow_layout(0u, 9);
+    const int material_mission = dream ? 12 : io ? 9 : (factory || mars || mission == 13u ? mission : 0);
     gl_renderer_set_level_materials(material_mission,
-                                    factory ? psx_mod_read_word(disruptor::stock_frames::kTicks) : 0u);
+                                    factory || dream || mars || io ? psx_mod_read_word(disruptor::stock_frames::kTicks) : 0u);
     gl_renderer_set_ddgi_mission(loaded_mission);
     /* A light authored to the panorama sits over the baked lights, so it takes no part in their fit. */
     const GpuDdgiSkyLight *profile = sky_light(loaded_mission);

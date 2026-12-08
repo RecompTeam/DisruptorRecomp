@@ -247,6 +247,34 @@ void test_the_game_says_a_list_opens() {
     psx_ws_hud_widgets_list_end(&hud);
 }
 
+void test_lighting_can_read_panel_ownership_without_changing_the_widgets() {
+    PsxWsHudWidgets hud = game();
+    hud.widgets[1] = {232, 10, 298, 170, 320, 0};
+    hud.count = 2;
+    psx_ws_hud_widgets_frame(&hud);
+    psx_ws_hud_widgets_list(&hud, kTable);
+    psx_ws_hud_widgets_node(&hud, kHudNode);
+    expect(psx_ws_hud_widgets_owns(&hud, 28, 167, 120, 181, 0) && !hud.shown,
+           "lighting may identify a panel in the actual HUD layer without marking it shown for the renderer");
+    expect(psx_ws_hud_widgets_owns(&hud, 28, 167, 120, 181, 0) &&
+               psx_ws_hud_widgets_owns(&hud, 120, 167, 126, 181, 1),
+           "the exact green weapon-list band and right cap from the reported flash trace belong to the panel");
+    expect(!psx_ws_hud_widgets_owns(&hud, 140, 130, 180, 195, 0),
+           "a genuine centre muzzle picture remains outside the panel boxes");
+    expect(psx_ws_hud_widgets_owns(&hud, 234, 147, 240, 161, 1) &&
+               psx_ws_hud_widgets_owns(&hud, 240, 122, 264, 146, 1),
+           "the green frame and the icon of the psionics panel also belong to the HUD layer");
+    expect(takes(hud, kPanel[7], true), "the existing geometry transform marks the shown weapon widget");
+    psx_ws_hud_widgets_node(&hud, kWorldNode);
+    expect(!psx_ws_hud_widgets_owns(&hud, 28, 167, 120, 181, 0) &&
+               psx_ws_hud_widgets_owns(&hud, 32, 170, 95, 181, 1) &&
+               !psx_ws_hud_widgets_owns(&hud, 234, 147, 240, 161, 1),
+           "a polygon from the world is not the panel, while its separately printed name is");
+    psx_ws_hud_widgets_frame(&hud);
+    expect(!psx_ws_hud_widgets_owns(&hud, 28, 167, 120, 181, 0) && !hud.shown,
+           "closing the lists cannot carry their ownership into the next draw area");
+}
+
 void test_what_does_not_show_a_widget() {
     PsxWsHudWidgets hud = game();
     psx_ws_hud_widgets_frame(&hud);
@@ -399,6 +427,7 @@ int main() {
     test_a_frame_with_the_list_open();
     test_the_next_frame_starts_from_nothing();
     test_the_game_says_a_list_opens();
+    test_lighting_can_read_panel_ownership_without_changing_the_widgets();
     test_what_does_not_show_a_widget();
     test_the_table_word_may_run_ahead();
     test_several_widgets_and_layers();

@@ -1,5 +1,6 @@
 #include "cpu_state.h"
 #include "gte_precision.h"
+#include "gpu.h"
 #include "gpu_ddgi.h"
 #include "gpu_temporal_sprite.h"
 
@@ -21,6 +22,7 @@ namespace {
 struct Note {
     std::uint32_t packet;
     std::int32_t depth;
+    int base_actor;
 };
 
 struct Placed {
@@ -98,13 +100,15 @@ void expect(bool condition, const char *message) {
 
 }  // namespace
 
-extern "C" void gpu_temporal_note_sprite(CPUState *, std::uint32_t packet, std::int32_t depth) {
-    g_notes.push_back({packet, depth});
+extern "C" void gpu_temporal_note_sprite(CPUState *, std::uint32_t packet, std::int32_t depth, int base_actor) {
+    g_notes.push_back({packet, depth, base_actor});
 }
 
 extern "C" void gpu_temporal_pose_sprite(std::uint32_t, const float[4], std::uint32_t) {}
 
 extern "C" void gpu_temporal_effect_sprite(std::uint32_t) {}
+extern "C" void gpu_temporal_blast_sprite(std::uint32_t, GpuBlastAnimation, float) {}
+extern "C" int psx_netplay_active(void) { return 0; }
 
 std::vector<std::pair<std::uint32_t, float>> g_lights;
 
@@ -237,6 +241,7 @@ void test_every_funnel_hands_its_depth_over() {
             depth += 37;
             project(cpu, funnel, depth);
             disruptor_sprite_depth_packet(&cpu, site, kPacket + static_cast<std::uint32_t>(depth));
+            expect(g_notes.size() == 1 && g_notes[0].base_actor == 0, "a non-deferred sprite is not a base actor");
             expect(noted_once(kPacket + static_cast<std::uint32_t>(depth), depth * kUnits),
                    "a funnel's packet carries the depth of its own projection in GTE units");
             disruptor_sprite_depth_packet(&cpu, site, kPacket);
@@ -733,6 +738,8 @@ void test_a_sprite_keeps_its_size_before_the_cut() {
         fourth_actor(cpu, 0u, 5u, 3u);
         put(kActor + 0x3Au, 7u, 1);
         deferred(cpu);
+        expect(g_notes.size() == 1 && g_notes[0].base_actor == 1,
+               "an actor whose corrected shape is unavailable remains a base actor for lighting");
         expect(unsized(), "a picture taken without the actor's turn is another picture");
         fourth_actor(cpu, 0u, 5u, 3u);
         cpu.gpr[18] = 112u;

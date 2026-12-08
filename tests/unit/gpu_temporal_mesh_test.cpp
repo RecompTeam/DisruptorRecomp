@@ -1,4 +1,6 @@
 #include "gpu_temporal_mesh.h"
+#include "gpu_near_face.h"
+#include "gte_pose.h"
 
 #include <algorithm>
 #include <array>
@@ -20,6 +22,20 @@ void expect(bool condition, const char *message) {
     std::cerr << "FAIL: " << message << '\n';
 }
 
+void camera_turn_stays_inside_stable_projection() {
+    expect(gpu_temporal_yaw_interval_safe(250.0, 2.0, 320.0, 96.0),
+           "a short turn across yaw wrap still gets in-between frames");
+    expect(gpu_temporal_yaw_interval_safe(100.0, 100.0, 640.0, 96.0),
+           "a stationary wide camera keeps the interpolation path");
+    expect(gpu_temporal_yaw_interval_safe(0.0, 20.0, 320.0, 160.0) &&
+           !gpu_temporal_yaw_interval_safe(0.0, 20.0, 320.0, 96.0),
+           "a wider source frustum needs a more conservative turn limit");
+    expect(!gpu_temporal_yaw_interval_safe(173.0, 203.0, 320.0, 96.0) &&
+           !gpu_temporal_yaw_interval_safe(100.0, 38.0, 320.0, 96.0) &&
+           !gpu_temporal_yaw_interval_safe(38.0, 102.0, 320.0, 96.0),
+           "fast turns from the Io capture cannot safely reconstruct the intermediate view");
+}
+
 GpuTemporalTriangle first_triangle(float offset = 0.0f) {
     GpuTemporalTriangle t{};
     t.material = 1;
@@ -29,6 +45,21 @@ GpuTemporalTriangle first_triangle(float offset = 0.0f) {
     t.depth[0] = 100; t.depth[1] = 200; t.depth[2] = 150;
     t.q[0] = 1; t.q[1] = 0.5f; t.q[2] = 100.0f / 150.0f;
     return t;
+}
+
+void supplemental_faces_do_not_advance_the_overlay_boundary() {
+    std::array<GpuTemporalTriangle, 6> faces{};
+    faces[0] = first_triangle();
+    faces[1].world = 1;  // A signed ordinary near face need not have positive corner depths.
+    faces[4].world = faces[5].world = 1;
+    expect(gpu_temporal_last_ordinary_world(faces.data(), 4, 2, 1) == -1 &&
+               gpu_temporal_last_ordinary_world(faces.data(), 4, 2, 2) == -1,
+           "late supplemental world faces cannot move the HUD depth boundary");
+    expect(gpu_temporal_last_ordinary_world(faces.data(), 2, 2, 0) == -1 &&
+               gpu_temporal_last_ordinary_world(faces.data(), 0, 2, 0) == 1,
+           "the preceding ordinary world command retains even a signed near face as its boundary");
+    expect(gpu_temporal_last_ordinary_world(faces.data(), 4, 2, 0) == 5,
+           "a genuinely later ordinary world face still changes the ordering boundary");
 }
 
 GpuTemporalTriangle second_triangle() {
@@ -440,6 +471,62 @@ Scene room(const View &view, double focal = 256.0) {
     return scene;
 }
 
+void stationary_camera_keeps_exact_pixels() {
+    GteCameraPose first_pose{},second_pose{};
+    first_pose.sequence=1;second_pose.sequence=2;
+    expect(gte_pose_same_projection(&first_pose,&second_pose),"draw sequence is not part of the actual pose");
+    ++second_pose.translation[1];
+    expect(!gte_pose_same_projection(&first_pose,&second_pose),"different translation cannot be reused");
+    second_pose=first_pose;second_pose.sequence=0;
+    expect(!gte_pose_same_projection(&first_pose,&second_pose),"an absent pose cannot authorize a cached raster");
+    const Scene still = room(View{0.0, {0, 0, 0}});
+    std::vector<GpuTemporalTriangle> from(still.current.size());
+    GpuTemporalMeshStats stats{};
+    GpuTemporalCamera camera{};
+    const int motion = gpu_temporal_mesh_prepare_scene(still.previous.data(), still.faces(), still.current.data(), still.faces(),
+                                    still.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr,
+                                    &camera, nullptr, nullptr);
+    expect(camera.stationary && camera.scale == 1.0, "unchanged exact model anchors prove the stationary camera");
+    expect(motion == 0, "a unit homogeneous weight is not a reason to redraw the stationary world");
+    for (int face = 0; face < still.faces(); ++face) {
+        GpuTemporalTriangle first{}, last{};
+        gpu_temporal_lerp(&from[face], &still.current[face], 0.25f, &first);
+        gpu_temporal_lerp(&from[face], &still.current[face], 0.75f, &last);
+        for (int vertex = 0; vertex < 3; ++vertex)
+            expect(first.x[vertex] == last.x[vertex] && first.y[vertex] == last.y[vertex] &&
+                       first.x[vertex] == still.current[face].x[vertex] && first.y[vertex] == still.current[face].y[vertex] &&
+                       gpu_temporal_lerp_depth(&still.current[face], &first, vertex) == still.current[face].depth[vertex],
+                   "stationary world corners stay at the same position and depth at every phase");
+    }
+
+    Scene moving = room(View{0.000001, {0, 0, 0}});
+    from.resize(moving.current.size());
+    const int turn_motion = gpu_temporal_mesh_prepare_scene_with_pose(
+        moving.previous.data(), moving.faces(), moving.current.data(), moving.faces(),
+        moving.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 0, 1.0f);
+    expect(!camera.stationary && camera.inliers > 0 && turn_motion>0,
+           "a real subpixel turn is not rounded without an authoritative stationary pose");
+
+    Scene plane(View{0.0, {0, 0, 0}});
+    add_floor(plane);
+    from.resize(plane.current.size());
+    camera = {};
+    gpu_temporal_mesh_prepare_scene(plane.previous.data(), plane.faces(), plane.current.data(), plane.faces(),
+                                    plane.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr,
+                                    &camera, nullptr, nullptr);
+    expect(!camera.stationary, "one plane does not establish the stationary projective model");
+
+    Scene actor = room(View{0.0, {0, 0, 0}});
+    actor.add_quad({-100, -50, 800}, {0, -50, 800}, {0, 50, 800}, {-100, 50, 800}, 900, {5, 0, 0});
+    actor.add_quad({0, -50, 800}, {100, -50, 800}, {100, 50, 800}, {0, 50, 800}, 901, {5, 0, 0});
+    from.resize(actor.current.size());
+    camera = {};
+    const int actor_motion = gpu_temporal_mesh_prepare_scene_with_pose(
+        actor.previous.data(), static_cast<int>(actor.previous.size()), actor.current.data(), actor.faces(),
+        actor.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 1, 1.0f/2048.0f);
+    expect(camera.stationary && actor_motion > 0, "a fixed camera does not suppress real moving geometry");
+}
+
 void twins_move_the_static_world() {
     Scene scene = room(kStep);
     std::fill(scene.matches.begin(), scene.matches.end(), -1);
@@ -718,6 +805,63 @@ void look_alikes_and_moving_objects() {
            "a tile that came into view where its neighbour stood is taken for a rider");
 }
 
+void near_faces_carry_shared_corners() {
+    {
+        std::array<GpuTemporalTriangle, 2> current{first_triangle(), second_triangle()}, from{};
+        const auto previous = translated(current[0], -4.0f);
+        const std::array<int, 2> matches{0, -1};
+        std::fill(std::begin(current[1].q), std::end(current[1].q), -1.0f);
+        gpu_temporal_mesh_prepare(&previous, 1, current.data(), 2, matches.data(), from.data(), nullptr);
+        expect(from[1].near_shared == 0 && from[0].x[1] == current[0].x[1] &&
+            from[0].x[2] == current[0].x[2], "without a fitted camera the signed-w face and its shared corners stay held");
+    }
+    Scene scene = room(kStep);
+    const int ordinary = scene.faces();
+    const Point a{-90, -60, 740}, b{90, -60, 740}, c{90, 20, 700}, d{-90, 20, 700};
+    scene.add_face({a, b, c}, 901);
+    scene.add_face({a, c, d}, 902);
+    const int near = scene.faces();
+    scene.add_face({c, b, Point{160, 10, 64}}, 903);
+    scene.current[near].modelled = 0;
+    std::fill(std::begin(scene.current[near].q), std::end(scene.current[near].q), -1.0f);
+    const int old_near = scene.matches[near];
+    if (old_near >= 0) {
+        scene.previous[old_near].modelled = 0;
+        std::fill(std::begin(scene.previous[old_near].q), std::end(scene.previous[old_near].q), -1.0f);
+    }
+    const int old_first = scene.matches[ordinary], old_second = scene.matches[ordinary + 1];
+    std::fill(scene.matches.begin(), scene.matches.end(), -1);
+    for (int dynamic = 0; dynamic < 2; ++dynamic) {
+        if (dynamic) {
+            scene.previous[old_first].x[2] += 6.0f;
+            scene.previous[old_second].x[1] += 6.0f;
+        }
+        std::vector<GpuTemporalTriangle> from;
+        GpuTemporalMeshStats stats{};
+        scene.prepare(from, stats);
+        expect(stats.camera_inliers >= GPU_TEMPORAL_CAMERA_MIN_INLIERS, "the rest of the room proves camera motion");
+        expect(from[ordinary].w[2] == from[ordinary + 1].w[1] &&
+            from[ordinary].x[2] == from[ordinary + 1].x[1] &&
+            from[ordinary].y[2] == from[ordinary + 1].y[1], "both ordinary faces have one shared corner path");
+        double nx = 0, ny = 0, weight = 0;
+        expect(gpu_temporal_near_share(&from[near], 0, &nx, &ny, &weight) &&
+            !gpu_temporal_near_share(&from[near], 2, &nx, &ny, &weight),
+            "only corners shared with ordinary geometry borrow the mesh path");
+        const float previous_x = from[ordinary].w[2] == 0.0f ? from[ordinary].x[2] : from[ordinary].x[2] / from[ordinary].w[2];
+        expect(std::abs(previous_x - scene.previous[old_first].x[2]) < 0.05,
+            "a consistent dynamic vote is preserved as well as the fitted camera motion");
+        for (float alpha : {0.25f, 0.5f, 0.75f}) {
+            GpuTemporalTriangle out{};
+            gpu_temporal_lerp(&from[ordinary], &scene.current[ordinary], alpha, &out);
+            float place[3] = {scene.current[near].x[0], scene.current[near].y[0], scene.current[near].depth[0]};
+            psx_near_between(nx, ny, weight, alpha, place);
+            expect(std::abs(place[0] - out.x[2]) < 0.0001f && std::abs(place[1] - out.y[2]) < 0.0001f &&
+                std::abs(place[2] - gpu_temporal_lerp_depth(&scene.current[ordinary], &out, 2)) < 0.0001f,
+                "signed-w and ordinary interpolation agree at their shared point");
+        }
+    }
+}
+
 void fast_turn_keeps_lines_straight() {
     Scene scene = room(kFlick);
     /* A long floor edge with a corner of the next face in its middle, and a face that was behind the viewer. */
@@ -761,7 +905,8 @@ struct Departure {
     int kept = 0, left = 0;
 
     /* `depth` replaces the depths the dropped face had in the previous frame, where it is not negative. */
-    explicit Departure(const View &view, double focal = 256.0, std::array<float, 3> depth = {-1.0f, -1.0f, -1.0f})
+    explicit Departure(const View &view, double focal = 256.0, std::array<float, 3> depth = {-1.0f, -1.0f, -1.0f},
+                       GpuTemporalMeshWorkspace *workspace = nullptr)
         : scene(room(view, focal)) {
         kept = scene.faces();
         gone = {Point{-100, -50, 800}, Point{100, 50, 800}, Point{-100, 50, 800}};
@@ -781,9 +926,34 @@ struct Departure {
         departed.assign(before, 0);
         gpu_temporal_mesh_prepare_scene(scene.previous.data(), before, scene.current.data(), scene.faces(),
                                         scene.matches.data(), from.data(), &stats, start.data(), to.data(),
-                                        departed.data(), &camera, nullptr, nullptr);
+                                        departed.data(), &camera, workspace, nullptr);
     }
 };
+
+void scratch_reuse_keeps_each_scenes_geometry() {
+    GpuTemporalMeshWorkspace workspace{};
+    const Departure first(kStride, 256.0, {-1.0f, -1.0f, -1.0f}, &workspace);
+    const size_t camera_capacity = workspace.camera_samples.capacity;
+    const Departure reused(kStep, 256.0, {-1.0f, -1.0f, -1.0f}, &workspace), fresh(kStep);
+    const auto same = [](const std::vector<GpuTemporalTriangle>& left, const std::vector<GpuTemporalTriangle>& right) {
+        if (left.size() != right.size()) return false;
+        for (size_t index = 0; index < left.size(); ++index) {
+            for (int vertex = 0; vertex < 3; ++vertex) {
+                const auto& a = left[index]; const auto& b = right[index];
+                if (a.x[vertex] != b.x[vertex] || a.y[vertex] != b.y[vertex] || a.w[vertex] != b.w[vertex] ||
+                    a.q[vertex] != b.q[vertex] || a.depth[vertex] != b.depth[vertex]) return false;
+            }
+        }
+        return true;
+    };
+    expect(camera_capacity > 0 && workspace.camera_samples.capacity >= camera_capacity &&
+               reused.departed == fresh.departed && same(reused.from, fresh.from) && same(reused.start, fresh.start) &&
+               same(reused.to, fresh.to),
+           "a reused camera, index and corner workspace rebuilds the new scene rather than keeping stale geometry");
+    gpu_temporal_mesh_workspace_release(&workspace);
+    expect(!workspace.nodes && !workspace.camera_samples.data && !workspace.face_tables[0].data && !workspace.corner_table.data,
+           "releasing the workspace releases every owned scratch buffer");
+}
 
 void departed_faces_meet_their_neighbours() {
     Departure d(kStride);
@@ -1382,14 +1552,19 @@ void the_sort_answers_as_a_stable_comparison() {
 } // namespace
 
 int main() {
+    stationary_camera_keeps_exact_pixels();
+    camera_turn_stays_inside_stable_projection();
+    supplemental_faces_do_not_advance_the_overlay_boundary();
     the_sort_answers_as_a_stable_comparison();
     the_face_index_answers_as_the_scan();
     twins_move_the_static_world();
     twins_keep_fading_world_faces();
     full_twins_keep_priority_over_fog();
     look_alikes_and_moving_objects();
+    near_faces_carry_shared_corners();
     fast_turn_keeps_lines_straight();
     departed_faces_meet_their_neighbours();
+    scratch_reuse_keeps_each_scenes_geometry();
     departed_face_keeps_a_corner_without_depth();
     whip_turn_past_the_screen_edge();
     facing_and_camera_bounds();

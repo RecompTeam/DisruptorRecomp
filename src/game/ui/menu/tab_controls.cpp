@@ -59,12 +59,6 @@ void draw_controls_tab() {
     if (!turned) ImGui::EndDisabled();
     ImGui::Unindent();
 
-    bool wheel_switching = disruptor_mouse_wheel_switching_enabled() != 0;
-    if (option_toggle("disruptor.mouse_wheel_switching", &wheel_switching)) {
-        disruptor_mouse_wheel_switching_set_enabled(wheel_switching ? 1 : 0);
-        mark("disruptor.mouse_wheel_switching", wheel_switching ? 1 : 0);
-    }
-
     const bool can_look = applies("disruptor.vertical_look");
     if (!can_look) ImGui::BeginDisabled();
     bool vertical_look = disruptor_mouse_vertical_look_enabled() != 0;
@@ -104,6 +98,14 @@ void draw_controls_tab() {
     }
     if (!own_speed) ImGui::EndDisabled();
 
+    const bool tilted = looking && disruptor_mouse_vertical_pitch() != 0.0;
+    if (!tilted) ImGui::BeginDisabled();
+    if (ImGui::Button("Recenter vertical view"))
+        disruptor_mouse_recenter_vertical();
+    if (!tilted) ImGui::EndDisabled();
+    ImGui::Unindent();
+
+    ImGui::SeparatorText("Aiming");
     const bool aiming = applies("disruptor.auto_aim");
     if (!aiming) ImGui::BeginDisabled();
     bool auto_aim = disruptor_mouse_auto_aim() != 0;
@@ -146,15 +148,32 @@ void draw_controls_tab() {
         impact_indicator::set_enabled(impact);
         mark("disruptor.impact_indicator", impact ? 1 : 0);
     }
-    ImGui::Unindent();
     if (!styled) ImGui::EndDisabled();
-
-    const bool tilted = looking && disruptor_mouse_vertical_pitch() != 0.0;
-    if (!tilted) ImGui::BeginDisabled();
-    if (ImGui::Button("Recenter vertical view"))
-        disruptor_mouse_recenter_vertical();
-    if (!tilted) ImGui::EndDisabled();
+    ImGui::Indent();
+    const bool impact_styled = applies("disruptor.impact_size") && applies("disruptor.impact_colour") &&
+                               applies("disruptor.impact_opacity");
+    if (!impact_styled) ImGui::BeginDisabled();
+    int marker_size = impact_size(), marker_colour = impact_colour(), marker_opacity = impact_opacity();
+    ImGui::SetNextItemWidth(260.0f);
+    const bool marker_sized = option_slider("disruptor.impact_size", &marker_size);
+    if (marker_sized) mark("disruptor.impact_size", marker_size);
+    ImGui::SetNextItemWidth(220.0f);
+    const bool marker_coloured = option_list("disruptor.impact_colour", &marker_colour);
+    if (marker_coloured) mark("disruptor.impact_colour", marker_colour);
+    ImGui::SetNextItemWidth(260.0f);
+    const bool marker_faded = option_slider("disruptor.impact_opacity", &marker_opacity);
+    if (marker_faded) mark("disruptor.impact_opacity", marker_opacity);
+    if (marker_sized || marker_coloured || marker_faded) set_impact_style(marker_size, marker_colour, marker_opacity);
+    if (!impact_styled) ImGui::EndDisabled();
     ImGui::Unindent();
+    ImGui::Unindent();
+
+    ImGui::SeparatorText("Weapons and psionics");
+    bool wheel_switching = disruptor_mouse_wheel_switching_enabled() != 0;
+    if (option_toggle("disruptor.mouse_wheel_switching", &wheel_switching)) {
+        disruptor_mouse_wheel_switching_set_enabled(wheel_switching ? 1 : 0);
+        mark("disruptor.mouse_wheel_switching", wheel_switching ? 1 : 0);
+    }
 
     ImGui::SeparatorText("Gamepad");
     if (const char* pad = psx_input_pad_name(0)) ImGui::TextColored(ImVec4(0.35f, 0.90f, 0.45f, 1.0f), "Gamepad in use: %s", pad);

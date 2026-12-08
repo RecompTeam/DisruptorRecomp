@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,6 +18,13 @@ typedef struct GteCameraPose {
     uint16_t focal;
     uint32_t sequence; /* 0: no pose */
 } GteCameraPose;
+static inline int gte_pose_same_projection(const GteCameraPose *a, const GteCameraPose *b) {
+    return a->sequence && b->sequence && a->centre_x16 == b->centre_x16 && a->centre_y16 == b->centre_y16 &&
+           a->squash_num == b->squash_num && a->squash_den == b->squash_den && a->focal == b->focal &&
+           !memcmp(a->rotation, b->rotation, sizeof a->rotation) &&
+           !memcmp(a->translation, b->translation, sizeof a->translation) &&
+           !memcmp(a->offset, b->offset, sizeof a->offset);
+}
 void gte_pose_begin(void);
 uint32_t gte_pose_current_sequence(void);
 void gte_set_pose_offset_reader(void (*reader)(int32_t offset[3]));

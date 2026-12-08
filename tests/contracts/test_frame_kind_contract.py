@@ -159,9 +159,11 @@ require(
     "            gr_copy_rect(src_x, src_y, dst_x, dst_y, w, h);\n"
     "            const int copied = psx_ws_frame_kinds_copied(&ws_frame_kinds, (uint32_t)src_x, (uint32_t)src_y, (uint32_t)dst_x, (uint32_t)dst_y,\n"
     "                                                         (uint32_t)w, (uint32_t)h, (uint32_t)ws_disp_w(), (uint32_t)ws_disp_h());\n"
-    "            if (copied == 1 && src_x + w <= 0x400 && dst_x + w <= 0x400 && src_y + h <= 0x200 && dst_y + h <= 0x200)\n"
-    "                gr_wide_copy_frame(src_x, src_y, dst_x, dst_y, h);\n"
-    "            if (copied == 2)\n"
+    "            if (copied == 1 && src_x + w <= 0x400 && dst_x + w <= 0x400 && src_y + h <= 0x200 && dst_y + h <= 0x200) {\n"
+    "                const int mirror_copied = gr_wide_copy_frame(src_x, src_y, dst_x, dst_y, h);\n"
+    in gpu
+    and "psx_camera_frame_copy(&s_geometry_camera_frame, src_x, src_y, dst_x, dst_y, mirror_copied);" in gpu
+    and "            if (copied == 2)\n"
     "                gr_wide_copy_rows((int)psx_ws_frame_kinds_holder(&ws_frame_kinds, (uint32_t)dst_x, (uint32_t)dst_y, (uint32_t)w, (uint32_t)h,\n"
     "                                                                  (uint32_t)ws_disp_w(), (uint32_t)ws_disp_h())->x,\n"
     "                                  src_x, src_y, dst_x, dst_y, w, h);\n            break;\n"
@@ -175,28 +177,55 @@ require(
 )
 render = read("psxrecomp/runtime/src/gpu_render.c")
 gl = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
-wide_copy = body(gl, "static void glb_wide_copy_frame(")
+wide_copy = body(gl, "static int glb_wide_copy_frame(")
+wide_retire = body(gl, "static void wide_view_forget_base(")
+wide_clear = body(gl, "static void glb_wide_clear_view(")
 require(
-    "    if (g_b->wide_copy_frame) g_b->wide_copy_frame(src_base_x, src_y, dst_base_x, dst_y, h);\n" in render
+    wide_retire.index("flush_flat_batch();")
+    < wide_retire.index("flush_tex_batch();")
+    < wide_retire.index("psx_camera_present_forget(s_wide_view[i], y, h);")
+    < wide_retire.index("cloud_bands_changed();")
+    and wide_clear.index("wide_view_forget_base(base_x, y, h);") < wide_clear.index("temporal_begin(")
+    and wide_copy.index("wide_view_forget_base(dst_base_x, dst_y, h);")
+    < wide_copy.index("temporal_invalidate_surface(to);"),
+    "a pending textured batch still sees the previous camera and atmosphere when an overlapping clear or copy retires "
+    "only part of its band",
+)
+require(
+    "    return g_b->wide_copy_frame ? g_b->wide_copy_frame(src_base_x, src_y, dst_base_x, dst_y, h) : 0;\n" in render
     and "    .wide_copy_frame = glb_wide_copy_frame,\n" in gl
     and "!s_raster_ok || g_wide_w <= 0 || s_mask_check || s_mask_set || h <= 0" in wide_copy
-    and "(from == to && src_y < dst_y + h && dst_y < src_y + h)) return;" in wide_copy
+    and "(from == to && src_y < dst_y + h && dst_y < src_y + h)) return 0;" in wide_copy
     and "        if (s_wide_fbo[i] && s_wide_base[i] == src_base_x) from = s_wide_fbo[i];\n" in wide_copy
     and "wide_fbo_for(src_base_x)" not in wide_copy
     and wide_copy.index("temporal_invalidate_surface(to);")
     < wide_copy.index("    const GLuint target = wide_drawn(to);")
-    < wide_copy.index("    if (!wide_resolved(from, src_y, h)) return;\n")
+    < wide_copy.index("    if (!wide_resolved(from, src_y, h) || !wide_transfer_ready()) {")
     < wide_copy.index(
         "    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, from);\n    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, target);\n"
         "    glDisable(GL_SCISSOR_TEST);\n"
         "    p_glBlitFramebuffer(0, src_y * s_scale, w, (src_y + h) * s_scale, 0, dst_y * s_scale, w, (dst_y + h) * s_scale,\n"
     )
-    and wide_copy.count("p_glBindFramebuffer(") == 3
+    and wide_copy.count("p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, from)") == 1
+    and wide_copy.count("p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, target)") == 1
+    and wide_copy.count("p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);") == 2
     and wide_copy.count("wide_drawn(") == 1
-    and "GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);" in wide_copy,
+    and "GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);" in wide_copy
+    and "const int copied = wide_transfer_succeeded() && surface >= 0;" in wide_copy
+    and "psx_camera_present_store(s_wide_view[surface], pose);" in wide_copy
+    and "wide_view_forget_base(dst_base_x, dst_y, h);" in wide_copy
+    and "psx_camera_present_forget(s_wide_view[i], y, h);" in body(gl, "static void wide_view_forget_base(")
+    and "return binding;" in wide_copy,
     "a frame copied whole takes the wide surface's rows with it: read where the source's twin was resolved, written through "
     "the destination's twin, colour, depth and mask bits, never over its own rows, never under a mask test, and the "
     "in-between presenter drops what it built from the rows drawn before",
+)
+copy_thread = body(read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc"), "static int rtb_wide_copy_frame(")
+require(
+    'GL_RT_SYNC("wide_copy_frame");' in copy_thread
+    and "return glb_wide_copy_frame(src_base_x, src_y, dst_base_x, dst_y, h);" in copy_thread
+    and "RTH_REC" not in copy_thread,
+    "only the rare whole-frame copy must wait for the actual mirror transfer before publishing camera metadata",
 )
 wide_rows = body(gl, "static void glb_wide_copy_rows(")
 require(
@@ -208,7 +237,7 @@ require(
     in wide_rows
     and wide_rows.index("    temporal_invalidate_surface(fbo);\n")
     < wide_rows.index("    wide_drawn(fbo);")
-    < wide_rows.index("    if (!wide_resolved(fbo, src_y, h)) return;\n")
+    < wide_rows.index("    if (!ensure_scratch_target(g_wide_w * s_scale, VRAM_H * s_scale) || !wide_resolved(fbo, src_y, h)) return;\n")
     < wide_rows.index("    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);\n")
     < wide_rows.index("    const GLuint target = wide_drawn(fbo);")
     < wide_rows.index("    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, target);\n")

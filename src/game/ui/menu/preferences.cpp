@@ -390,6 +390,7 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
     if (settings.has_auto_aim) disruptor_mouse_set_auto_aim(settings.auto_aim ? 1 : 0);
     if (settings.has_crosshair) disruptor_mouse_set_crosshair(settings.crosshair ? 1 : 0);
     set_crosshair_style(settings.crosshair_shape, settings.crosshair_size, settings.crosshair_colour, settings.crosshair_opacity);
+    set_impact_style(settings.impact_size, settings.impact_colour, settings.impact_opacity);
     impact_indicator::set_enabled(settings.impact_indicator);
 
     /* A scheme set by the environment alone takes its layout for this run and leaves keybinds.ini as it is. */
@@ -466,6 +467,7 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
     apply_sun(settings);
     apply_lighting(settings);
     disruptor_field_of_view_set(settings.field_of_view);
+    disruptor_camera_projection_set(settings::camera_projection_for(settings, settings::camera_replay_override()));
     // The session's start switched it off after the mouse module read its variable, so the variable is applied here too.
     if (const char *forced = std::getenv("PSX_DISRUPTOR_HIGH_PRECISION_CAMERA"))
         apply_smooth_turn(forced[0] != '\0' && forced[0] != '0');
@@ -514,6 +516,8 @@ void apply_pending_preferences() {
         changed("disruptor.crosshair_opacity"))
         set_crosshair_style(pending.crosshair_shape, pending.crosshair_size, pending.crosshair_colour, pending.crosshair_opacity);
     if (changed("disruptor.impact_indicator")) impact_indicator::set_enabled(pending.impact_indicator);
+    if (changed("disruptor.impact_size") || changed("disruptor.impact_colour") || changed("disruptor.impact_opacity"))
+        set_impact_style(pending.impact_size, pending.impact_colour, pending.impact_opacity);
     if (changed("disruptor.separate_vertical_speed"))
         disruptor_mouse_set_vertical_follows_horizontal(
             pending.separate_vertical_speed ? 0 : 1);
@@ -646,7 +650,7 @@ void load_preferences_for_session() {
     menu_settings.sky_light_offsets = std::move(g_preferences.pending.sky_light_offsets);
     g_preferences.pending = std::move(menu_settings);
     std::printf("disruptor: settings at start: %s\n", disruptor::settings::describe(settings, lighting_replay()).c_str());
-    apply_saved_preferences(disruptor::settings::with_defaults(settings));
+    apply_saved_preferences(disruptor::settings::with_defaults(settings, disruptor::settings::camera_replay_override()));
     apply_pending_preferences();
 #ifndef PSX_DISABLE_FRAME_INTERPOLATION
     /* The framework turns saved in-between frames off at its start, before exact geometry is switched on above. */

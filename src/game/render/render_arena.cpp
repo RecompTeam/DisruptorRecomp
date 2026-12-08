@@ -48,6 +48,9 @@ constexpr uint32_t kArenaBytes = PSX_MOD_GPU_DMA_APERTURE_SIZE / 2u;
 constexpr uint32_t kProvenanceBlock = GTE_PRECISION_STORE_WORDS * 4u;
 constexpr uint32_t kArenaOffsets[2] = {0u, kArenaBytes + kProvenanceBlock / 2u};
 constexpr uint32_t kFormerSecondOffsets[2] = {kArenaBytes, kArenaBytes + 0x20000u};  /* where older states keep it */
+constexpr uint32_t kVisibleListBytes = 256u * 8u;
+constexpr uint32_t kVisibleListOffset = kArenaOffsets[1] - kVisibleListBytes;
+static_assert(kVisibleListOffset >= kArenaBytes, "the visible list occupies the gap between packet arenas");
 static_assert(PSX_MOD_GPU_DMA_APERTURE_BASE % kProvenanceBlock == 0u && kArenaBytes % kProvenanceBlock == 0u &&
               kArenaOffsets[1] + kProvenanceBlock / 2u <= 2u * kArenaBytes, "the arenas' provenance halves");
 constexpr uint32_t kDescriptors = 0x8007162Cu;      /* gp+0x4E0, set at 0x80015B4C: 8 bytes a texture, the palette in the first's top half */
@@ -59,8 +62,17 @@ struct DrawHeading {
     int yaw = 0;
     int32_t eye[3]{};
     uint32_t tick = 0;
+    uint64_t generation = 0;
+    uint32_t pose = 0;
 };
 DrawHeading g_draw_headings[2];
+struct DrawPose {
+    int top = -1;
+    uint32_t sequence = 0, tick = 0;
+    uint64_t generation = 0;
+};
+DrawPose g_draw_poses[2];
+uint64_t g_draw_generation = 0;
 uint32_t g_arena_base = 0;
 bool g_relocated = false;  /* the frame entered last draws into the moved arena */
 
@@ -128,6 +140,7 @@ extern "C" void disruptor_render_arena_publish_fades(void) {
 /* Read by far_rendering.cpp: it opens the rooms' spans only into the moved arena. */
 extern "C" void disruptor_reset_draw_headings() {
     for (auto &page : g_draw_headings) page = {};
+    for (auto &page : g_draw_poses) page = {};
 }
 
 extern "C" int disruptor_draw_camera(int top, int fallback, int32_t *eye, int64_t *tick) {
@@ -140,7 +153,41 @@ extern "C" int disruptor_draw_camera(int top, int fallback, int32_t *eye, int64_
     return fallback;
 }
 
+extern "C" void disruptor_note_draw_pose(int top, uint32_t sequence) {
+    if (top < 0) return;
+    DrawPose current{top, sequence, psx_mod_read_word(disruptor::stock_frames::kTicks), 0};
+    for(auto &heading : g_draw_headings)
+        if(heading.top==top && heading.tick==current.tick && !heading.pose && heading.generation) {
+            current.generation=heading.generation;
+            heading.pose=sequence;
+            break;
+        }
+    for (auto &page : g_draw_poses)
+        if (page.top == top || page.top < 0) { page = current; return; }
+    for (auto &page : g_draw_poses) page = {};
+    g_draw_poses[0] = current;
+}
+
+extern "C" int psx_game_draw_camera_pose(int top, GteCameraPose *pose) {
+    for (const auto &heading : g_draw_headings) {
+        if (heading.top != top || top < 0) continue;
+        for (const auto &page : g_draw_poses)
+            if (page.top == top && page.tick == heading.tick && page.sequence && page.sequence==heading.pose &&
+                page.generation && page.generation==heading.generation)
+                return gte_pose_get(page.sequence, pose);
+    }
+    return 0;
+}
+
 extern "C" int disruptor_render_arena_relocated(void) { return g_relocated ? 1 : 0; }
+
+extern "C" uint32_t disruptor_render_arena_visible_list(void) {
+    if (!g_relocated || g_arena_base != PSX_MOD_GPU_DMA_GUEST_BASE || psx_mod_gpu_dma_memory_bytes() != 2u * kArenaBytes)
+        return 0u;
+    const uint32_t second = psx_mod_read_word(kContexts[1] + kArenaOffset);
+    if (second != psx_mod_read_word(kOriginalRoots[1]) && second != g_arena_base + kArenaOffsets[1]) return 0u;
+    return g_arena_base + kVisibleListOffset;
+}
 
 extern "C" int disruptor_draw_band_top(uint32_t context) {
     const unsigned index = context_index(context);
@@ -168,6 +215,15 @@ void renderer_entry(CPUState *cpu, uint32_t address) {
                                static_cast<int32_t>(psx_mod_read_word(0x800775D0u)),
                                static_cast<int32_t>(psx_mod_read_word(0x800775C0u))},
                               psx_mod_read_word(disruptor::stock_frames::kTicks)};
+    auto &heading=g_draw_headings[index];
+    heading.generation=++g_draw_generation;
+    for(auto &page:g_draw_poses)
+        if(page.top==heading.top && page.tick==heading.tick && !page.generation &&
+           page.sequence && page.sequence==gte_pose_current_sequence()) {
+            page.generation=heading.generation;
+            heading.pose=page.sequence;
+            break;
+        }
 
     const uint32_t original = psx_mod_read_word(kOriginalRoots[index]);
     if (original < 0x80000000u || original > 0x80200000u - kRetailBytes ||

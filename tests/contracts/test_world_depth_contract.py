@@ -27,6 +27,7 @@ overlay = read("framework/FILES.txt")
 header = read("psxrecomp/runtime/include/gpu_world_depth.h")
 renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
 presenter = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
+coverage = read("psxrecomp/runtime/include/gpu_depth_coverage.h")
 menu = menu_text(ROOT)
 launcher = read("src/launcher/launcher_settings.cpp")
 options = read("src/game/settings/options.cpp")
@@ -42,6 +43,35 @@ MERGED = (
 )
 loader = read("src/game/settings/saved.cpp")
 
+proof = between(renderer, "static int opaque_depth_triangle(", "static void smooth_fade_uniforms(")
+batch = between(renderer, "static void flush_tex_batch_now(void) {", "static void flush_tex_batch(void) {")
+require(
+    "+runtime/include/gpu_depth_coverage.h" in overlay
+    and "s_scale<4" in proof
+    and "atomic_load(&s_depth_coverage_pending)" in proof
+    and "p[19] != 3.0f" in proof
+    and "p[24] != 0.0f || p[25] != 0.0f || p[26] != 0.0f" in proof
+    and "return psx_depth_coverage_test(&s_depth_coverage,&key);" in proof
+    and "entry->checked_at==coverage->revision" in coverage
+    and batch.index("if (!wide_transfer_ready()) goto finish;")
+    < batch.index("mark_opaque_depth(s_tb,nverts,semi);"),
+    "only a regular world triangle with validated raw texel and palette proof can carry the depth hint",
+)
+require(
+    "atomic_fetch_or(&s_depth_coverage_pending, COVERAGE_RAW_UPLOAD);" in renderer
+    and "if (!clean && (pending & COVERAGE_RAW_UPLOAD)) psx_depth_coverage_reset(&s_depth_coverage);" in renderer
+    and "if (!clean && (pending & COVERAGE_TEXTURE_COPY)) temporal_coverage_failed();" in renderer
+    and "SDL_GL_GetCurrentContext()!=s_ctx" in renderer
+    and "psx_depth_coverage_invalidate(&s_depth_coverage, x, y, w, h);" in renderer
+    and "if (u_opaque_depth != 0 && v_ground.x == -65536.0 && v_ground.z == 0.0)" in renderer
+    and "p_glUniform1i(u->opaque_depth, !clear && s_tb_opaque_any);" in renderer
+    and "c->coverage_revision = textured && c->world ? s_draw_coverage_revision : 0;" in presenter
+    and "c->coverage_revision==fade_revision && (gap_fade || fade_revision==atomic_load(&s_depth_coverage_fade_revision))" in presenter
+    and "temporal_bind_depth_program(s,c,0,NULL)" in presenter
+    and "temporal_bind_depth_program(s,c,!c->supp,NULL)" in presenter,
+    "depth-only bypass uses checked raw data and matching retained fade state, never supplemental clearing",
+)
+
 require(
     overlay.count("+runtime/include/gpu_world_depth.h\n") == 1
     and '#include "gpu_world_depth.h"\n' in renderer
@@ -53,7 +83,7 @@ require(
 
 require(
     "    const float stored = 1.0f - 32.0f * (1.0f + pull) / depth;\n" in header
-    and "max(1.0 - 32.0*(1.0 + u_pull)/(abs(a_camz)*(1.0 + max(u_visual_options.w, 0.0))), -1.0)" in renderer
+    and "max(1.0 - 32.0*(1.0 + u_pull)/(abs(a_camz*view_den)*(1.0 + max(u_visual_options.w, 0.0))), -1.0)" in renderer
     and "    return depth>16.0f ? 1.0f-32.0f/depth : TEMP_ORDER_NEAR;\n" in presenter,
     "the header, the mirror's shader and the presenter store one depth for one corner",
 )
@@ -63,6 +93,8 @@ require(
     in renderer
     and "            world = psx_world_depth_class(s_world_depth || s_zbuffer_oracle, visual_flags, piece_z, s_world_margin);\n"
     "        }\n"
+    "        const int supp = psx_supplemental_draw_kind(s_took_supplemental, s_zbuffer_oracle, near_face, world);\n"
+    "        const int deferred = supp != 0 && mirror_depth();  /* kept in order each change of kind ended a batch: 300-640 batches a frame against 7-54 */\n"
     "        if (s_tb_n > 0 && !deferred && world != s_tb_world) flush_tex_batch();\n"
     in renderer
     and "            s_tb_world = world;\n" in renderer
@@ -71,10 +103,10 @@ require(
     "a triangle's class comes from the header, is a key of the batch, and the setting starts off with a margin of 0.3 percent",
 )
 
-by_depth = between(renderer, "static void tex_batch_by_depth(int nverts, int semi) {", "\n}\n")
+prepass = between(renderer, "static void tex_batch_depth_prepass(const float *vertices,int nverts,int semi,const CameraIndexDraw *indexed) {", "\n}\n")
+by_depth = between(renderer, "static void tex_batch_by_depth(const float *vertices, int nverts, int semi,const CameraIndexDraw *indexed,int depth_ready) {", "\n}\n")
 require(
-    by_depth
-    == """static void tex_batch_by_depth(int nverts, int semi) {
+    prepass == """static void tex_batch_depth_prepass(const float *vertices,int nverts,int semi,const CameraIndexDraw *indexed) {
     const int held_back = s_tb_held_back;  /* drawn after the batch it came in: a tie, or a hair behind, stays the batch's */
     if (held_back) {
         glEnable(GL_POLYGON_OFFSET_FILL);
@@ -96,25 +128,28 @@ require(
     glDepthMask(GL_TRUE);
     p_glUniform1i(s_uSemimode, semi < 0 ? 0 : semi);
     p_glUniform1i(s_uSemipass, semi < 0 ? 3 : 4);
-    if (s_zbuffer_oracle || !native_depth_draw(nverts, semi, wide_dx(), 0))
-        draw_world_depth(s_tb, nverts, !held_back, 0);
+    if (s_zbuffer_oracle || !native_depth_draw(nverts, semi, wide_dx(), 0,indexed))
+        draw_world_depth(vertices, nverts, !held_back, 0,indexed);"""
+    and by_depth == """static void tex_batch_by_depth(const float *vertices, int nverts, int semi,const CameraIndexDraw *indexed,int depth_ready) {
+    const int held_back=s_tb_held_back;
+    if(!depth_ready)tex_batch_depth_prepass(vertices,nverts,semi,indexed);
+    else glDepthFunc(GL_LEQUAL);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_FALSE);
     p_glUniform1f(s_tex_uPull, held_back ? 0.0f : s_world_margin);
     if (held_back) glDepthFunc(GL_EQUAL);
     s_won_stencil = held_back;
-    tex_batch_draw_passes(nverts, semi);
+    tex_batch_draw_passes(nverts, semi,indexed);
     s_won_stencil = 0;
     p_glUniform1f(s_tex_uPull, 0.0f);
     glDepthFunc(GL_ALWAYS);
     if (held_back) glDisable(GL_POLYGON_OFFSET_FILL);""",
-    "a batch of the class writes its true depths first, then draws its colours pulled by the margin without writing depth, "
-    "and leaves the pull and the depth test as it found them",
+    "the batch writes its true depth exactly once, then draws pulled colours without writing depth and restores the test",
 )
 
 require(
-    "            if (world && mirror_depth()) tex_batch_by_depth(nverts, semi);\n"
-    "            else tex_batch_draw_passes(nverts, semi);\n"
+    "            if (world && mirror_depth()) tex_batch_by_depth(vertices, nverts, semi,indexed,depth_first);\n"
+    "            else tex_batch_draw_passes(nverts, semi,indexed);\n"
     in renderer
     and "static int mirror_depth(void) {\n    return s_geometry_correction && (s_ssao || s_grown_under || s_crack_fill > 0.0f || s_world_depth || s_sprite_hold || s_zbuffer_oracle);\n}\n"
     in renderer
@@ -141,11 +176,11 @@ int gl_renderer_world_depth(void) { return s_world_depth; }
 require(
     "        p_glUniform1f(s_temp_uPull,c->supp?0.0f:s_world_margin);\n" in presenter
     and "        p_glUniform1f(s_temp_uPull,0.0f); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);\n" in presenter
-    and "    for (last_world=s->nt-1;last_world>=0 && !s->triangles[last_world].world;--last_world) {}\n" in presenter
+    and "last_world=gpu_temporal_last_ordinary_world(s->triangles,c->first_tri,c->count/3,c->supp);" in presenter
     and "        if (s_world_depth && (now->world || ti<last_world))\n" in presenter
     and "                if (!(now->world && now->depth[k]>0.0f)) scratch[(j+k)*TEXV+(t?23:9)]=TEMP_ORDER_FAR;\n"
     in presenter,
-    "an in-between frame draws the world by the same margin, and a corner without a depth is far while world faces follow it",
+    "an in-between frame draws the world by the same margin, and a corner without a depth is far while ordinary world faces follow it",
 )
 
 require(
@@ -197,7 +232,7 @@ require(
 )
 require(
     '    static const char holding[] = "  if (u_hold > 0.0) gl_Position.z = abs(a_camz) > 16.0\\n"\n'
-    '                                  "    ? max(1.0 - 32.0/(abs(a_camz)*(1.0 - u_hold)), -1.0)*gl_Position.w : -gl_Position.w;\\n";\n'
+    '                              "    ? max(1.0 - 32.0/(abs(a_camz*view_den)*(1.0 - u_hold)), -1.0)*gl_Position.w : -gl_Position.w;\\n";\n'
     in renderer
     and '    if (fade) strcat(out, closing);\n    strcat(out, holding);\n    if (fade) strcat(out, grounding);\n    strcat(out, " }\\n");\n'
     in renderer
@@ -213,8 +248,8 @@ require(
     and "            const int read = held && !world && hold_reads_depth(semi);\n"
     "            if (read) hold_depth_begin();\n"
     "            else if (held) { glDepthFunc(GL_LEQUAL); glDepthMask(GL_FALSE); p_glUniform1f(s_tex_uHold, s_sprite_hold_share); }\n"
-    "            if (world && mirror_depth()) tex_batch_by_depth(nverts, semi);\n"
-    "            else tex_batch_draw_passes(nverts, semi);\n"
+    "            if (world && mirror_depth()) tex_batch_by_depth(vertices, nverts, semi,indexed,depth_first);\n"
+    "            else tex_batch_draw_passes(nverts, semi,indexed);\n"
     "            if (read) hold_depth_end();\n"
     "            if (held) { p_glUniform1f(s_tex_uHold, 0.0f); glDepthFunc(GL_ALWAYS); }\n"
     in flush
@@ -230,7 +265,7 @@ require(
     'flat out vec3 v_ground; noperspective out float v_texel;\\n"'
     in presenter
     and '            "  if (u_hold > 0.0) gl_Position.z = (a_order > -0.9999 && a_order < 0.9999)\\n"\n'
-    '            "    ? max(1.0 - (1.0 - a_order)/(1.0 - u_hold), -1.0)*gl_Position.w : -gl_Position.w;\\n"\n'
+    '            "    ? max(1.0 - (1.0 - view_order)/(1.0 - u_hold), -1.0)*gl_Position.w : -gl_Position.w;\\n"\n'
     in presenter
     and '    s_temp_uHold=p_glGetUniformLocation(s_temp_tex_prog,"u_hold");\n' in presenter
     and "    c->held=textured && s_draw_held;\n" in presenter
@@ -273,11 +308,18 @@ require(
 )
 require(
     '"  if (depth > 0.99998 || v_ground.z <= 0.0) return false;\\n"' in renderer
-    and '"  float ray_y = u_ground_view.x - y / u_ground_view.y;\\n"' in renderer
+    and '"  float ray_y = u_ground_view.x - pixel.y / u_ground_view.y;\\n"' in renderer
+    and "floor(gl_FragCoord.xy) + ((i & 1) == 0 ? u_sample_at[i >> 1].xy : u_sample_at[i >> 1].zw)" in renderer
+    and "camera_sample_reciprocal(v_texel,own_gradient,gl_FragCoord.xy,sample_position)" in renderer
+    and "own_gradient=vec2(dFdx(v_texel),dFdy(v_texel))" in renderer
+    and "memcpy(out+written+front,gradient,sizeof(gradient)-1)" in renderer
+    and "sample_position,sample_texel))kept|=1<<i" in renderer
     and '"  if (ray_y > 0.0 && (v_ground.y <= 0.0 || v_ground.x > 16.0)) return z < own;\\n"' in renderer
     and '"  if (v_ground.y <= 0.0) return z < own * (1.0 - u_ground_share);\\n"' in renderer
     and '"  if (z >= own - min(v_ground.y, u_ground_share * own)) return false;\\n"' in renderer
-    and '"  return ray_y * z / u_ground_view.z > v_ground.x + 16.0;\\n"' in renderer
+    and '"  float rise=ray_y*z/u_ground_view.z;\\n"' in renderer
+    and "rise=-ray.y*z; ray_y=-ray.y; z*=ray.z" in renderer
+    and '"  return rise > v_ground.x + 16.0;\\n"' in renderer
     and renderer.index('"  int kept = -1;')
     < renderer.index('"  if (u_ground_samples > 1) {\\n"')
     < renderer.index('"  gl_SampleMask[0] = kept;\\n"'),
@@ -296,7 +338,7 @@ require(
         "        glDepthFunc(GL_LEQUAL);  /* a farther sprite leaves the nearer surface's depth */\n"
     )
     < held_presenter.index(
-        "glDrawArrays(GL_TRIANGLES,first,count);\n        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glDepthFunc(GL_ALWAYS);"
+        "camera_draw_arrays(indexed,GL_TRIANGLES,first,count);\n        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glDepthFunc(GL_ALWAYS);"
     ),
     "an in-between frame reads the depth only in a scene that checks no mask, writes no mask bits while it reads, and "
     "writes the sprite's depth after under the depth test",

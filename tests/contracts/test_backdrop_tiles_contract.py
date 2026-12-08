@@ -111,7 +111,8 @@ require("mod_plugins.h" not in source, "the backdrop hooks must not need a funct
 
 require(
     "void gpu_ws_tag_screen_tile(CPUState *cpu, uint32_t primitive_addr);" in gpu_header
-    and "int32_t gpu_ws_widen_x(int32_t x, int round_up);" in gpu_header,
+    and "int32_t gpu_ws_widen_x(int32_t x, int round_up);" in gpu_header
+    and "int32_t gpu_ws_backdrop_projection_edge(int32_t edge, int right);" in gpu_header,
     "the renderer must export the backdrop tile seams",
 )
 tagging = gpu[gpu.index("void gpu_ws_tag_screen_tile") : gpu.index("int32_t gpu_ws_widen_x")]
@@ -197,6 +198,9 @@ dispatch = read("psxrecomp/runtime/src/gpu_render.c")
 module = read("src/game/render/backdrop_tiles.cpp")
 require(
     "            g_span_left = static_cast<int32_t>(cpu->gpr[kEdgeRegister]);\n" in module
+    and "if (!g_ls_mode && !g_ls_replay_active && !psx_netplay_active())\n"
+    "        expanded = gpu_ws_backdrop_projection_edge(expanded, right_edge ? 1 : 0);"
+    in module
     and "            gpu_ws_backdrop_span(g_span_left, static_cast<int32_t>(cpu->gpr[kEdgeRegister]));\n" in module
     and "                cpu->gpr[kScrollRegister] += kPanoramaPeriod;\n"
     "            gpu_ws_backdrop_scroll(static_cast<int32_t>(cpu->gpr[kScrollRegister]), static_cast<int32_t>(kPanoramaPeriod), kPanoramaColumn);\n"
@@ -215,7 +219,8 @@ require(
     "    } else if (w > 0 && (ws_active() || ws_backdrop_placed())) {\n" in gpu
     and "            if (ws_backdrop_placed()) {\n" in gpu
     and "                const double scale = (double)ws_xnum / (double)ws_xden;\n"
-    "                const double turn = isfinite(s_geometry_camera_yaw_residual) ? s_geometry_camera_yaw_residual : 0.0;\n"
+    "                const double yaw = s_geometry_camera_frame.draw.yaw;\n"
+    "                const double turn = isfinite(yaw) ? yaw : 0.0;\n"
     "                placed.moved = (float)(turn * (double)ws_backdrop_period / 256.0 * scale);\n"
     "                placed.left = (float)(psx_ws_screen_tile_edge(frame_x, centre, ws_xnum, ws_xden) - (double)x0);\n"
     "                placed.right = (float)(psx_ws_screen_tile_edge(frame_x + w, centre, ws_xnum, ws_xden) - (double)right);\n"
@@ -306,7 +311,8 @@ require(
     "    s->static_fog_origin_state = 0;\n"
     "    s->backdrop = 0; s->backdrop_back = 0.0f; s->sky_known = 0; s->sky_frame[3] = 0.0f;\n"
     in presenter
-    and "    s->origin_y=y; s->height=h; s->matched=s->world=s->moving=0;\n    s->ddgi=s_ddgi_frame_now;\n"
+    and "    s->origin_y=y; s->height=h; s->matched=s->world=s->moving=0; s->raster_stationary=0;\n    s->ddgi=s_ddgi_frame_now;\n"
+    "    s->draw_pose=s_temporal_present_pose;\n"
     "    s->backdrop_back=0.0f; s->sky_back=0.0f;\n"
     in presenter
     and "    a->backdrop=s_temp_curr.backdrop; a->backdrop_origin=s_temp_curr.backdrop_origin; a->sky_shift=s_temp_curr.sky_frame[3];\n"

@@ -24,6 +24,8 @@
 #include "game/input/vertical_camera.h"
 #include "game/render/far_rendering.h"
 #include "game/render/shot_lights.h"
+#include "game/render/blast_animation.h"
+#include "game/render/drain_animation.h"
 
 #include "game/render/soldier_pose.h"
 
@@ -34,6 +36,7 @@
 #include "gte_precision.h"
 #include "lockstep.h"
 #include "mod_memory.h"
+#include "psx_netplay.h"
 
 #include <algorithm>
 #include <array>
@@ -186,6 +189,8 @@ uint32_t g_pending_projection = 0;
 Sprite g_pending{};
 std::array<Sprite, 256> g_record{};
 uint32_t g_pose_epoch = 0;
+disruptor::blast_animation::Cache g_blast_animation;
+disruptor::drain_animation::Cache g_drain_animation;
 
 [[nodiscard]] bool readable(const CPUState& cpu) {
     return cpu.read_word && cpu.read_half && cpu.read_byte;
@@ -902,7 +907,11 @@ void restore_fade(CPUState& cpu, const Sprite& record, uint32_t packet) {
 
 }  // namespace
 
-extern "C" void disruptor_sprite_depth_state_loaded(void) { ++g_pose_epoch; }
+extern "C" void disruptor_sprite_depth_state_loaded(void) {
+    ++g_pose_epoch;
+    g_blast_animation = {};
+    g_drain_animation = {};
+}
 
 extern "C" void disruptor_sprite_depth_instruction_hook(
         CPUState *cpu, uint32_t address, uint32_t instruction, int phase) {
@@ -961,11 +970,28 @@ extern "C" void disruptor_sprite_depth_packet(
         sprite.shape = readable(*cpu) ? shadow_shape(*cpu, packet, sprite.depth) : std::nullopt;
     }
     if (sprite.depth <= 0 || sprite.depth > INT32_MAX / kGteDepthPerSpriteDepth) return;
-    gpu_temporal_note_sprite(cpu, packet, sprite.depth * kGteDepthPerSpriteDepth);
+    gpu_temporal_note_sprite(cpu, packet, sprite.depth * kGteDepthPerSpriteDepth, packet_site == kDeferredPacketSite);
     if (packet_site == kFunnels[2].packets[0] || packet_site == kFunnels[2].packets[1]) {
         gpu_temporal_effect_sprite(packet);
-        const float gain = readable(*cpu) ? disruptor::shot_lights::gain(CpuMemory{*cpu}, cpu->gpr[kShotRecordGpr]) : 1.0f;
-        if (gain != 1.0f) gpu_temporal_light_sprite(packet, gain);
+        if (readable(*cpu)) {
+            const CpuMemory memory{*cpu};
+            const uint32_t record = cpu->gpr[kShotRecordGpr];
+            const auto shot = disruptor::shot_lights::appearance(memory, record);
+            if (shot.gain != 1.0f) gpu_temporal_light_sprite(packet, shot.gain);
+            const bool drain = disruptor::drain_animation::known(shot.key);
+            if ((drain || shot.key == disruptor::blast_animation::kBlastKey || shot.key == disruptor::blast_animation::kTeraKey) &&
+                !comparator_active() && !psx_netplay_active()) {
+                const uint32_t tick = memory.word(kAnimationTick);
+                if (drain) {
+                    if (auto visual = disruptor::drain_animation::visual(memory, g_drain_animation, shot, record, cpu->gpr[20],
+                                                                           packet, tick, memory.byte(kLoadedMission)))
+                        gpu_temporal_blast_sprite(packet, {visual->phase.next, visual->phase.previous | GPU_EFFECT_DRAIN_FILTER,
+                                                          visual->phase.fade_ticks, tick}, visual->light);
+                } else if (auto visual = disruptor::blast_animation::visual(memory, g_blast_animation, shot, record, cpu->gpr[20], packet,
+                                                                       tick, memory.byte(kLoadedMission)))
+                    gpu_temporal_blast_sprite(packet, {visual->phase.next, visual->phase.previous, visual->phase.fade_ticks, tick}, visual->light);
+            }
+        }
     }
     if (packet_site == kDeferredPacketSite && (sprite.pose_actor || sprite.pose != std::array<float, 4>{}))
         gpu_temporal_pose_sprite(packet, sprite.pose.data(), sprite.pose_actor);

@@ -57,14 +57,14 @@ require(
 require(
     """static void filler_pass_begin(float pass) {
     s_fill_pass = pass;
-    geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, 1);
+    geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, &s_tex_view, 1);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     glDepthFunc(GL_LESS);
     glDepthMask(pass < 1.0f ? GL_TRUE : GL_FALSE);  /* a grown copy leaves its depth as a mark, see grown_rims_erase */
 }
 static void filler_pass_end(void) {
     s_fill_pass = 0.0f;
-    geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, 1);
+    geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, &s_tex_view, 1);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glStencilMask(0x01);
     glDepthFunc(GL_ALWAYS);
@@ -93,9 +93,9 @@ require(
 }
 """
     in renderer
-    and """static void tex_batch_outline(int nverts, int semi) {
+    and """static void tex_batch_outline(const float *vertices, int nverts, int semi,const CameraIndexDraw *indexed) {
     int exact = 0;
-    for (int i = 0; i < nverts && !exact; i += 3) exact = s_tb[i * TEXV + 19] > 1.5f;
+    for (int i = 0; i < nverts && !exact; i += 3) exact = camera_draw_vertex(indexed,vertices,i,TEXV)[19] > 1.5f;
     if (!exact) return;
     filler_pass_begin(2.0f);
     glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
@@ -104,7 +104,7 @@ require(
     mask_stencil(s_tb_mask);
     p_glUniform1i(s_uSemimode, semi < 0 ? 0 : semi);
     p_glUniform1i(s_uSemipass, semi < 0 ? 0 : 4);
-    glDrawArrays(GL_TRIANGLES, 0, nverts);
+    camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     filler_pass_end();
 }
@@ -115,11 +115,13 @@ require(
 )
 
 flush = between(renderer, "static void flush_tex_batch_now(void) {\n    if (s_tb_n == 0) return;", "\n}\n")
-outline = flush.index("            if (mirror_depth() && s_crack_fill > 0.0f) tex_batch_outline(nverts, semi);\n")
+outline = flush.index(
+    "            if (mirror_depth() && s_crack_fill > 0.0f) tex_batch_outline(vertices, nverts, semi,indexed);\n"
+)
 copies = flush.index(
     """            if (mirror_depth() && fillers) {  /* in sequence each copy would break the batch: 135 batches a frame against 2 */
                 filler_pass_begin(GROWN_COPY_PASS);
-                tex_batch_draw_passes(nverts, semi);
+                tex_batch_draw_passes(nverts, semi,indexed);
                 filler_pass_end();
             }
 """
@@ -130,9 +132,30 @@ require(
     and outline
     < copies
     < flush.index("filler_pass_end();", copies)
-    < flush.index("tex_batch_draw_passes(nverts, semi);", flush.index("filler_pass_end();", copies)),
+    < flush.index("tex_batch_draw_passes(nverts, semi,indexed);", flush.index("filler_pass_end();", copies)),
     "under a batch the mirror draws the outlines, then the grown copies, then the batch itself, and the presenter is told "
     "that the batch holds copies",
+)
+
+presenter = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
+proof = read("psxrecomp/runtime/src/gpu_gl_view_projection.c.inc")
+require(
+    "camera_fill_depth_first(s_tb,original_count," in flush
+    and "world && mirror_depth() && !supp && !held && !s_tb_held_back && !s_mask_check && !s_tb_mask" in flush
+    and flush.index("if(depth_first){") < flush.index("tex_batch_depth_prepass(vertices,nverts,semi,indexed);") < outline
+    and "tex_batch_by_depth(vertices, nverts, semi,indexed,depth_first);" in flush
+    and "if(!depth_ready)tex_batch_depth_prepass(vertices,nverts,semi,indexed);" in renderer
+    and "camera_fill_depth_first(source_vertices,source_count," in presenter
+    and "if(depth_first)temporal_gap_fade_upload(u,&gap_fade);" in presenter
+    and "temporal_bind_depth_program(s,c,1,&gap_fade);" in presenter
+    and "if(gap_fade)temporal_gap_fade_upload(u,gap_fade);" in presenter
+    and "p_glUniform1f(u->fade_power,(float)state->power);" in presenter
+    and "depth_first=gap_fade.revision!=0 && gap_fade.at[3]==0.0f" in presenter
+    and "if(!depth_first){" in presenter
+    and "const int no_order=projected" in proof
+    and "depth<limit" in proof,
+    "only proven ordinary non-dissolving geometry may record depth before its unchanged outline and grown passes, "
+    "and the temporal colour and depth share the actual fade state",
 )
 
 require(

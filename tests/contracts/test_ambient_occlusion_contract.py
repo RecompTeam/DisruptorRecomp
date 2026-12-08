@@ -43,10 +43,12 @@ settings = read("src/game/settings/game_user_settings.h")
 require("    disruptor_contract(ambient_occlusion)\n" in cmake, "this contract is registered")
 
 ao_shader = between(renderer, "static const char *SSAO_FS =", "static const char *SSAO_MIX_FS =")
+depth_shader = between(renderer, "#define SSAO_DEPTH_GLSL", "/* Scalable ambient obscurance")
 require(
     "float half_pixel = 0.5*u_ao.w*u_texel.y;" in ao_shader
-    and ao_shader.index("uv.y < u_uv_rect.y - half_pixel || uv.y >= u_uv_rect.w + half_pixel")
-    < ao_shader.index("texture(u_depth, uv)"),
+    and depth_shader.index("uv.y < band.y - half_pixel || uv.y >= band.w + half_pixel")
+    < depth_shader.index("texture(u_depth, uv)")
+    and "return ao_cam(uv, u_uv_rect, half_pixel);" in ao_shader,
     "SSAO checks the displayed VRAM band's row bounds before sampling depth",
 )
 
@@ -58,6 +60,10 @@ require(
     and '"float flat_surf(vec2 uv){\\n"' in renderer
     and "return vec2(flat_surf(v_uv - step), flat_surf(v_uv + step));" in renderer
     and "d = mend(d, step_x, step_y, depth_x, depth_y);" in renderer
+    and "return ao_mend(d, v_uv, step_x, step_y, depth_x, depth_y, u_uv_rect, 0.5*u_ao.w*u_texel.y, true);" in renderer
+    and "d = ao_mend(d, uv, step_x, step_y, vec2(0.0), vec2(0.0), u_uv_rect, half_pixel, false);" in renderer
+    and "frag.g = ao_depth_code(d);" in renderer
+    and "float code = floor(255.0*ao_depth_code(d)+0.5)/255.0;" in renderer
     and "cross(edge(step_y, p, d, depth_y), edge(step_x, p, d, depth_x))" in renderer,
     "a polygon with a corner that has no depth is marked as no surface, a joint under 20 degrees is no corner, and a depth "
     "is mended from surfaces alone",
@@ -215,12 +221,15 @@ require(
 
 temporal = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
 require(
-    "(v0 + v1) * 0.5f * (float)h + horizon * (float)scale);" in renderer
-    and "lx, ly, lw, lh, s_yaw_center_y_relative - 120.0f," in renderer
-    and "picture->horizon = s_yaw_center_y_relative - 120.0f;" in renderer
-    and "picture->horizon, picture->focal_x, picture->focal_y);" in renderer
-    and "s->centre_y - 120.0f + (1.0f-alpha)*s->sky_back," in temporal
-    and "s->focal_x, s->focal_y);" in temporal,
+    "(v0 + v1) * 0.5f * (float)h + (projected ? 0.0f : horizon * (float)scale));" in renderer
+    and "lx, ly, lw, lh, view.horizon," in renderer
+    and "picture->horizon = view.horizon;" in renderer
+    and "picture->horizon, picture->focal_x, picture->focal_y, picture->camera_mode," in renderer
+    and "s_temp_view_horizon - 120.0f," in temporal
+    and "s_temp_prev.centre_y+(s->centre_y-s_temp_prev.centre_y)*alpha" in temporal
+    and "s->focal_x, s->focal_y, s->camera_mode,0);" in temporal
+    and "picture->camera_mode,s_temp_published+1);" in temporal
+    and "cached=t->cached.picture && !memcmp(&key,&t->cached,sizeof key);" in renderer,
     "the occlusion takes positions back from the depth about the projection's own centre row: the frame's horizon, an "
     "in-between picture's on its way from the frame before",
 )

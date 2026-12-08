@@ -57,13 +57,13 @@ require(
 }
 """
     in renderer
-    and "    const int visual_flags = take_visual_triangle(xs, ys, px, py, pq, pz, pid);\n"
+    and "    int visual_flags = take_visual_triangle(xs, ys, px, py, pq, pz, pid);\n"
     "    PsxTurnCorner cut[PSX_TURN_CLIP_MAX];\n"
     "    const int near_face = s_near_set;\n"
     "    const int banded = s_next_band, canonical = !banded || s_next_band_target == GR_COLUMN_BOTH;\n"
     "    const int near_only = banded && s_next_band_target == GR_COLUMN_NEAR_ONLY;\n"
     "    s_next_band = 0;\n"
-    "    const int cut_corners = near_face ? -1 : turn_clip(px, py, visual_flags, banded, s_next_band_low, s_next_band_high, cut);\n"
+    "    int cut_corners = near_face ? -1 : turn_clip(px, py, visual_flags, banded, s_next_band_low, s_next_band_high, cut);\n"
     "    if (!canonical && (!g_wide_cur || cut_corners == 0 || (near_only && !near_face))) return;\n"
     "    const float whole_q[3] = {pq[0], pq[1], pq[2]};\n"
     "    turned_perspective(px, pq, visual_flags);\n"
@@ -158,7 +158,8 @@ require(
 
 require(
     """static double geometry_camera_presentation_yaw(void) {
-    return ws_geometry_correction && isfinite(s_geometry_camera_yaw_residual) ? s_geometry_camera_yaw_residual : 0.0;
+    const double yaw = s_geometry_camera_frame.draw.yaw;
+    return ws_geometry_correction && isfinite(yaw) ? yaw : 0.0;
 }
 """
     in gpu
@@ -171,10 +172,11 @@ require(
     """    const double shown = g_mouse.shown_yaw_fraction;
     g_mouse.shown_yaw_fraction = g_mouse.fractional_yaw;
     const bool stick_turns = pad_in_focus && g_mouse.sticks.layout != disruptor::sticks::Layout::classic;
-    set_residual(
-        g_mouse.high_precision_camera && ((g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) || stick_turns)
-            ? shown
-            : 0.0);
+    // Selection lists suspend steering, not the view of the world behind them.
+    const bool list_keeps_view = live && g_mouse.gameplay_drawn && !demo && !front_end &&
+        (scene == disruptor::weapon_list::kWeaponList || scene == disruptor::weapon_list::kPsionicList);
+    const bool mouse_yaw = g_mouse.captured && g_mouse.mouse_aim_enabled && (mouse_turn || list_keeps_view);
+    set_residual(g_mouse.high_precision_camera && (mouse_yaw || stick_turns) ? shown : 0.0);
 """
     in mouse
     and "const bool pad_in_focus = pad && focused;" in mouse
@@ -187,7 +189,7 @@ require(
     and mouse.count("gpu_geometry_camera_yaw_residual_set(") == 2
     and "    if ((!g_mouse.enabled && !pad) || !sdl_window) {\n        forget_scroll();\n        set_residual(0.0);\n        return;\n    }\n"
     in mouse,
-    "the renderer is handed the remainder of a frame ago, only while the mouse is captured and aims or a stick turns, "
+    "the renderer keeps the remainder of a frame ago during aiming or the selection lists, or with a turning stick, "
     "and a reset clears both",
 )
 
@@ -196,8 +198,7 @@ require(
     'option_toggle("disruptor.high_precision_camera"' not in menu
     and "disruptor_mouse_aim_set_enabled(mouse_aim ? 1 : 0);" in controls
     and "apply_smooth_turn(true);" in menu
-    and "g_mouse.high_precision_camera && ((g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) || stick_turns)"
-    in mouse
+    and "g_mouse.high_precision_camera && (mouse_yaw || stick_turns)" in mouse
     and 'apply_smooth_turn(stored(settings, *find_option("disruptor.high_precision_camera")) != 0);' in menu
     and 'std::getenv("PSX_DISRUPTOR_HIGH_PRECISION_CAMERA")' in menu
     and '!env_override_present("PSX_GEOMETRY_FULL_YAW")' in menu

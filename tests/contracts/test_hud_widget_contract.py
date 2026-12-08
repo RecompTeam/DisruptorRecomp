@@ -63,10 +63,10 @@ node = body(gpu, "void gpu_set_gp0_linked_list_node(")
 end = body(gpu, "void gpu_ws_end_linked_list(void)")
 area = body(gpu, "static void gp0_exec_draw_area_tl(void)")
 require(
-    "    psx_ws_hud_widgets_list(&ws_hud, ws_hud.count && ws_active() ? psx_read_word(ws_hud_table_pointer) : 0u);"
+    "    psx_ws_hud_widgets_list(&ws_hud, ws_hud.count && (ws_active() || ddgi_hud_widgets_wanted()) ? psx_read_word(ws_hud_table_pointer) : 0u);"
     in begin
     and "    psx_ws_hud_widgets_list_end(&ws_hud);" in end,
-    "every linked list must be begun with what the game's table word names now, or nothing outside widescreen, and ended",
+    "each list tracks the table word for widescreen widgets or the configured lighting filter at native aspect, and is ended",
 )
 require(
     "    if (word_count == 0) {\n" in node and "        psx_ws_hud_widgets_node(&ws_hud, addr);\n    }" in node,

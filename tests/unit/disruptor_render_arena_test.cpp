@@ -1,6 +1,7 @@
 #include "cpu_state.h"
 #include "mod_memory.h"
 #include "mod_plugins.h"
+#include "gte_pose.h"
 
 #include <array>
 #include <cstdint>
@@ -40,6 +41,13 @@ int g_ls_replay_active = 0;
 uint32_t psx_mod_gpu_dma_memory_bytes(void) { return allocated; }
 int psx_mod_game_started(void) { return 1; }
 int psx_netplay_active(void) { return netplay; }
+uint32_t current_pose = 0;
+uint32_t gte_pose_current_sequence(void) { return current_pose; }
+int gte_pose_get(uint32_t sequence, GteCameraPose *pose) {
+    if (!sequence) return 0;
+    *pose = {}; pose->sequence = sequence;
+    return 1;
+}
 /* As in the runtime: no margin for a frame the game has just called flat, unless it is forced or the frame is native-wide. */
 int32_t psx_mod_widescreen_x_margin(void) { return told && !margin_forced ? 0 : margin; }
 void gpu_ws_tell_frame_kind(int flat) { told = flat; }
@@ -104,6 +112,8 @@ int main() {
     psx_mod_write_word(0x80077624u, 255u);
     psx_mod_write_word(disruptor::stock_frames::kTicks, 101u);
     cpu.gpr[4] = kContexts[1];
+    current_pose=7;
+    disruptor_note_draw_pose(240, 7);
     renderer_entry(&cpu, kRendererEntry);
     psx_mod_write_word(0x80077624u, 0u);
     psx_mod_write_word(0x800775BCu, 948u);
@@ -113,13 +123,29 @@ int main() {
     cpu.gpr[4] = kContexts[0];
     margin = 0;
     renderer_entry(&cpu, kRendererEntry);
+    current_pose=9;
+    disruptor_note_draw_pose(0, 9);
+    GteCameraPose pose{};
+    require(psx_game_draw_camera_pose(240,&pose) && pose.sequence==7 &&
+            psx_game_draw_camera_pose(0,&pose) && pose.sequence==9,
+            "the pose survives either hook order and belongs to its own draw band");
     int32_t eye[3]{};
     int64_t tick = -1;
     require(disruptor_draw_camera(240, 12, eye, &tick) == 255 && eye[0] == 317 && eye[1] == 87 && eye[2] == 605 && tick == 101,
             "the first draw page keeps its heading, camera position and tick");
     require(disruptor_draw_camera(0, 12, eye, &tick) == 0 && eye[0] == 948 && eye[1] == 231 && eye[2] == 417 && tick == 103,
             "the second draw page keeps its heading, camera position and tick");
+    renderer_entry(&cpu,kRendererEntry);
+    require(!psx_game_draw_camera_pose(0,&pose),"a new draw within the same tick cannot reuse the previous generation's pose");
+    current_pose=10;disruptor_note_draw_pose(0,10);
+    require(psx_game_draw_camera_pose(0,&pose) && pose.sequence==10,"the new generation receives its own pose");
+    renderer_entry(&cpu,kRendererEntry);  // This draw receives no pose note.
+    current_pose=11;disruptor_note_draw_pose(0,11);
+    renderer_entry(&cpu,kRendererEntry);  // The next draw's callbacks ran in reverse order.
+    require(!psx_game_draw_camera_pose(0,&pose),"an ambiguous callback pair fails closed instead of carrying an old pose");
     disruptor_reset_draw_headings();
+    require(!psx_game_draw_camera_pose(240,&pose) && !psx_game_draw_camera_pose(0,&pose),
+            "a restored state cannot authorize an old camera pose");
     tick = -1;
     require(disruptor_draw_camera(240, 12, nullptr, nullptr) == 12 && disruptor_draw_camera(0, 11, eye, &tick) == 11 &&
             eye[0] == 948 && eye[1] == 231 && eye[2] == 417 && tick == -1,
@@ -272,6 +298,13 @@ int main() {
     renderer_entry(&cpu, kRendererEntry);
     require(psx_mod_read_word(kContexts[1] + kArenaOffset) == moved && disruptor_render_arena_relocated() == 1,
             "rooms drawn beside their portals at 4:3 left the arena at the retail root");
+    require(disruptor_render_arena_visible_list() == PSX_MOD_GPU_DMA_GUEST_BASE + kVisibleListOffset &&
+                kVisibleListOffset + kVisibleListBytes == kArenaOffsets[1],
+            "the expanded visible list fits immediately before the second packet arena");
+    psx_mod_write_word(kContexts[1] + kArenaOffset, PSX_MOD_GPU_DMA_GUEST_BASE + kFormerSecondOffsets[0]);
+    require(disruptor_render_arena_visible_list() == 0u,
+            "the visible list does not take the gap while an older second arena still occupies it");
+    psx_mod_write_word(kContexts[1] + kArenaOffset, moved);
     netplay = true;
     renderer_entry(&cpu, kRendererEntry);
     require(psx_mod_read_word(kContexts[1] + kArenaOffset) == original[1] && disruptor_render_arena_relocated() == 0,

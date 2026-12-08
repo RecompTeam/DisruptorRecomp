@@ -32,7 +32,9 @@
 #include "gpu_render.h"
 #include "config_loader.h"
 #include "game/language/language.h"
+#include "game/input/mouse_aim.h"
 #include "game/render/sky_grower.h"
+#include "game/input/vertical_camera.h"
 #include "game/settings/retail_options.h"
 #include "game/session/state_files.h"
 #include "gpu.h"
@@ -50,8 +52,6 @@ extern "C" void psx_host_write_byte(uint32_t address, uint8_t value);
 extern "C" uint16_t sio_get_pad_buttons_slot(int slot);
 extern "C" void psx_game_pad_word(int slot, uint16_t word);
 extern "C" void psx_host_video_get_applied_display_aspect(int *numerator, int *denominator);
-extern "C" double disruptor_mouse_vertical_pitch(void);
-extern "C" void disruptor_mouse_set_vertical_pitch(double pitch);
 extern "C" const char *psx_host_user_settings_path(void);
 extern "C" int psx_netplay_active(void);
 extern "C" int gl_renderer_smooth_fade(void);
@@ -808,7 +808,11 @@ bool keep_settings() {
                                  !recorded.has_sun_lighting || recorded.sun_lighting != sky_light;
     const bool enhanced_skyboxes = disruptor::sky_grower::enhanced();
     const bool update_skyboxes = !recorded.has_enhanced_skyboxes || recorded.enhanced_skyboxes != enhanced_skyboxes;
-    if (!add_sway && !update_fade && !update_lighting && !update_skyboxes) return true;
+    const int projection = disruptor_camera_projection_get();
+    const bool update_projection = !recorded.has_camera_projection || recorded.camera_projection != projection;
+    const bool vertical_look = disruptor_mouse_vertical_look_enabled() != 0;
+    const bool update_vertical = !recorded.has_vertical_look || recorded.vertical_look != vertical_look;
+    if (!add_sway && !update_fade && !update_lighting && !update_skyboxes && !update_projection && !update_vertical) return true;
     if (add_sway) {
         recorded.has_camera_sway = true;
         recorded.camera_sway = disruptor::retail_options::get(disruptor::retail_options::Control::sway);
@@ -819,6 +823,10 @@ bool keep_settings() {
     recorded.sun_lighting = sky_light;
     recorded.has_enhanced_skyboxes = true;
     recorded.enhanced_skyboxes = enhanced_skyboxes;
+    recorded.has_camera_projection = true;
+    recorded.camera_projection = projection;
+    recorded.has_vertical_look = true;
+    recorded.vertical_look = vertical_look;
     return PSXRecompV4::save_user_settings(copy, recorded);
 }
 
@@ -1179,6 +1187,8 @@ extern "C" int disruptor_capsule_holds_states(void) { return g_capsule.states_tu
 extern "C" int disruptor_capsule_recording(void) {
     return g_capsule.recording != Recording::kOff || g_capsule.replay != Replay::kOff ? 1 : 0;
 }
+
+extern "C" int disruptor_capsule_replaying_as_shown(void) { return g_capsule.as_shown ? 1 : 0; }
 
 extern "C" void disruptor_capsule_key(int repeat, int ctrl, int shift) {
     switch (disruptor::capsule::press(repeat != 0, ctrl != 0, shift != 0, g_capsule.recording != Recording::kOff)) {

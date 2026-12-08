@@ -16,6 +16,7 @@
  */
 
 #include "game/input/vertical_camera.h"
+#include "gpu_view_projection.h"
 
 #include "game/input/mouse_aim.h"
 
@@ -40,6 +41,8 @@
 extern "C" void gpu_geometry_camera_projection_center_y_set(double center_y);
 extern "C" double gpu_geometry_camera_projection_center_y_get(void);
 extern "C" void gpu_geometry_camera_projection_focal_scale_set(double scale);
+extern "C" void gpu_geometry_camera_visibility_scale_set(double scale);
+extern "C" void gpu_geometry_camera_projection_changed(void);
 extern "C" void gpu_geometry_camera_projection_end(void);
 extern "C" int gpu_geometry_correction_enabled(void);
 extern "C" int gpu_sprite_placement_available(void);
@@ -123,7 +126,11 @@ std::atomic<int> g_effective_active{0};
 std::atomic<int> g_free_aim{0};
 std::atomic<uint32_t> g_live_frames{0};
 std::atomic<int> g_field_of_view{PSXRecompV4::kDisruptorFovOriginal};
+std::atomic<int> g_camera_projection{PSX_CAMERA_PANINI};
 uint16_t g_original_focal = 0, g_world_focal = 0;
+PsxCameraBounds g_visibility_bounds{};
+bool g_visibility_active = false;
+int32_t g_visibility_top = 0, g_visibility_bottom = 240;
 
 bool comparator_active() {
     /* The optional differential checker runs a compiled RECORD pass followed
@@ -235,8 +242,9 @@ void publish_pitch(CPUState *cpu, double pitch, double focal_scale) {
 }
 
 void restore_world_focal(CPUState *cpu) {
-    if (!g_original_focal) return;
+    g_visibility_active = false;
     gpu_geometry_camera_projection_end();
+    if (!g_original_focal) return;
     if (static_cast<uint16_t>(cpu->gte_ctrl[kGteProjectionDistance]) == g_world_focal)
         gte_write_ctrl(cpu, kGteProjectionDistance, g_original_focal);
     g_original_focal = 0;
@@ -273,6 +281,16 @@ void renderer_entry(CPUState *cpu, uint32_t address) {
     disruptor_mouse_late_tilt();
     publish_pitch(cpu,
                   g_requested_pitch.load(std::memory_order_acquire), focal_scale);
+    if (gpu_geometry_correction_enabled() && disruptor_camera_projection_get() != PSX_CAMERA_LEGACY) {
+        const double pitch = g_effective_pitch.load(std::memory_order_relaxed) * (2.0 * kPi / kFullTurnUnits);
+        if (pitch != 0.0) {
+            g_visibility_bounds = psx_camera_cull_bounds(pitch, 120.0 / (kProjectionH * focal_scale));
+            const double centre = double(g_effective_center16.load(std::memory_order_relaxed))/65536.0;
+            const double focal = kProjectionH*focal_scale;
+            g_visibility_active=psx_camera_source_rows(g_visibility_bounds,centre,focal,&g_visibility_top,&g_visibility_bottom)!=0;
+            if(g_visibility_active)gpu_geometry_camera_visibility_scale_set(focal_scale * g_visibility_bounds.horizontal_scale);
+        }
+    }
 }
 
 const CenterSite *find_center_site(uint32_t pc, uint32_t opcode) {
@@ -320,7 +338,11 @@ void widen_vertical_cull(CPUState *cpu, const CullSite& site) {
         (site.depth_register == 20u ? 64 : 0);
     const int64_t margin = static_cast<int64_t>(std::llround(
         std::abs(static_cast<double>(depth)) * slope + std::abs(static_cast<double>(native_bound)) * extra_view));
-    const int64_t widened_bound = native_bound + margin;
+    int64_t widened_bound = native_bound + margin;
+    if (g_visibility_active && depth > 0) {
+        const double reach = site.negative_side ? -g_visibility_bounds.vertical_min : g_visibility_bounds.vertical_max;
+        widened_bound = std::max(widened_bound, native_bound - depth + static_cast<int64_t>(std::ceil(depth * reach)));
+    }
     const int64_t vertical = signed_register(cpu, site.vertical_register);
     const int64_t compared_vertical = site.negative_side ? -vertical : vertical;
 
@@ -626,6 +648,20 @@ extern "C" void disruptor_field_of_view_set(int percent) {
 extern "C" int disruptor_field_of_view_get(void) {
     return g_field_of_view.load(std::memory_order_relaxed);
 }
+
+extern "C" void disruptor_camera_projection_set(int mode) {
+    mode = std::clamp(mode, int(PSX_CAMERA_LEGACY), int(PSX_CAMERA_PANINI));
+    if(g_camera_projection.exchange(mode,std::memory_order_relaxed)!=mode)gpu_geometry_camera_projection_changed();
+}
+
+extern "C" int disruptor_camera_projection_get(void) { return g_camera_projection.load(std::memory_order_relaxed); }
+extern "C" int disruptor_camera_source_rows(int32_t *top,int32_t *bottom) {
+    if(!g_visibility_active)return 0;
+    if(top)*top=g_visibility_top;
+    if(bottom)*bottom=g_visibility_bottom;
+    return 1;
+}
+extern "C" int psx_game_camera_projection_mode(void) { return disruptor_camera_projection_get(); }
 
 extern "C" void disruptor_vertical_camera_instruction_hook(
         CPUState *cpu, uint32_t pc, uint32_t instruction, int phase) {

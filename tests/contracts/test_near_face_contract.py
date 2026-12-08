@@ -111,11 +111,16 @@ require(
 require(
     "    s_near_face = 0;\n" in gpu
     and "            if (!s_packet_corners[i].viewed) viewed = 0;\n" in gpu
-    and "    if (viewed && psx_near_polygon(view, pinned, count)) {\n" in gpu
+    and "const int near_polygon = viewed && psx_near_polygon(view, pinned, count);" in gpu
+    and "if (near_polygon || (projected_recovery && projected_world)) {" in gpu
+    and "triangle_count < 2 || resolved != count" in gpu
+    and "psx_projected_world_polygon(view, s_packet_corners, count) &&" in gpu
+    and "psx_projected_world_rows(view, count, s_geometry_camera_source_top, s_geometry_camera_source_bottom);" in gpu
+    and "(s_geometry_camera_source_top < 0 || s_geometry_camera_source_bottom > 240)" in gpu
     and "            psx_near_place(&view[i], (double)(vx[i] - raw_x[i]), (double)(vy[i] - raw_y[i]), s_near_place[i]);\n"
     "            if (got[i] && !pinned[i] && !psx_near_depth(view[i].w, view[i].focal)) {"
     in gpu
-    and "        s_near_face = 1;\n        resolved = count;\n" in gpu
+    and "        s_near_face = 1;\n        s_projected_near = projected_world;\n        resolved = count;\n" in gpu
     and "            if (s_near_face && !s_precise_vertex_identity[i] && view[i].identity)\n"
     "                s_precise_vertex_identity[i] = view[i].identity | PSX_NEAR_IDENTITY;\n"
     in gpu
@@ -151,12 +156,12 @@ require(
     "    const int banded = s_next_band, canonical = !banded || s_next_band_target == GR_COLUMN_BOTH;\n"
     "    const int near_only = banded && s_next_band_target == GR_COLUMN_NEAR_ONLY;\n"
     "    s_next_band = 0;\n"
-    "    const int cut_corners = near_face ? -1 : turn_clip(px, py, visual_flags, banded, s_next_band_low, s_next_band_high, cut);\n"
+    "    int cut_corners = near_face ? -1 : turn_clip(px, py, visual_flags, banded, s_next_band_low, s_next_band_high, cut);\n"
     in renderer
     and "        const float near_w[3] = {s_near[0][2], s_near[1][2], s_near[2][2]};\n        int world = psx_world_depth_triangle_class(s_world_depth || s_zbuffer_oracle, visual_flags, near_face, near_w, turned_z, s_world_margin);\n"
     in renderer
     and "            if (near_face) {\n"
-    "                const int source_corner = deferred ? 0 : i;\n"
+    "                const int source_corner = deferred || wrapped_io ? 0 : i;\n"
     "                vp[19] = 4.0f;\n"
     "                memcpy(&vp[20], s_near[source_corner], sizeof(s_near[source_corner]));\n"
     "                vp[24] = s_next_band_low;\n"
@@ -225,29 +230,29 @@ require(
     "            }\n"
     "            for (int k=0;k<3 && carried;++k) {\n"
     "                float *v=&scratch[(j+k)*TEXV], before[3];\n"
-    "                if (temporal_near_find(s,c->first+j+k,&s_temp_prev,s->camera.shift,1,nx[k],ny[k],weight[k],v[22],before))\n"
+    "                double shared_x, shared_y, shared_weight;\n"
+    "                if (gpu_temporal_near_share(&s->from[ti],k,&shared_x,&shared_y,&shared_weight))\n"
+    "                    psx_near_between(shared_x,shared_y,shared_weight,alpha,&v[20]);\n"
+    "                else if (temporal_near_find(s,c->first+j+k,&s_temp_prev,s->camera.shift,1,nx[k],ny[k],weight[k],v[22],before))\n"
     "                    psx_near_towards(before,alpha,&v[20]);\n"
     "                else psx_near_between(nx[k],ny[k],weight[k],alpha,&v[20]);\n"
     in presenter
     and "            if (!show) continue;\n            if (t && source[19]>3.5f && source[19]<4.5f) {\n" in presenter
-    and "                show=opaque && s->onward_ok;\n"
-    "                for (int k=0;k<3 && show;++k) {\n"
-    "                    const float *v=&source[k*TEXV];\n"
-    "                    show=gpu_temporal_camera_project_h(&s->onward,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]);\n"
-    "                }\n"
-    "                if (!show) continue;\n"
+    and "if (!(c->semi<0 || (c->textured && c->semi==4)) || !s->onward_ok) return 0;" in presenter
+    and "if(!gpu_temporal_camera_project_h(&s->onward,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]))return 0;"
     in presenter
-    and "                    if (temporal_near_find(p,c->first+j+k,s,s->camera.shift,-1,nx[k],ny[k],weight[k],v[22],after)) "
-    "psx_near_towards(after,1.0f-alpha,&v[20]);\n"
-    "                    else psx_near_between(nx[k],ny[k],weight[k],1.0f-alpha,&v[20]);\n"
-    "                    if (covered) psx_near_farther(&v[20],TEMP_ORDER_CLEARANCE);\n"
-    "                    v[0]=v[20]; v[1]=v[21];\n"
-    in presenter
+    and "if(temporal_near_find(p,c->first+j+k,s,s->camera.shift,-1,nx[k],ny[k],weight[k],v[22],after))" in presenter
+    and "psx_near_towards(after,1.0f-alpha,&v[20]);" in presenter
+    and "else psx_near_between(nx[k],ny[k],weight[k],1.0f-alpha,&v[20]);" in presenter
+    and "if(covered)psx_near_farther(&v[20],TEMP_ORDER_CLEARANCE);" in presenter
+    and "if(!temporal_underlay_near(p,s,c,j,alpha,covered,draw))continue;" in presenter
+    and "temporal_underlay_near(p,s,c,j,0.0f,0,a)" in presenter
+    and "temporal_underlay_near(p,s,c,j,1.0f,0,b)" in presenter
     and "        s->onward_ok=s->camera.inliers>=GPU_TEMPORAL_CAMERA_MIN_INLIERS && gpu_temporal_camera_invert(&s->camera,&s->onward);\n"
     in presenter
     and "    place[0] = place[1] = 0.0f;\n    place[2] = 1.0f;\n" in header,
-    "between frames a near face moves only when the camera carries all three corners, each from its own place in the frame before "
-    "or by the camera, and a near face the game dropped goes under the scene the same way by the camera's inverse or not at all",
+    "a near face follows the shared mesh path, its previous corner or the camera only when all three corners can be carried. "
+    "a departed near face follows the camera's inverse or is omitted",
 )
 
 

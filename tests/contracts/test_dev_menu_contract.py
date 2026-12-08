@@ -308,8 +308,9 @@ require(
     and "        if (crosshair && !achievements && !pointing && !disruptor_capsule_notice()) return crosshair_apart();\n"
     in menu
     and "    take_crosshair();\n    return kLayer | PSX_HOST_UI_APART;\n" in menu
-    and "disruptor::crosshair::packed(g_crosshair_style)" in function_body(menu, "take_crosshair")
+    and "disruptor::crosshair::packed(g_crosshair_style, {}, g_impact_style)" in function_body(menu, "take_crosshair")
     and "auto impact = impact_indicator::shown(display_y);" in function_body(menu, "present_crosshair")
+    and "disruptor::crosshair::with_impact(base, impact)" in function_body(menu, "present_crosshair")
     and "disruptor::crosshair::in_drawable(impact, picture_width, picture_height, drawable_height)"
     in function_body(menu, "psx_game_crosshair_scale_snapshot")
     and "scale_present_crosshair(lw, lh, wh);" in function_body(gl, "gl_renderer_present_vram")
@@ -365,7 +366,7 @@ require(
     presenter.index("interp_draw_quad(")
     < presenter.index("interp_submit_picture(image, shown < 1.0f, ww, wh);")
     < presenter.index("shown_capture(1, shown);")
-    < presenter.index("gl_window_swap(&s_present_clock, &swapped)")
+    < presenter.index("gl_window_swap_timed_checked(&s_present_clock, &swapped,")
     and submission.index("interp_layer_draw(ww, wh);") < submission.index("s_interp_draw_fence = p_glFenceSync("),
     "the presenter lays the layer over its picture before the fence the main thread waits on, the read-back and the swap",
 )
@@ -455,8 +456,8 @@ for token in (
     "new_scratch_tex",
     "new_wide_tex",
     "rescale_into",
-    "rebuild_target_stencil",
-    "u_shift",
+    "rebuild_replacement_stencil",
+    "raster_shift",
     "gl_renderer_invalidate_present",
     "delete_scale_target",
 ):
@@ -1115,6 +1116,7 @@ automatic_render_controls = {
     "disruptor.depth_sorted_world",
     "disruptor.high_precision_camera",
     "disruptor.smooth_fade",
+    "disruptor.camera_projection",
 }
 fixed_light_amounts = {
     "disruptor.probe_strength",
@@ -1124,7 +1126,7 @@ fixed_light_amounts = {
     "disruptor.shot_light_strength",
 }
 require(
-    len(shared_keys) == 90
+    len(shared_keys) == 94
     and staged_keys
     == shared_keys
     - legacy_light_offsets
@@ -1149,6 +1151,8 @@ require(
     and "gl_renderer_set_gap_fill(!replay || settings.gap_filling)" in menu
     and "gl_renderer_set_world_depth(!replay || settings.depth_sorted_world)" in menu
     and "apply_smooth_turn(true)" in menu
+    and "disruptor_camera_projection_set(settings::camera_projection_for(settings, settings::camera_replay_override()));"
+    in menu
     and "disruptor_mouse_aim_set_enabled(mouse_aim ? 1 : 0)" in menu,
     "geometry improvements and smooth turning apply at normal startup with mouse input still under its own switch",
 )
@@ -1301,6 +1305,7 @@ LIVE = (
     '    if (key == "disruptor.air_light") return gl_renderer_ddgi_air() != 0;\n'
     '    if (key == "disruptor.vertical_look") return disruptor_mouse_vertical_look_enabled() != 0;\n'
     '    if (key == "disruptor.crosshair") return disruptor_mouse_crosshair() != 0;\n'
+    '    if (key == "disruptor.impact_indicator") return impact_indicator::enabled();\n'
     '    if (key == "disruptor.number_keys") return disruptor_number_keys_enabled() != 0;\n'
     '    if (key == "disruptor.stick_layout") return disruptor::sticks::tuning().layout != disruptor::sticks::Layout::classic;\n'
     '    if (key == "disruptor.achievements_popups") return disruptor::achievements::presentation().popups;\n'
@@ -1336,8 +1341,9 @@ told = set(re.findall(r'key == "([\w.]+)"', function_body(menu, "prerequisite_on
 require(
     RULE in options
     and LIVE in menu
-    and len(needing) == 50
+    and len(needing) == 54
     and needing["disruptor.field_of_view"] == ["disruptor.geometry_correction"]
+    and needing["disruptor.camera_projection"] == ["disruptor.geometry_correction"]
     and needing["disruptor.high_precision_camera"] == ["disruptor.mouse_aim", "disruptor.geometry_correction"]
     and asked
     == set(needing)
@@ -1372,7 +1378,7 @@ def greyed_by_own_rule(source: str, key: str) -> bool:
 
 greyed = asked - {"video.frame_interpolation"}
 require(
-    len(greyed) == 36
+    len(greyed) == 39
     and all(greyed_by_own_rule(menu, key) for key in greyed)
     and not greyed_by_own_rule(
         menu.replace("    if (!fog_applies) ImGui::BeginDisabled();\n", "    if (false) ImGui::BeginDisabled();\n"),

@@ -155,6 +155,8 @@ void test_the_look_is_chosen_for_each_panorama() {
     expect(rooftop.size_per_mille == 1000 && rooftop.sampling == look::Sampling::kOriginal, "the rooftop panorama uses its original filter");
     const auto ice = look::look(0x30776B002F9D32F5ull);
     expect(ice.size_per_mille == 1000 && ice.sampling == look::Sampling::kBlendTiles, "the ice panorama blends the edges of its sky tiles");
+    const auto prison = look::look(0x705B8BFA188C1BE0ull);
+    expect(prison.size_per_mille == 1000 && prison.sampling == look::Sampling::kSmooth, "the prison ridges retain their contours with smooth edges");
     expect(look::look(0u).size_per_mille == 1000, "unknown skies keep the game's scale");
     expect(look::grown_rows(city, 128) == 140, "a full look up at 0.838 reaches 258 rows above the horizon: 138 grown, two to blend");
     expect(look::grown_rows(rooftop, 128) == 128 && look::grown_rows(look::Look{0}, 128) == 128,

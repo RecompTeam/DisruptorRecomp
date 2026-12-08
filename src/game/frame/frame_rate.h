@@ -22,6 +22,10 @@ void disruptor_frame_rate_set_unlocked(int enabled);
 /* The unlock as the frame loop takes it now: off while the game steps a fixed count of ticks a frame. */
 int disruptor_frame_rate_gameplay_unlocked(void);
 
+/* Recent logical game frames already arrive once per VBlank. */
+int disruptor_frame_rate_native_ready(void);
+void disruptor_frame_rate_reset_native_cadence(void);
+
 /* Guest CPU speed inside the unlocked frame loop: 1, 2, 4 or 8. */
 int disruptor_frame_rate_cpu_multiplier(void);
 void disruptor_frame_rate_set_cpu_multiplier(int multiplier);

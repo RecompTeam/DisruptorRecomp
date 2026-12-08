@@ -109,7 +109,9 @@ static void apply_swap_interval(void) {
     if (s_ctx) set_context_swap_interval(&s_game_clock, s_swap_interval);
 }
 
-static void gl_window_swap(GlSwapClock *clock, uint64_t *finished) {
+static int gl_window_swap_timed_checked(GlSwapClock *clock, uint64_t *finished, uint64_t *elapsed,
+                                        uint64_t expires, uint64_t *submitted,
+                                        void (*prepare)(void *), void *opaque) {
     const int disabled = psx_present_vsync_disabled();
     if (disabled) {
         if (clock->restore->pending) clock->restore->target = 0;
@@ -121,16 +123,25 @@ static void gl_window_swap(GlSwapClock *clock, uint64_t *finished) {
         set_context_swap_interval(clock, clock->restore->target);
     }
     const int observe = !clock->restore->pending && (!clock->known || clock->interval != 0) && watch_driver_swaps();
-    const uint64_t start = observe ? SDL_GetPerformanceCounter() : 0;
+    if (expires && SDL_GetPerformanceCounter() >= expires) return 0;
+    if (prepare) prepare(opaque);
+    /* Driver restores and diagnostic preparation can block; the final measured timestamp decides the swap. */
+    const uint64_t start = observe || elapsed || expires || submitted ? SDL_GetPerformanceCounter() : 0;
+    if (expires && start >= expires) return 0;
     SDL_GL_SwapWindow(s_win);
-    if (!finished && !observe) return;
+    if (!finished && !observe && !elapsed) {
+        if (submitted) *submitted = start;
+        return 1;
+    }
     const uint64_t end = SDL_GetPerformanceCounter();
+    if (submitted) *submitted = start;
     if (finished) *finished = end;
-    if (!observe || end < start) return;
+    if (elapsed) *elapsed = end >= start ? end - start : 0;
+    if (!observe || end < start) return 1;
     const uint64_t frequency = SDL_GetPerformanceFrequency();
-    if (!frequency || end - start <= frequency / 4u) return;
-    if (!read_context_swap_interval(clock) || !clock->interval) return;
-    if (!disabled && psx_present_note_slow(PSX_VIDEO_OPENGL) < 3u) return;
+    if (!frequency || end - start <= frequency / 4u) return 1;
+    if (!read_context_swap_interval(clock) || !clock->interval) return 1;
+    if (!disabled && psx_present_note_slow(PSX_VIDEO_OPENGL) < 3u) return 1;
     const int prior = clock->interval;
     if (!set_context_swap_interval(clock, 0) || clock->interval != 0) {
         /* A setter alone cannot confirm recovery. If verification was lost, restore the known interval. */
@@ -138,11 +149,20 @@ static void gl_window_swap(GlSwapClock *clock, uint64_t *finished) {
             need_restore(clock->restore, prior);
             set_context_swap_interval(clock, prior);
         }
-        return;
+        return 1;
     }
     clock->recovery_seen = 1;
     if (psx_present_disable_vsync())
         fprintf(stderr, "psxrecomp: repeated slow NVIDIA GL swaps; using the wall-clock pacer for this session\n");
+    return 1;
+}
+
+static void gl_window_swap_timed(GlSwapClock *clock, uint64_t *finished, uint64_t *elapsed) {
+    (void)gl_window_swap_timed_checked(clock, finished, elapsed, 0, NULL, NULL, NULL);
+}
+
+static void gl_window_swap(GlSwapClock *clock, uint64_t *finished) {
+    gl_window_swap_timed(clock, finished, NULL);
 }
 
 static int software_swap_interval(SDL_Renderer *renderer, int *interval) {

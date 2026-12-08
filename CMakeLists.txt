@@ -106,7 +106,7 @@ if(DISRUPTOR_DEV_TOOLS)
 endif()
 
 set(DISRUPTOR_SKY_SOURCES)
-set(DISRUPTOR_SKY_WEBP green_upper rooftops_clouds chemical_factory triton_night)
+set(DISRUPTOR_SKY_WEBP green_upper rooftops_clouds chemical_factory triton_night cloud_field jupiter_towers orbit_earth)
 foreach(sky earth city rooftop mars triton dusk green fire ${DISRUPTOR_SKY_WEBP})
     if(sky IN_LIST DISRUPTOR_SKY_WEBP)
         string(REPLACE "_" "-" sky_file "${sky}")
@@ -572,6 +572,8 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
 
     disruptor_unit_test(disruptor_cheats tests/unit/disruptor_cheats_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_vertical_camera tests/unit/disruptor_vertical_camera_test.cpp RUNTIME_HEADERS)
+disruptor_unit_test(disruptor_camera_projection tests/unit/disruptor_camera_projection_test.cpp RUNTIME_HEADERS)
+disruptor_unit_test(disruptor_camera_batch tests/unit/disruptor_camera_batch_test.c RUNTIME_HEADERS INCLUDES src "${PSXRECOMP_ROOT}/runtime/src")
     disruptor_unit_test(disruptor_far_rendering tests/unit/disruptor_far_rendering_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_sector_reach tests/unit/disruptor_sector_reach_test.cpp INCLUDES src)
 disruptor_unit_test(disruptor_portal_reach tests/unit/disruptor_portal_reach_test.cpp INCLUDES src)
@@ -579,7 +581,8 @@ disruptor_unit_test(disruptor_sky_panorama tests/unit/disruptor_sky_panorama_tes
 disruptor_unit_test(disruptor_sky_extension tests/unit/disruptor_sky_extension_test.cpp INCLUDES src)
 disruptor_unit_test(disruptor_sky_art tests/unit/disruptor_sky_art_test.cpp INCLUDES src RUNTIME_HEADERS
     SOURCES src/game/render/sky_art.cpp src/game/render/sky_grower.cpp ${DISRUPTOR_SKY_SOURCES})
-target_link_libraries(disruptor-sky-art-test PRIVATE Threads::Threads)
+target_include_directories(disruptor-sky-art-test PRIVATE "$<TARGET_PROPERTY:psx_texture_image_decode,PSX_WEBP_INCLUDE_DIR>")
+target_link_libraries(disruptor-sky-art-test PRIVATE Threads::Threads webpdecoder)
 disruptor_unit_test(disruptor_impact_indicator tests/unit/disruptor_impact_indicator_test.cpp INCLUDES src RUNTIME_HEADERS
     SOURCES src/game/render/impact_indicator.cpp)
 disruptor_unit_test(disruptor_misplaced_riser tests/unit/disruptor_misplaced_riser_test.cpp INCLUDES src)

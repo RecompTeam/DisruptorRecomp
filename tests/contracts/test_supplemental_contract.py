@@ -27,13 +27,14 @@ module = read("src/game/render/far_rendering.cpp")
 
 require(
     "    if (s_precise_grown) gr_set_world_triangle(2);  /* the game's grown second copy */\n"
-    "    else if (s_piece_outside >= 0 ? s_piece_outside : gp0_supplemental()) gr_set_world_triangle(s_piece_outside > 0 ? s_piece_outside + 2 : 3);  /* admitted only by the widened walk */\n"
+    "    else {\n"
+    "        int supplemental_kind = s_piece_outside >= 0 ? s_piece_outside : gp0_supplemental();\n"
     in gpu
+    and "        if (supplemental_kind) gr_set_world_triangle(supplemental_kind + 2);" in gpu
     and "    const uint32_t key = psx_mod_gpu_dma_resolve_address(gp0_cmd_source_addr - 4u);\n"
     "    return key ? psx_supplemental_find_again(&supplemental, &supplemental_last, key) : NULL;\n"
     in gpu
-    and "    const PsxSupplementalRange *range = gp0_supplemental_range();\n    return range && range->left > range->right;\n"
-    in gpu
+    and "static int gp0_supplemental(void) { return psx_supplemental_whole_kind(gp0_supplemental_range()); }" in gpu
     and gpu.count("    psx_supplemental_reset(&supplemental);\n") == 2
     and "    s_took_supplemental = !exact || s_next_world < 3 ? 0 : s_next_world - 2;\n" in renderer,
     "an exact polygon from a packet of the admitted table is flagged for the renderer, a grown copy stays a copy, and a "
@@ -41,7 +42,8 @@ require(
 )
 
 require(
-    "        const int supp = psx_supplemental_draw_kind(s_took_supplemental, s_zbuffer_oracle);\n" in renderer
+    "        const int supp = psx_supplemental_draw_kind(s_took_supplemental, s_zbuffer_oracle, near_face, world);\n"
+    in renderer
     and "        if (s_tb_n > 0 && (deferred ? s_tb_supp != 0 : supp != s_tb_supp)) flush_tex_batch();\n" in renderer
     and "            s_tb_supp = deferred ? 0 : supp;\n" in renderer,
     "such a polygon and its kind are a key of its batch, so a batch holds one kind alone",
@@ -55,14 +57,14 @@ require(
     < deferred.index(
         "        s_tb_supp = kind;\n        s_tb_held_back = 1;\n        flush_tex_batch_now();\n        s_tb_held_back = 0;\n"
     )
-    and "    if (!s_tb_held_back && !queued) {\n        gz_begin(GZ_CANON);\n        tex_batch_draw_passes(nverts, semi);"
+    and "    if (!s_tb_held_back && !queued) {\n        gz_begin(GZ_CANON);\n        tex_batch_draw_passes(nverts, semi,NULL);"
     in renderer
     and "    glDepthFunc(held_back ? GL_LESS : GL_LEQUAL);\n" in renderer
     and "    p_glUniform1f(s_tex_uPull, held_back ? 0.0f : s_world_margin);\n    if (held_back) glDepthFunc(GL_EQUAL);\n"
     in renderer
     and "        glDepthFunc(c->supp?GL_LESS:GL_LEQUAL); glDepthMask(GL_TRUE);\n" in presenter
     and "        if (c->supp) glDepthFunc(GL_EQUAL);\n" in presenter
-    and "    s_won_stencil = held_back;\n    tex_batch_draw_passes(nverts, semi);\n    s_won_stencil = 0;\n" in renderer
+    and "    s_won_stencil = held_back;\n    tex_batch_draw_passes(nverts, semi,indexed);\n    s_won_stencil = 0;\n" in renderer
     and "glStencilMask(HELD_BACK_WON_STENCIL | SUPPLEMENTAL_DEPTH_STENCIL);" in renderer
     and "    const GLint within = s_supp_stencil ? SUPPLEMENTAL_STENCIL | (s_won_stencil ? HELD_BACK_WON_STENCIL : 0) : 0;\n"
     in renderer
@@ -107,7 +109,7 @@ require(
         "        temporal_draw(s_tb, s_tb_identity, s_tb_fog_origins, nverts, 1, GL_TRIANGLES, semi, s_tb_mask,"
     )
     < flush.index("        if (supp) supplemental_mark(nverts, semi, 1, supp);\n        s_supp_stencil = supp;\n")
-    < flush.index("            if (mirror_depth() && s_crack_fill > 0.0f) tex_batch_outline(nverts, semi);")
+    < flush.index("            if (mirror_depth() && s_crack_fill > 0.0f) tex_batch_outline(vertices, nverts, semi,indexed);")
     < flush.index("        s_supp_stencil = 0;\n        if (supp) supplemental_mark(nverts, semi, 0, supp);\n")
     and flush.index("        gz_end(GZ_MIRROR_DEPTH);\n") < flush.index("        s_supp_stencil = 0;\n"),
     "the batch is recorded as such for the in-between frames, then marked before its outline, copies, colours and depth, "
@@ -191,8 +193,8 @@ require(
     and "    const int count = psx_coverage_span_pieces(left, right, pieces);" in pieces
     and "left > -PSX_SUPPLEMENTAL_FAR && left < (int32_t)draw_area_left" in pieces
     and "right < PSX_SUPPLEMENTAL_FAR && right > (int32_t)draw_area_right + 1" in pieces
-    and "    const int kind = psx_supplemental_span_kind(s_near_face, least, most, visible_left, visible_right);"
-    in pieces
+    and "psx_near_spans_both(s_near_place[a], s_near_place[b], s_near_place[c], visible_left, visible_right)" in pieces
+    and "    const int kind = psx_supplemental_span_kind(s_near_face, s_projected_near, two_edges);" in pieces
     and "        if (pieces[piece].outside) pieces[piece].outside = kind;" in pieces
     and "void gpu_ws_prepass_linked_list(uint32_t start_addr) {\n    coverage_list = start_addr;\n" in gpu
     and "    coverage_list_unread = 1;\n    if (coverage_dump_folder()) coverage_read_list();\n" in gpu
@@ -232,8 +234,9 @@ require(
     in renderer
     and "    case RTH_COLUMN_BAND: glb_set_column_band(v[0], v[1], v[2]); break;\n"
     in read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc")
-    and "    } else if (disruptor::portal_reach::room_band(g_face_rule.left, g_face_rule.right, g_admitted_band)) {\n"
-    in module
+    and "    } else if (g_face_rule.inner) {\n" in module
+    and "        g_admitted_band = g_face_rule.band;\n" in module
+    and "disruptor::portal_reach::source_span(span, gpu_geometry_camera_visibility_factor())" in module
     and "            gpu_supplemental_band(g_admitted_from, end, g_admitted_band.left, g_admitted_band.right);\n"
     in module,
     "room spans split the displayed face independently of sky coverage, with only the first piece drawing the canonical picture",

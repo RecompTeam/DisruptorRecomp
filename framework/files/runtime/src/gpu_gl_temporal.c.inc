@@ -21,6 +21,7 @@ typedef struct {
     int world;   /* holds only exact world polygons: drawn by depth when s_world_depth is on */
     int held;    /* holds only world sprites, see s_sprite_hold */
     int supp;    /* 1: holds only polygons the widened walk alone admits, 2: pieces past their span, see SUPPLEMENTAL_STENCIL */
+    uint64_t coverage_revision;
 } TemporalCommand;
 typedef struct {
     GLuint capture_fbo;
@@ -35,9 +36,12 @@ typedef struct {
     int *matches;
     int nv, nt, nc, active, bad, clear_y, clear_h, width, height, scale;
     NightView night_view;
+    GteCameraPose draw_pose;
     int night_raw;
     float focal_x, focal_y, focal_scale, centre_y;
+    int camera_mode;
     int origin_y, texture_count, texture_quiet, matched, world, moving;
+    int raster_stationary;
     int32_t static_fog_origin[3];
     int static_fog_origin_state;
     int backdrop;  /* it has placed backdrop tiles: the panorama's numbers below are theirs, see PsxWsPlacedTile */
@@ -54,6 +58,8 @@ typedef struct {
     int onward_ok, matched_previous;
     int64_t water_tick;  /* -1 without runoff, -2 when the draws use different ticks */
     int archive_terminal;
+    int blast_animation;
+    int64_t blast_tick;  /* -1 without a tick, -2 if a captured band contains different game ticks */
     float clear[4], tint;
     GLuint textures[TEMP_MAX_TEXTURES];
     uint64_t texture_generation[TEMP_MAX_TEXTURES];
@@ -67,6 +73,7 @@ static GpuTemporalCamera s_temp_camera; /* the last interval's camera, a hypothe
 static GpuTemporalMeshWorkspace s_temp_mesh_workspace;
 static SDL_atomic_t s_temp_worker_ready;
 static uint64_t s_temp_published, s_temp_replays, s_temp_fallbacks;
+static uint64_t s_temp_static_reuses, s_temp_partial_reuses;
 static int s_temp_verify_left;
 static int s_temp_last_matched, s_temp_last_world, s_temp_last_ready;
 static GLuint s_temp_geo_prog, s_temp_tex_prog, s_temp_present_prog;
@@ -77,25 +84,45 @@ typedef struct { int first, count; } TemporalVertexRange;
 static TemporalVertexRange s_temp_under_ranges[TEMP_MAX_COMMANDS];
 static float *s_temp_under_vertices;
 static int s_temp_under_capacity, s_temp_under_cached;
-static int s_temp_width, s_temp_scale;
+static int s_temp_width, s_temp_scale, s_temp_rows;
+static int s_temp_compact=1;
+typedef struct { int width,rows,scale,samples; uint64_t until; } TemporalTargetRetry;
+static TemporalTargetRetry s_temp_target_retry;
 typedef struct {
     GLuint fbo, color, color_storage, depth, depth_storage;
     int height;
 } TemporalMultisample;
 static TemporalMultisample s_temp_ms;
-static int s_temp_samples, s_temp_failed_ms_height, s_temp_shading;
+static int s_temp_samples, s_temp_failed_ms_rows, s_temp_shading;
 static int s_temp_underlaying;  /* departed faces are being drawn: they keep the depth rule of their own pass */
 static int s_temp_marked;       /* the textured program is the one that tells fillers apart */
 typedef struct { int left, top, right, bottom, set; } TemporalSupplementalBounds;
 static TemporalSupplementalBounds s_temp_supplemental_bounds;
 static int s_temp_part;         /* what temporal_submit draws of a command: 0 all of it, 1 its fillers alone, 2 its polygons alone */
 static float s_temp_sky_moved;  /* the in-between horizon's shift from the drawn scene's own, in rows */
-static GLint s_temp_uPull=-1, s_temp_uHold=-1, s_temp_uWaterTick=-1;
+static float s_temp_view_horizon; /* one projection for all geometry in this intermediate picture */
+typedef struct { int left, top, right, bottom, set; } TemporalDamage;
+static TemporalDamage s_temp_damage_clip;
+static uint64_t s_reuse_capture = UINT64_MAX;
+static int s_reuse_plan;
+
+static void temporal_scissor(int x, int y, int w, int h) {
+    if (s_temp_damage_clip.set) {
+        const int right = x + w, bottom = y + h;
+        x = x > s_temp_damage_clip.left ? x : s_temp_damage_clip.left;
+        y = y > s_temp_damage_clip.top ? y : s_temp_damage_clip.top;
+        w = (right < s_temp_damage_clip.right ? right : s_temp_damage_clip.right) - x;
+        h = (bottom < s_temp_damage_clip.bottom ? bottom : s_temp_damage_clip.bottom) - y;
+    }
+    glScissor(x, y, w > 0 ? w : 0, h > 0 ? h : 0);
+}
+static GLint s_temp_uPull=-1, s_temp_uHold=-1, s_temp_uWaterTick=-1, s_temp_uBlastBefore=-1;
 static int s_temp_fill;         /* departed faces are leaving their depth where the scene left none, see temporal_submit */
 static float s_temp_scratch[TEXBATCH_MAXV * TEXV], s_temp_under[TEXBATCH_MAXV * TEXV];
 typedef struct {
     GLint shift, xhalf, visual, options, twin, mask, filter, pass, semi, fade, fade_at, fade_power, fade_blocks, fade_block_count, dissolve, clear;
-    GLint ground_samples, ground_share, ground_view, sample_at;
+    ViewLensUniforms lens;
+    GLint ground_samples, ground_share, ground_view, sample_at, opaque_depth;
     GLint sky, sky_frame, sky_cells, sky_shape, sky_irregular, sky_grown, sky_focal_scale;
     int sky_sent;  /* the panorama generation its cells were sent for */
 } TemporalUniforms;
@@ -224,10 +251,18 @@ static TemporalScene *temporal_builder(GLuint fbo, int y, int h) {
     }
     return NULL;
 }
+static void temporal_note_blast_tick(uint32_t tick) {
+    if (!temporal_recording()) return;
+    TemporalScene *s = temporal_builder(g_wide_cur, s_area_y1, s_area_y2-s_area_y1+1);
+    if (!s) return;
+    if (s->blast_tick == -1) s->blast_tick = (int64_t)tick;
+    else if (s->blast_tick != (int64_t)tick) s->blast_tick = -2;
+}
 static void temporal_reset(void) {
     for (int i = 0; i < TEMP_BUILD_SLOTS; ++i)
         if (!s_temp_held[i]) { s_temp_build[i].active = 0; s_temp_build[i].capture_fbo=0; }
     s_temp_prev.active = s_temp_curr.active = 0;
+    s_reuse_capture=UINT64_MAX;s_reuse_plan=0;s_temp_damage_clip.set=0;
     ++s_temp_generation;
 }
 static int temporal_allocate(TemporalScene *s) {
@@ -266,11 +301,14 @@ static void temporal_begin(GLuint fbo, int y, int h, uint16_t color, NightView s
     s->near_count = 0;
     s->water_tick = -1;
     s->archive_terminal = 0;
+    s->blast_animation = 0;
+    s->blast_tick = -1;
     s->night_view = sky_view;
     s->focal_x = s_yaw_focal_x;
     s->focal_y = s_yaw_focal_y;
     s->focal_scale = presentation_focal_scale();
     s->centre_y = s_yaw_center_y_relative;
+    s->camera_mode = s_geometry_correction?s_camera_mode:PSX_CAMERA_LEGACY;
     if (s->texture_count > TEMP_KEPT_TEXTURES) s->texture_quiet = 0;
     else if (s->texture_quiet < TEMP_QUIET_USES && ++s->texture_quiet == TEMP_QUIET_USES) {
         glDeleteTextures(TEMP_MAX_TEXTURES - TEMP_KEPT_TEXTURES, s->textures + TEMP_KEPT_TEXTURES);
@@ -295,6 +333,16 @@ static void temporal_invalidate_surface(GLuint fbo) {
  * handles texture uploads between draws, without sampling mutable VRAM from
  * the other context. A bounded overflow holds the real frame. A snapshot kept
  * from an earlier frame takes only what changed since, see PsxRawChanges. */
+/* A failed copy may have left any pending snapshot incomplete, including a reused texture. */
+static void temporal_coverage_failed(void) {
+    for (int i = 0; i < TEMP_BUILD_SLOTS; ++i) {
+        if (s_temp_held[i]) continue;
+        TemporalScene *scene = &s_temp_build[i];
+        if (scene->active) scene->bad = 6;
+        memset(scene->texture_generation, 0, sizeof(scene->texture_generation));
+    }
+}
+
 static int temporal_texture(TemporalScene *s) {
     for (int i = 0; i < s->texture_count; ++i)
         if (s->texture_generation[i] == s_temporal_raw.generation) return i;
@@ -331,6 +379,8 @@ static int temporal_texture(TemporalScene *s) {
         p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, (GLuint)read_fbo);
         glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
     }
+    if (s_depth_coverage_enabled && count)
+        atomic_fetch_or(&s_depth_coverage_pending, COVERAGE_TEXTURE_COPY);
     s->texture_generation[i] = s_temporal_raw.generation;
     return i;
 }
@@ -416,6 +466,7 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, con
     c->world=textured && s_draw_world;
     c->held=textured && s_draw_held;
     c->supp=textured ? s_draw_supp : 0;
+    c->coverage_revision = textured && c->world ? s_draw_coverage_revision : 0;
     c->sy=direct ? 0 : s_area_y1; c->sh=direct ? VRAM_H : s_area_y2-s_area_y1+1;
     if (twin) memcpy(c->twin, twin, sizeof(c->twin));
     c->texture=textured ? temporal_texture(s) : -1;
@@ -446,7 +497,8 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, con
     if (mode == GL_TRIANGLES) for (int i=0; i<n; i+=3) {
         const float *first = &s->vertices[(s->nv+i)*TEXV];
         if (textured && first[28] != 0.0f) {
-            if (first[28] < 0.0f) s->archive_terminal = 1;
+            if (first[28] <= -1048577.0f) s->blast_animation = 1;
+            else if (first[28] < 0.0f) s->archive_terminal = 1;
             else {
                 const uint32_t tag = (uint32_t)first[28];
                 if ((tag & 3u) == 1u) {
@@ -584,7 +636,9 @@ typedef struct {
     float backdrop_origin, sky_shift;
     int sky_known;
     int64_t water_tick;
+    int64_t blast_tick;
     NightView night_view;
+    GteCameraPose draw_pose;
     int32_t static_fog_origin[3];
     int static_fog_origin_valid;
 } TemporalAgainst;
@@ -594,15 +648,24 @@ static int temporal_water_elapsed(int64_t before, int64_t after) {
     const uint32_t elapsed = (uint32_t)(after - before);
     return elapsed <= 8u ? (int)elapsed : -1;
 }
+static int temporal_blast_elapsed(int64_t before, int64_t after) {
+    if (before < 0 || after < 0) return 0;
+    const uint32_t elapsed = (uint32_t)(after - before);
+    return elapsed <= 2u ? (int)elapsed : 0;
+}
 
 /* The builder's scene for a display band moved to the band's rows, the cheap part of a capture. Game thread. */
 static TemporalScene *temporal_prepare_scene(GLuint fbo, int y, int w, int h) {
+    // Finish any unchecked snapshot copy before the builder can be handed to the match worker.
+    coverage_verify_pending();
+    if (atomic_load(&s_depth_coverage_pending) & COVERAGE_TEXTURE_COPY) return NULL;
     TemporalScene *s=temporal_builder(fbo,y,h);
     if (!temporal_recording() || !s || !s->active || s->bad ||
         s->clear_y > y || s->clear_y+s->clear_h < y+h ||
         s->width != w || s->scale != s_scale || !s->nc) return NULL;
-    s->origin_y=y; s->height=h; s->matched=s->world=s->moving=0;
+    s->origin_y=y; s->height=h; s->matched=s->world=s->moving=0; s->raster_stationary=0;
     s->ddgi=s_ddgi_frame_now;
+    s->draw_pose=s_temporal_present_pose;
     s->backdrop_back=0.0f; s->sky_back=0.0f;
     memset(&s->mesh_stats,0,sizeof(s->mesh_stats));
     for (int i=0; i<s->nc; ++i) {
@@ -626,14 +689,19 @@ static TemporalScene *temporal_prepare_scene(GLuint fbo, int y, int w, int h) {
 static void temporal_against(const TemporalScene *s, int w, int h, TemporalAgainst *a) {
     a->ok=s_temp_curr.active && s_temp_curr.width==w && s_temp_curr.height==h &&
           s_temp_curr.scale==s_scale && s_temp_curr.tint==s->tint &&
-          s_temp_curr.focal_x==s->focal_x && s_temp_curr.focal_y==s->focal_y;
+          s_temp_curr.focal_x==s->focal_x && s_temp_curr.focal_y==s->focal_y && s_temp_curr.camera_mode==s->camera_mode;
+    if (a->ok && s_temp_curr.night_view.draw_heading && s->night_view.draw_heading)
+        a->ok=gpu_temporal_yaw_interval_safe(s_temp_curr.night_view.draw_heading-1+s_temp_curr.night_view.yaw_fraction,
+            s->night_view.draw_heading-1+s->night_view.yaw_fraction,w,s->focal_x);
     a->match_index=&s_temp_curr.match_index;
     a->triangles=s_temp_curr.triangles; a->nt=s_temp_curr.nt;
     a->camera=s_temp_camera;
     a->backdrop=s_temp_curr.backdrop; a->backdrop_origin=s_temp_curr.backdrop_origin; a->sky_shift=s_temp_curr.sky_frame[3];
     a->sky_known=s_temp_curr.sky_known;
     a->water_tick=s_temp_curr.water_tick;
+    a->blast_tick=s_temp_curr.blast_animation ? s_temp_curr.blast_tick : -1;
     a->night_view=s_temp_curr.night_view;
+    a->draw_pose=s_temp_curr.draw_pose;
     a->static_fog_origin_valid = s_temp_curr.static_fog_origin_state == 1;
     memcpy(a->static_fog_origin, s_temp_curr.static_fog_origin, sizeof a->static_fog_origin);
 }
@@ -659,14 +727,21 @@ static void temporal_match_scene(TemporalScene *s, const TemporalAgainst *a) {
         s->camera=a->camera;
         int fog_shift[3];
         const int have_fog_shift = temporal_static_fog_shift(a, s, fog_shift);
-        s->moving=gpu_temporal_mesh_prepare_scene(
+        const int stationary_camera = gte_pose_same_projection(&a->draw_pose, &s->draw_pose) &&
+            a->night_view.yaw_sine == s->night_view.yaw_sine && a->night_view.yaw_cosine == s->night_view.yaw_cosine &&
+            a->night_view.horizon == s->night_view.horizon && a->night_view.camera_mode == s->night_view.camera_mode;
+        s->moving=gpu_temporal_mesh_prepare_scene_with_pose(
             a->triangles,a->nt,s->triangles,s->nt,s->matches,s->from,
             &s->mesh_stats,s->start,s->gone_to,s->gone,
-            &s->camera,&s_temp_mesh_workspace,have_fog_shift ? fog_shift : NULL);
+            &s->camera,&s_temp_mesh_workspace,have_fog_shift ? fog_shift : NULL,stationary_camera,
+            1.0f / (256.0f * s->scale));
+        s->raster_stationary = stationary_camera && s->camera.stationary && !s->moving;
         if (!s->moving && s->world && s->matched &&
             (temporal_water_elapsed(a->water_tick, s->water_tick) > 0 ||
+             (s->blast_animation && temporal_blast_elapsed(a->blast_tick, s->blast_tick) > 0) ||
              night_smoke_moving(&a->night_view, &s->night_view, s->width, s->height, s->focal_x, s->focal_y)))
             s->moving = 1;
+        if (s->raster_stationary) s->moving = 1;  /* the presenter may use the retained native raster at the requested cadence */
         s->onward_ok=s->camera.inliers>=GPU_TEMPORAL_CAMERA_MIN_INLIERS && gpu_temporal_camera_invert(&s->camera,&s->onward);
         if (s->backdrop && a->backdrop)
             s->backdrop_back=psx_ws_backdrop_back(a->backdrop_origin,s->backdrop_origin,s->backdrop_period,TEMP_BACKDROP_MOST);
@@ -734,12 +809,14 @@ static void temporal_uniforms_init(GLuint p, TemporalUniforms *u) {
     TEMP_U(shift,"u_shift"); TEMP_U(xhalf,"u_xhalf"); TEMP_U(visual,"u_visual");
     TEMP_U(options,"u_visual_options"); TEMP_U(twin,"u_twin"); TEMP_U(mask,"u_maskset");
     TEMP_U(filter,"u_filter"); TEMP_U(pass,"u_semipass"); TEMP_U(semi,"u_semimode");
+    TEMP_U(opaque_depth,"u_opaque_depth");
     TEMP_U(fade,"u_fade"); TEMP_U(fade_at,"u_fade_at"); TEMP_U(fade_power,"u_fade_power"); TEMP_U(fade_blocks,"u_fade_blocks"); TEMP_U(fade_block_count,"u_fade_block_count"); TEMP_U(dissolve,"u_dissolve"); TEMP_U(clear,"u_clear");
     TEMP_U(ground_samples,"u_ground_samples"); TEMP_U(ground_share,"u_ground_share"); TEMP_U(ground_view,"u_ground_view"); TEMP_U(sample_at,"u_sample_at");
     TEMP_U(sky,"u_sky"); TEMP_U(sky_frame,"u_sky_frame"); TEMP_U(sky_cells,"u_sky_cells"); TEMP_U(sky_shape,"u_sky_shape");
     TEMP_U(sky_focal_scale,"u_sky_focal_scale");
     TEMP_U(sky_irregular,"u_sky_irregular"); TEMP_U(sky_grown,"u_sky_grown");
     u->sky_sent=-1;
+    u->lens=view_lens_locations(p);
 #undef TEMP_U
     p_glUseProgram(p);
     p_glUniform1i(p_glGetUniformLocation(p,"u_scene_depth"),HOLD_DEPTH_UNIT);
@@ -749,20 +826,24 @@ static void temporal_uniforms_init(GLuint p, TemporalUniforms *u) {
     p_glUniform1i(p_glGetUniformLocation(p,"u_vram"),0);
     p_glUniform1i(p_glGetUniformLocation(p,"u_sky_ext"),SKY_EXT_UNIT);
     p_glUniform1i(p_glGetUniformLocation(p,"u_archive_terminal"),ARCHIVE_TERMINAL_UNIT);
+#ifdef PSX_HAS_GAME_HOST
+    cloud_field_sampler(p);
+#endif
     fortress_water_patch_uniforms(p);
 }
 /* The presenter's own copy of a vertex shader: one more attribute carries
  * the depth order. The canonical shaders stay exactly as they are. */
 static char *temporal_ordered_shader(const char *source,int location) {
-    static const char flat[]="0.0, 1.0); }\n", ordered[]="a_order, 1.0); }\n";
+    static const char flat[]="0.0, 1.0); gl_Position *= view_weight; }\n",
+                      ordered[]="camera_order(a_order,view_den), 1.0); gl_Position *= view_weight; }\n";
     const size_t length=strlen(source), tail=sizeof(flat)-1;
     const char *body=strchr(source,'\n');
     char *out;
     int written;
     if (!body || length<tail || strcmp(source+length-tail,flat)) return NULL;
-    out=(char *)malloc(length+96);
+    out=(char *)malloc(length+160);
     if (!out) return NULL;
-    written=snprintf(out,length+96,"%.*slayout(location=%d) in float a_order;\n",
+    written=snprintf(out,length+160,"%.*slayout(location=%d) in float a_order;\n",
                      (int)(body+1-source),source,location);
     memcpy(out+written,body+1,(size_t)(source+length-tail-(body+1)));
     strcpy(out+written+(source+length-tail-(body+1)),ordered);
@@ -770,6 +851,10 @@ static char *temporal_ordered_shader(const char *source,int location) {
 }
 enum { TEMP_MOTION_FLOATS = 8 };
 static GLuint s_temp_scene_vbo, s_temp_motion_vbo, s_temp_scene_vaos[2][2];
+static GLuint s_temp_camera_vao,s_temp_camera_vbo;
+static CameraIndexDraw s_temp_camera_draws[TEMP_MAX_COMMANDS];
+static uint8_t s_temp_camera_known[TEMP_MAX_COMMANDS];
+static int s_temp_camera_active,s_temp_camera_failed;
 static GpuTemporalBuffer s_temp_prepared;
 static uint64_t s_temp_uploaded_scene;
 static int s_temp_stream_failed, s_temp_stream_active, s_temp_stream_reused;
@@ -840,21 +925,60 @@ static int temporal_upload_scene_vertices(const TemporalScene *scene) {
     return 0;
 }
 
+/* Put every eligible full command's split mesh in one checked upload, before any of them is drawn. */
+static int temporal_index_prepare(const TemporalScene *scene,int first_world) {
+    if(!s_temp_camera_vao || s_temp_camera_failed || !s_temp_stream_active || s_mesh_view || s_zbuffer_oracle)return 0;
+    const CameraBatchView view=camera_batch_view(scene->camera_mode,(float)scene->width,scene->width*0.5f,0.0f,
+        s_temp_view_horizon,scene->focal_x,scene->focal_y,0.0f,1.0f,1,1);
+    if(view.lens.compression==0.0)return 0;
+    camera_index_reset(&s_camera_between_indices);
+    memset(s_temp_camera_known,0,(size_t)scene->nc);
+    int any=0;
+    for(int i=0;i<scene->nc;++i){
+        const TemporalCommand *c=&scene->commands[i];
+        if(!c->textured || !c->world || c->supp || c->held || c->mode!=GL_TRIANGLES ||
+           (c->first_tri<first_world && first_world<c->first_tri+c->count/3))continue;
+        const float *vertices=(const float *)s_temp_prepared.data+(size_t)c->first*TEXV;
+        const int split=camera_index_append(&s_camera_between_indices,vertices,c->count,1,TEXV,&view,
+                                            s_world_depth_indices?2:0,TEXBATCH_MAXV,&s_temp_camera_draws[i]);
+        if(split<0){camera_index_release(&s_camera_between_indices);return 0;}
+        s_temp_camera_known[i]=(uint8_t)(split+1);
+        any=1;
+    }
+    if(!any)return 0;
+    if(!s_camera_between_indices.index_count)return 1;
+    const size_t bytes=camera_index_pack(&s_camera_between_indices,TEXV);
+    if(!bytes){camera_index_release(&s_camera_between_indices);return 0;}
+    p_glBindVertexArray(s_temp_camera_vao);
+    p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_camera_vbo);
+    p_glBufferData(PSXGL_ARRAY_BUFFER,(ptrdiff_t)bytes,s_camera_between_indices.storage.vertices,PSXGL_STREAM_DRAW);
+    if(!wide_transfer_succeeded()){
+        s_temp_camera_failed=1;
+        camera_index_release(&s_camera_between_indices);
+        return 0;
+    }
+    return 1;
+}
+
 static int temporal_worker_init(void) {
+    const char *compact=getenv("PSX_GL_TEMPORAL_COMPACT_FBO");
+    s_temp_compact=!compact || compact[0]!='0';
     const char *verify=getenv("PSX_GL_TEMPORAL_VERIFY");
     char *geo_vs=temporal_ordered_shader(GEO_VS,4), *tex_vs=temporal_ordered_shader(TEX_VS,12);
     s_temp_verify_left=verify && verify[0]=='1' ? 3 : 0;
     s_temp_geo_prog=geo_vs ? build_program(geo_vs,GEO_FS) : 0;
     {   /* As the frame loop's programs: what a fragment is goes into the alpha for the shading to tell sprites and blends by. */
-        char *marked_vs=tex_vs ? shader_variant(tex_vs,"flat out float v_bill; noperspective out float v_deep; uniform float u_pull; uniform float u_hold; flat out vec3 v_ground; noperspective out float v_texel;\n","a_order, 1.0); }\n",
+        char *marked_vs=tex_vs ? shader_variant(tex_vs,"flat out float v_bill; noperspective out float v_deep; uniform float u_pull; uniform float u_hold; flat out vec3 v_ground; noperspective out float v_texel;\n","camera_order(a_order,view_den), 1.0); gl_Position *= view_weight; }\n",
             "u_visual_options.w < -3.5 ? 0.99999925 : u_visual_options.w < -2.5 || u_visual_options.w >= 1.0 ? 0.99999 : ((u_visual_options.w > 0.0 || u_visual_options.w < -1.5) ? 0.9999995 "
             ": (u_pull > 0.0 && a_order > -0.99999 && a_order < 0.99999) ? "
-            "max(1.0 - (1.0 - a_order)*(1.0 + u_pull), -1.0) : a_order), 1.0);\n"
+            "max(1.0 - (1.0 - camera_order(a_order,view_den))*(1.0 + u_pull), -1.0) : camera_order(a_order,view_den)), 1.0);\n"
+            "  float view_order=camera_order(a_order,view_den); gl_Position *= view_weight;\n"
             "  bool grown = a_visual_flags > 5.5;\n"
             "  if (u_visual_options.w == 0.0 ? grown : u_visual_options.w >= 1.0 ? (grown || !(a_visual_flags > 1.5 && a_order > -0.9999 && a_order < 0.9999))\n"
             "      : (u_visual_options.w > 0.0 && !grown)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
             "  v_deep = (a_order > -0.9999 && a_order < 0.9999) ? 1.0 : -1000.0;\n"
-            "  v_fade = (a_visual_flags > 1.5 && a_order > -0.9999 && a_order < 0.9999) ? vec2((1.0 - a_order)/32.0, a_visual_pos.x) : vec2(-1.0, 0.0);\n"
+            "  v_fade = (a_visual_flags > 1.5 && a_order > -0.9999 && a_order < 0.9999) ? vec2((1.0 - view_order)/32.0, a_visual_pos.x) : vec2(-1.0, 0.0);\n"
+            "  if(u_view_lens.w>0.5 && v_fade.x>0.0 && q>0.0 && !close){float z=32.0/(1.0-a_order);v_source_range=vec2((source_x-u_view_source.x)*z/u_view_source.z,z);v_source_range_valid=1;}\n"
             "  if (close) { v_deep = 1.0; v_fade = vec2(-1.0, 0.0);\n"
             "    if (u_visual_options.w <= 0.0) {\n"
                                   "      if (u_visual_options.w > -1.5) gl_Position.z = 1.0 - 32.0*(1.0 + u_pull)/hw;\n"
@@ -862,18 +986,16 @@ static int temporal_worker_init(void) {
                                   "    } else gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }\n"
             "  v_bill = a_visual_flags < -0.5 && a_visual_flags > -1.5 ? 0.75 : (a_visual_flags < 1.5 && a_order > -0.9999 && a_order < 0.9999) ? 2.0 : 1.0;\n"
             "  if (u_hold > 0.0) gl_Position.z = (a_order > -0.9999 && a_order < 0.9999)\n"
-            "    ? max(1.0 - (1.0 - a_order)/(1.0 - u_hold), -1.0)*gl_Position.w : -gl_Position.w;\n"
-            "  v_ground = a_ground; v_texel = (a_order > -0.9999 && a_order < 0.9999) ? (1.0 - a_order)/32.0 : 0.0; }\n") : NULL;
+            "    ? max(1.0 - (1.0 - view_order)/(1.0 - u_hold), -1.0)*gl_Position.w : -gl_Position.w;\n"
+            "  v_ground = a_ground; v_texel = (a_order > -0.9999 && a_order < 0.9999) ? (1.0 - view_order)/32.0 : 0.0; }\n") : NULL;
         char *marked_fs=marked_vs ? sprite_marking_shader(TEX_FS) : NULL;
         s_temp_tex_prog=tex_vs ? build_program_ex(marked_fs ? marked_vs : tex_vs,marked_fs ? marked_fs : TEX_FS,1) : 0;
         s_temp_marked=marked_fs!=NULL;
-        char *clear_fs=supplemental_clear_shader();
         s_temp_clear_prog=0;
-        if (marked_vs && marked_fs && clear_fs) {
-            s_temp_clear_prog=build_program_ex(marked_vs,clear_fs,1);
+        if (marked_vs && marked_fs) {
+            s_temp_clear_prog=build_depth_program(marked_vs,s_depth_coverage_enabled);
             if (s_temp_clear_prog) temporal_uniforms_init(s_temp_clear_prog,&s_temp_clear_uniforms);
         }
-        free(clear_fs);
         free(marked_vs); free(marked_fs);
     }
     free(geo_vs); free(tex_vs);
@@ -884,9 +1006,13 @@ static int temporal_worker_init(void) {
     s_temp_present_uv_rect = p_glGetUniformLocation(s_temp_present_prog, "u_uv_rect");
     temporal_uniforms_init(s_temp_geo_prog,&s_temp_uniforms[0]);
     temporal_uniforms_init(s_temp_tex_prog,&s_temp_uniforms[1]);
+#ifdef PSX_HAS_GAME_HOST
+    s_cloud_tiles_between = cloud_uniform_locations(s_temp_tex_prog);
+#endif
     s_temp_uPull=p_glGetUniformLocation(s_temp_tex_prog,"u_pull");
     s_temp_uHold=p_glGetUniformLocation(s_temp_tex_prog,"u_hold");
     s_temp_uWaterTick=p_glGetUniformLocation(s_temp_tex_prog,"u_factory_water_tick");
+    s_temp_uBlastBefore=p_glGetUniformLocation(s_temp_tex_prog,"u_blast_before");
     p_glGenBuffers(1,&s_temp_vbo);
     p_glGenVertexArrays(2,s_temp_vao);
     p_glGenBuffers(1,&s_temp_under_vbo);
@@ -911,6 +1037,20 @@ static int temporal_worker_init(void) {
         }
     }
     temporal_scene_layouts();
+    s_temp_camera_vao=s_temp_camera_vbo=0;
+    if(s_camera_index_enabled && wide_transfer_ready()){
+        p_glGenVertexArrays(1,&s_temp_camera_vao);
+        p_glGenBuffers(1,&s_temp_camera_vbo);
+        if(s_temp_camera_vao && s_temp_camera_vbo){
+            bind_tex_vertices(s_temp_camera_vao,s_temp_camera_vbo);
+            p_glBindBuffer(PSXGL_ELEMENT_ARRAY_BUFFER,s_temp_camera_vbo);
+        }
+        if(!wide_transfer_succeeded() || !s_temp_camera_vao || !s_temp_camera_vbo){
+            if(s_temp_camera_vao)p_glDeleteVertexArrays(1,&s_temp_camera_vao);
+            if(s_temp_camera_vbo)p_glDeleteBuffers(1,&s_temp_camera_vbo);
+            s_temp_camera_vao=s_temp_camera_vbo=0;
+        }
+    }
     p_glBindVertexArray(0); p_glUseProgram(0);
     return 1;
 }
@@ -923,47 +1063,62 @@ static void temporal_multisample_release(TemporalMultisample *target) {
     memset(target,0,sizeof(*target));
 }
 static int temporal_multisample_target(int width,int height,int scale,int samples) {
+    if(!wide_transfer_ready())return 0;
     TemporalMultisample target={0};
+    const int rows=s_temp_compact?s_temp_rows:height*scale;
     p_glGenFramebuffers(1,&target.fbo);
     if (!target.fbo) return 0;
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER,target.fbo);
-    ms_color_attach(&target.color,&target.color_storage,samples,width*scale,height*scale);
-    ms_depth_attach(&target.depth,&target.depth_storage,samples,width*scale,height*scale);
+    ms_color_attach(&target.color,&target.color_storage,samples,width*scale,rows);
+    ms_depth_attach(&target.depth,&target.depth_storage,samples,width*scale,rows);
     const int complete=(target.depth || target.depth_storage) &&
         p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER)==PSXGL_FRAMEBUFFER_COMPLETE;
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER,0);
-    if (!complete) {
+    const int clean=wide_transfer_succeeded();
+    if (!complete || !clean) {
         temporal_multisample_release(&target);
         return 0;
     }
     temporal_multisample_release(&s_temp_ms);
-    target.height=height;
+    target.height=s_temp_compact?(rows-(rows<VRAM_H*scale?1:0))/scale:height;
     s_temp_ms=target;
     return 1;
 }
 static int temporal_ms_ready(int height) {
     return s_temp_ms.fbo && s_temp_ms.height>=height;
 }
-static int temporal_target(int width,int height,int scale) {
+static int temporal_target(int width,int height,int scale,const PsxTemporalTargetLayout *layout) {
     const int samples=s_msaa;
-    if (!s_temp_fbo || s_temp_width!=width || s_temp_scale!=scale || s_temp_samples!=samples) {
-        temporal_multisample_release(&s_temp_ms);
-        s_temp_failed_ms_height=0;
-        delete_scale_target(&s_temp_fbo,&s_temp_tex,NULL);
-        if (s_temp_depth) glDeleteTextures(1,&s_temp_depth);
-        s_temp_tex=make_tex(GL_RGBA8,width*scale,VRAM_H*scale,GL_RGBA,GL_UNSIGNED_BYTE);
-        s_temp_depth=depth_stencil_texture(width*scale,VRAM_H*scale);
-        if (!s_temp_tex || !s_temp_depth || !make_fbo_depth_texture(&s_temp_fbo,s_temp_tex,s_temp_depth) || !s_temp_fbo) {
-            delete_scale_target(&s_temp_fbo,&s_temp_tex,NULL);
-            if (s_temp_depth) glDeleteTextures(1,&s_temp_depth);
-            s_temp_depth=0;
+    const int rows=layout->storage_rows;
+    if (!s_temp_fbo || s_temp_width!=width || s_temp_scale!=scale || s_temp_samples!=samples || s_temp_rows!=rows) {
+        const uint64_t now=SDL_GetPerformanceCounter();
+        const TemporalTargetRetry *retry=&s_temp_target_retry;
+        if(retry->width==width && retry->rows==rows && retry->scale==scale && retry->samples==samples && now<retry->until)
+            return 0;
+        if(!wide_transfer_ready())return 0;
+        p_glActiveTexture(PSXGL_TEXTURE0);
+        GLuint new_fbo=0,new_color=make_tex(GL_RGBA8,layout->width_pixels,rows,GL_RGBA,GL_UNSIGNED_BYTE);
+        GLuint new_depth=depth_stencil_texture(layout->width_pixels,rows);
+        const int complete=new_color && new_depth && make_fbo_depth_texture(&new_fbo,new_color,new_depth) && new_fbo;
+        const int clean=wide_transfer_succeeded();
+        if(!complete || !clean){
+            delete_scale_target(&new_fbo,&new_color,NULL);
+            if(new_depth)glDeleteTextures(1,&new_depth);
+            s_temp_target_retry=(TemporalTargetRetry){width,rows,scale,samples,now+SDL_GetPerformanceFrequency()};
             return 0;
         }
-        s_temp_width=width; s_temp_scale=scale; s_temp_samples=samples;
+        temporal_multisample_release(&s_temp_ms);
+        s_temp_failed_ms_rows=0;
+        delete_scale_target(&s_temp_fbo,&s_temp_tex,NULL);
+        if(s_temp_depth)glDeleteTextures(1,&s_temp_depth);
+        s_temp_fbo=new_fbo;s_temp_tex=new_color;s_temp_depth=new_depth;
+        s_temp_width=width;s_temp_scale=scale;s_temp_samples=samples;s_temp_rows=rows;
+        s_temp_target_retry=(TemporalTargetRetry){0};
     }
+    const int ms_rows=s_temp_compact?s_temp_rows:height*scale;
     if (samples>=2 && !temporal_ms_ready(height) &&
-        (!s_temp_failed_ms_height || height<s_temp_failed_ms_height) &&
-        !temporal_multisample_target(width,height,scale,samples)) s_temp_failed_ms_height=height;
+        (!s_temp_failed_ms_rows || ms_rows<s_temp_failed_ms_rows) &&
+        !temporal_multisample_target(width,height,scale,samples)) s_temp_failed_ms_rows=ms_rows;
     return 1;
 }
 static int temporal_resolve_msaa(int width,int height) {
@@ -1002,7 +1157,7 @@ static void temporal_hold_begin(const TemporalScene *s,const TemporalUniforms *u
     p_glActiveTexture(PSXGL_TEXTURE0);
     p_glUniform1i(u->ground_samples,ms ? s_temp_samples : 1);
     p_glUniform1f(u->ground_share,s_sprite_hold_share);
-    p_glUniform4f(u->ground_view,s->centre_y+s_temp_sky_moved,(float)s->scale,s->focal_y,0.0f);
+    p_glUniform4f(u->ground_view,s_temp_view_horizon,(float)s->scale,s->focal_y,0.0f);
     if (ms) p_glUniform4fv(u->sample_at,4,positions);
     glDepthFunc(GL_ALWAYS); glDepthMask(GL_FALSE);
 }
@@ -1045,15 +1200,59 @@ static void temporal_supp_mark(const TemporalScene *s,const TemporalCommand *c,c
 }
 /* Draw part of one retained command with the scene's own state. */
 static float s_temp_fade_nearer=1.0f;  /* a carried face drawn over the scene has its depth handed over that much nearer */
-static int temporal_bind_depth_program(const TemporalScene *s, const TemporalCommand *c) {
+typedef struct {
+    float fade[4],at[4],dissolve[4],clear[4];
+    GLint blocks[2*FADE_BLOCKS];
+    int block_count,power;
+    uint64_t revision;
+} TemporalGapFade;
+
+/* Capture the colour's actual fade rows once; the early prepass samples that same state. */
+static void temporal_gap_fade_capture(TemporalGapFade *state,int semi,int check,float nearer) {
+    const uint64_t revision=atomic_load(&s_depth_coverage_fade_revision);
+    state->fade[0]=s_fade_start;state->fade[1]=s_fade_step;
+    state->fade[2]=s_smooth_fade?(float)s_fade_rows:0.0f;state->fade[3]=s_fade_side;
+    const int count=s_fade_block_count;
+    state->block_count=count>=0 && count<=FADE_BLOCKS?count:0;
+    if(state->block_count)memcpy(state->blocks,s_fade_blocks,(size_t)state->block_count*2*sizeof(GLint));
+    state->power=s_fade_power;
+    state->revision=revision==atomic_load(&s_depth_coverage_fade_revision)?revision:0;
+    const float centre=s_yaw_center_x;
+    state->at[0]=(float)g_wide_cur_base+centre;state->at[1]=centre>0.0f?centre:160.0f;
+    state->at[2]=nearer;state->at[3]=s_uv_view?1.0f:0.0f;
+    const float edge=s_edge_depth;
+    state->dissolve[0]=edge-EDGE_DISSOLVE_BAND;state->dissolve[1]=batch_dissolves(semi,check)?1.0f:0.0f;
+    state->dissolve[2]=s_edge_sky?1.0f:0.0f;state->dissolve[3]=edge;
+    state->clear[0]=s_clear_rgb[0];state->clear[1]=s_clear_rgb[1];state->clear[2]=s_clear_rgb[2];
+    state->clear[3]=s_clear_known?1.0f:0.0f;
+}
+
+static void temporal_gap_fade_upload(TemporalUniforms *u,const TemporalGapFade *state) {
+    p_glUniform4f(u->fade,state->fade[0],state->fade[1],state->fade[2],state->fade[3]);
+    if(state->block_count)p_glUniform2iv(u->fade_blocks,state->block_count,state->blocks);
+    p_glUniform1i(u->fade_block_count,state->block_count);
+    p_glUniform1f(u->fade_power,(float)state->power);
+    p_glUniform4f(u->fade_at,state->at[0],state->at[1],state->at[2],state->at[3]);
+    p_glUniform4f(u->dissolve,state->dissolve[0],state->dissolve[1],state->dissolve[2],state->dissolve[3]);
+    p_glUniform4f(u->clear,state->clear[0],state->clear[1],state->clear[2],state->clear[3]);
+}
+
+static int temporal_bind_depth_program(const TemporalScene *s, const TemporalCommand *c, int allow_coverage,
+                                       const TemporalGapFade *gap_fade) {
     if (!s_temp_clear_prog) return 0;
     TemporalUniforms *u = &s_temp_clear_uniforms;
     p_glUseProgram(s_temp_clear_prog);
-    smooth_fade_uniforms(u->fade,u->fade_at,u->fade_power,u->fade_blocks,u->fade_block_count,s_temp_fade_nearer);
-    edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);
-    night_terrain_uniform(u->clear, &s_night_between);
+    const uint64_t fade_revision=gap_fade?gap_fade->revision:atomic_load(&s_depth_coverage_fade_revision);
+    if(gap_fade)temporal_gap_fade_upload(u,gap_fade);
+    else{
+        smooth_fade_uniforms(u->fade,u->fade_at,u->fade_power,u->fade_blocks,u->fade_block_count,s_temp_fade_nearer);
+        edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);
+        night_terrain_uniform(u->clear, &s_night_between);
+    }
     p_glUniform1f(u->shift,0.5f/s->scale-1.0f/64.0f);
     p_glUniform1f(u->xhalf,s->width/2.0f); p_glUniform1f(u->visual,1);
+    view_lens_uniforms(&u->lens,s_temp_curr.camera_mode,(float)s->width,s->width*0.5f,0.0f,
+                       s_temp_view_horizon,s_temp_curr.focal_x,s_temp_curr.focal_y,s->scale);
     p_glUniform4i(u->twin,c->twin[0],c->twin[1],c->twin[2],c->twin[3]);
     p_glUniform1i(u->filter,c->filter); p_glUniform1i(u->semi,c->semi<0?0:c->semi);
     p_glUniform1i(u->pass,c->semi<0?3:4);
@@ -1061,6 +1260,8 @@ static int temporal_bind_depth_program(const TemporalScene *s, const TemporalCom
         sky_uniforms(u->sky,u->sky_frame,u->sky_cells,u->sky_shape,u->sky_irregular,u->sky_grown,u->sky_focal_scale,
                      &u->sky_sent,&s->sky,s->sky_frame[0],s->sky_frame[1],s->sky_frame[2],s->sky_frame[3]+s_temp_sky_moved,s->focal_scale);
     p_glUniform4f(u->options,0,0,s->tint,0);
+    p_glUniform1i(u->opaque_depth, allow_coverage && c->coverage_revision &&
+        c->coverage_revision==fade_revision && (gap_fade || fade_revision==atomic_load(&s_depth_coverage_fade_revision)));
     return 1;
 }
 
@@ -1086,7 +1287,7 @@ static void temporal_submit(const TemporalScene *s,const TemporalCommand *c,int 
     if (narrow>s_line_width_max) narrow=s_line_width_max;
     if (narrow<1.0f) narrow=1.0f;
     if (wide<narrow) wide=narrow;
-    glEnable(GL_SCISSOR_TEST); glScissor(0,sy*s->scale,s->width*s->scale,sh*s->scale);
+    glEnable(GL_SCISSOR_TEST); temporal_scissor(0,sy*s->scale,s->width*s->scale,sh*s->scale);
     p_glUseProgram(s_temp_tex_prog);
     smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, s_temp_fade_nearer);
     edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);
@@ -1115,30 +1316,37 @@ static void temporal_submit(const TemporalScene *s,const TemporalCommand *c,int 
     p_glUniform4f(u->options,0,0,s->tint,0.0f);
 }
 
-static int temporal_has_crack_edges(const float *vertices,int count) {
+static int temporal_has_crack_edges(const float *vertices,int count,const CameraIndexDraw *indexed) {
     for (int i=0;i<count;++i) {
-        const float *v=vertices+i*TEXV;
+        const float *v=camera_draw_vertex(indexed,vertices,i,TEXV);
         if (v[19]>1.5f && v[19]<=5.5f && !(v[19]>3.5f && v[19]<4.5f) &&
             v[23]>-0.9999f && v[23]<0.9999f) return 1;
     }
     return 0;
 }
 
-static int temporal_has_sprite_fog(const float *vertices, int count) {
+static int temporal_has_sprite_fog(const float *vertices, int count,const CameraIndexDraw *indexed) {
     for (int i=0; i<count; i+=3)
-        if (((int)(vertices[i*TEXV+13]+0.5f) & (RAW_SUPPLEMENTAL | 2)) == 2) return 1;
+        if (((int)(camera_draw_vertex(indexed,vertices,i,TEXV)[13]+0.5f) & (RAW_SUPPLEMENTAL | 2)) == 2) return 1;
     return 0;
 }
 
 static void temporal_extend_supplemental_bounds(TemporalSupplementalBounds *bounds, const TemporalScene *s,
                                                 const float *vertices, int count, int y, int height) {
+    const PsxCameraProjection lens=view_lens(s_temp_curr.camera_mode,(float)s->width,s_temp_view_horizon,
+        s_temp_curr.focal_x,s_temp_curr.focal_y);
+    if(view_lens_active(lens)){
+        bounds->left=0;bounds->right=s->width;bounds->top=bounds->set && bounds->top<y?bounds->top:y;
+        bounds->bottom=bounds->set && bounds->bottom>y+height?bounds->bottom:y+height;bounds->set=1;
+        return;
+    }
     if (bounds->set && bounds->left == 0 && bounds->right == s->width &&
         bounds->top <= y && bounds->bottom >= y + height) return;
     float left = (float)s->width, right = 0.0f, top = (float)s->height, bottom = 0.0f;
     for (int i = 0; i < count; ++i) {
         const float *corner = vertices + i * TEXV;
         const float flags = corner[19], point_x = corner[20], point_y = corner[21];
-        if (!(flags > 1.5f && flags <= 3.5f) || corner[27] != 0.0f || !isfinite(point_x) || !isfinite(point_y)) {
+        if (!(flags > 1.5f && flags <= 3.5f) || (corner[27] != 0.0f && !psx_world_flow_material_vertex(corner)) || !isfinite(point_x) || !isfinite(point_y)) {
             left = 0.0f; right = (float)s->width;
             top = (float)y; bottom = (float)(y + height);
             break;
@@ -1157,42 +1365,82 @@ static void temporal_extend_supplemental_bounds(TemporalSupplementalBounds *boun
     bounds->set = 1;
 }
 
-static void temporal_clear_supplemental_depth(const TemporalScene *s, const TemporalCommand *c, int count, int y, int height) {
+static void temporal_clear_supplemental_depth(const TemporalScene *s, const TemporalCommand *c, int count, int y, int height,const CameraIndexDraw *indexed) {
     const TemporalSupplementalBounds *bounds = &s_temp_supplemental_bounds;
     const int top = y > bounds->top ? y : bounds->top;
     const int bottom = y + height < bounds->bottom ? y + height : bounds->bottom;
     if (bounds->left >= bounds->right || top >= bottom) {
-        clear_supplemental_depth((GLenum)c->mode, 0, c->check);
+        clear_supplemental_depth((GLenum)c->mode, 0, c->check,indexed);
         return;
     }
     const int narrow = bounds->left != 0 || bounds->right != s->width || top != y || bottom != y + height;
-    if (narrow) glScissor(bounds->left * s->scale, top * s->scale,
+    if (narrow) temporal_scissor(bounds->left * s->scale, top * s->scale,
                           (bounds->right - bounds->left) * s->scale, (bottom - top) * s->scale);
-    clear_supplemental_depth((GLenum)c->mode, count, c->check);
-    if (narrow) glScissor(0, y * s->scale, s->width * s->scale, height * s->scale);
+    clear_supplemental_depth((GLenum)c->mode, count, c->check,indexed);
+    if (narrow) temporal_scissor(0, y * s->scale, s->width * s->scale, height * s->scale);
 }
 
 static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *c,int height,
                                   const float *vertices,int count,int first_vertex) {
     if (s_zbuffer_oracle && c->supp==1) return;  /* the z-buffer view shows the game's own faces alone */
+    const float *source_vertices=vertices;
+    const int source_count=count;
     const int t=c->textured;
+    const CameraBatchView view=camera_batch_view(s_temp_curr.camera_mode,(float)s->width,s->width*0.5f,0.0f,
+        s_temp_view_horizon,s_temp_curr.focal_x,s_temp_curr.focal_y,0.0f,1.0f,1,1);
+    const CameraIndexDraw *indexed=NULL;
+    int known=0;
+    if(s_temp_camera_active && s==&s_temp_curr && !s_temp_underlaying && !s_temp_fill && first_vertex<0 &&
+       count==c->count && vertices==(const float *)s_temp_prepared.data+(size_t)c->first*TEXV){
+        const size_t slot=(size_t)(c-s->commands);
+        known=s_temp_camera_known[slot];
+        if(known==2)indexed=&s_temp_camera_draws[slot];
+    }
+    const float *split=indexed?s_camera_between_indices.storage.vertices:
+        !known && c->mode==GL_TRIANGLES?camera_split_batch(&s_camera_between_batch,vertices,&count,t,TEXV,&view):vertices;
+    const int split_batch=indexed || split!=vertices;
+    if(indexed)count=indexed->count;
+    vertices=split;
+    if(split_batch) first_vertex=-1;
     TemporalUniforms *u=&s_temp_uniforms[t];
     int sy=c->sy, sh=c->sh;
     if (sy<0) { sh+=sy;sy=0; }
     if (sy+sh>height) sh=height-sy;
     if (sh<=0 || count<=0) return;
-    glEnable(GL_SCISSOR_TEST); glScissor(0,sy*s->scale,s->width*s->scale,sh*s->scale);
+    /* With the shading or the sprite hold on, the scene's depth is that of its opaque fragments, as on the real frames. */
+    const int fill=s_temp_marked && s_temp_scene_depth && !s_temp_underlaying && t && c->mode==GL_TRIANGLES && s_temp_part!=2;
+    const int fillers=fill && c->filler;
+    const int opaque_depth=(s_ssao || (s_sprite_hold && s_geometry_correction)) && s_temp_scene_depth && !(s_world_depth && s_temp_underlaying);
+    const int by_depth=(s_world_depth || c->supp) && c->world && s_temp_marked && s_temp_scene_depth && !s_temp_underlaying &&
+                       t && c->mode==GL_TRIANGLES && s_temp_part!=1;
+    const int held=c->held && s_temp_marked && s_temp_scene_depth && !s_temp_underlaying && t &&
+                   c->mode==GL_TRIANGLES && s_temp_part!=1;
+    TemporalGapFade gap_fade;
+    int depth_first=0;
+    if(s_gap_depth_first && s_temp_clear_prog && !s_mesh_view && s->scale>=4 && s_temp_samples<2 && !s_uv_view && !s_zbuffer_oracle &&
+       fill && by_depth && s_temp_part==0 && !c->supp && !s_temp_supp && !held && !s_temp_fill && !c->check && !c->mask &&
+       (c->semi<0 || c->semi==4) && !(c->filter&31) && !c->twin[0] && !c->twin[1] &&
+       !night_can_dissolve(&s_night_between) && s_temp_fade_nearer==1.0f && (s_crack_fill>0.0f || fillers)){
+        temporal_gap_fade_capture(&gap_fade,c->semi,c->check,s_temp_fade_nearer);
+        depth_first=gap_fade.revision!=0 && gap_fade.at[3]==0.0f &&
+            camera_fill_depth_first(source_vertices,source_count,TEXV,1,gap_fade.dissolve[1]>0.5f?gap_fade.dissolve[0]:INFINITY,&view);
+    }
+    glEnable(GL_SCISSOR_TEST); temporal_scissor(0,sy*s->scale,s->width*s->scale,sh*s->scale);
     p_glUseProgram(t?s_temp_tex_prog:s_temp_geo_prog);
-    if (t) smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, s_temp_fade_nearer);
-    if (t) {
+    if(depth_first)temporal_gap_fade_upload(u,&gap_fade);
+    else if(t){
+        smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, s_temp_fade_nearer);
         edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);
         night_terrain_uniform(u->clear, &s_night_between);
     }
     p_glUniform1f(u->shift,0.5f/s->scale-1.0f/64.0f);
     p_glUniform1f(u->xhalf,s->width/2.0f); p_glUniform1f(u->visual,1);
+    view_lens_uniforms(&u->lens,s_temp_curr.camera_mode,(float)s->width,s->width*0.5f,0.0f,
+                       s_temp_view_horizon,s_temp_curr.focal_x,s_temp_curr.focal_y,s->scale);
     p_glUniform4f(u->options,0,0,s->tint,s_temp_underlaying ? -1.0f : 0.0f);
     const int first=first_vertex<0 ? 0 : first_vertex;
-    if (s_temp_stream_active && !s_temp_underlaying && s == &s_temp_curr && first_vertex < 0) {
+    if(indexed)p_glBindVertexArray(s_temp_camera_vao);
+    else if (!split_batch && s_temp_stream_active && !s_temp_underlaying && s == &s_temp_curr && first_vertex < 0) {
         const ptrdiff_t at = (vertices - (const float *)s_temp_prepared.data) / TEXV;
         p_glBindVertexArray(s_temp_scene_vaos[s_temp_stream_reused][t]);
         p_glBindVertexBuffer(0, s_temp_scene_vbo, at * TEXV * sizeof(float), TEXV * sizeof(float));
@@ -1205,14 +1453,6 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         p_glBindVertexArray(s_temp_vao[t]); p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_vbo);
         p_glBufferData(PSXGL_ARRAY_BUFFER,count*TEXV*sizeof(float),vertices,PSXGL_STREAM_DRAW);
     } else p_glBindVertexArray(s_temp_under_vao[t]);
-    /* With the shading or the sprite hold on, the scene's depth is that of its opaque fragments, as on the real frames. */
-    const int fill=s_temp_marked && s_temp_scene_depth && !s_temp_underlaying && t && c->mode==GL_TRIANGLES && s_temp_part!=2;
-    const int fillers=fill && c->filler;
-    const int opaque_depth=(s_ssao || (s_sprite_hold && s_geometry_correction)) && s_temp_scene_depth && !(s_world_depth && s_temp_underlaying);
-    const int by_depth=(s_world_depth || c->supp) && c->world && s_temp_marked && s_temp_scene_depth && !s_temp_underlaying &&
-                       t && c->mode==GL_TRIANGLES && s_temp_part!=1;
-    const int held=c->held && s_temp_marked && s_temp_scene_depth && !s_temp_underlaying && t &&
-                   c->mode==GL_TRIANGLES && s_temp_part!=1;
     const int night=t && !s_uv_view && night_terrain_active(&s_night_between);
     if (s_temp_fill) {
         /* Under the depth test the departed faces drawn under the world wrote no depth. Where the scene left none either
@@ -1229,14 +1469,14 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         p_glUniform1i(u->semi,c->semi<0?0:c->semi); p_glUniform1i(u->pass,c->semi<0?3:4);
         glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE); glDisable(GL_BLEND);
         glEnable(GL_STENCIL_TEST); glStencilMask(2);
-        p_glUniform4f(u->options,0,0,s->tint,2.0f);
+        p_glUniform4f(u->options,0,0,s->tint,DEPTH_RESTORE_PASS);
         glDepthFunc(GL_LESS); glDepthMask(GL_FALSE);
         glStencilFunc(GL_ALWAYS,2,2); glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
-        glDrawArrays(GL_TRIANGLES,first,count);
+        camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         p_glUniform4f(u->options,0,0,s->tint,-1.0f);
         glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);
         glStencilFunc(GL_EQUAL,2,2); glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
-        glDrawArrays(GL_TRIANGLES,first,count);
+        camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glStencilMask(1);
         p_glUniform4f(u->options,0,0,s->tint,0);
         return;
@@ -1244,14 +1484,14 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
     if (!t) {
         if (s_temp_part==1) return;
         if (s_temp_scene_depth && !s_temp_underlaying && c->semi<0) {
-            if (s_temp_supplemental_bounds.set) temporal_clear_supplemental_depth(s,c,count,sy,sh);
+            if (s_temp_supplemental_bounds.set) temporal_clear_supplemental_depth(s,c,count,sy,sh,indexed);
             glDepthMask(GL_TRUE);
         }
         if (c->semi>=0) apply_psx_blend(c->semi); else glDisable(GL_BLEND);
         temporal_mask(c->check,c->mask);
         glLineWidth((float)s->scale);
         if (opaque_depth && c->semi>=0) glDepthMask(GL_FALSE);
-        glDrawArrays((GLenum)c->mode,first,count);
+        camera_draw_arrays(indexed,(GLenum)c->mode,first,count);
         if (opaque_depth) glDepthMask(GL_TRUE);
         return;
     }
@@ -1268,14 +1508,23 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
     if (!supp && s_temp_scene_depth && !s_temp_underlaying && s_temp_part!=1) {
         p_glUniform1i(u->pass,c->semi<0?3:4);
         if (s_temp_supplemental_bounds.set) {
-            const int depth_program = temporal_bind_depth_program(s,c);
+            const int depth_program = temporal_bind_depth_program(s,c,0,NULL);
             if (!depth_program) p_glUniform4f(u->options,0,0,s->tint,0);
-            temporal_clear_supplemental_depth(s,c,count,sy,sh);
+            temporal_clear_supplemental_depth(s,c,count,sy,sh,indexed);
             if (depth_program) p_glUseProgram(s_temp_tex_prog);
         }
         glDepthMask(write_after);
     }
     if (supp) { temporal_supp_mark(s,c,u,first,count,1,depth_after,write_after); s_temp_supp=1; }
+    if(depth_first){
+        glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
+        glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);
+        const int depth_program=temporal_bind_depth_program(s,c,1,&gap_fade);
+        if(!depth_program)p_glUniform1i(u->pass,c->semi<0?3:4);
+        draw_world_depth(vertices,count,1,1,indexed);
+        if(depth_program)p_glUseProgram(s_temp_tex_prog);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glDepthMask(GL_FALSE);
+    }
     if (fill && s_crack_fill>0.0f) {  /* the edges of the exact world polygons, see s_crack_fill */
         p_glUniform4f(u->options,0,0,s->tint,2.0f);
         glPolygonMode(GL_FRONT_AND_BACK,GL_LINE); glLineWidth(filler_line_width(s->scale));
@@ -1283,7 +1532,7 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         if (c->semi<0) opaque_blend(night); else glDisable(GL_BLEND);
         s_temp_filling=1; temporal_mask(c->check,c->mask); s_temp_filling=0;
         p_glUniform1i(u->pass,c->semi<0?0:4);
-        if (temporal_has_crack_edges(vertices,count)) glDrawArrays(GL_TRIANGLES,first,count);
+        if (temporal_has_crack_edges(vertices,count,indexed)) camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         glPolygonMode(GL_FRONT_AND_BACK,GL_FILL); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glStencilMask(1);
         p_glUniform4f(u->options,0,0,s->tint,0);
@@ -1298,36 +1547,38 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glStencilMask(1); s_temp_filling=0;
     }
     if (!round && by_depth) {  /* as tex_batch_by_depth: the nearest opaque depth, then the colours within the margin of it */
-        glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE); glDisable(GL_BLEND);
-        if (s_temp_supp && c->supp) {  /* as tex_batch_by_depth's held-back batch */
-            if (c->supp==1) temporal_extend_supplemental_bounds(&s_temp_supplemental_bounds,s,vertices,count,sy,sh);
-            glEnable(GL_STENCIL_TEST); glStencilMask(HELD_BACK_WON_STENCIL|SUPPLEMENTAL_DEPTH_STENCIL);
-            glStencilFunc(GL_EQUAL,SUPPLEMENTAL_STENCIL|HELD_BACK_WON_STENCIL|
-                                  (c->supp==1?SUPPLEMENTAL_DEPTH_STENCIL:0),SUPPLEMENTAL_STENCIL);
-            glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
-        } else if (s_temp_supp) { glEnable(GL_STENCIL_TEST); glStencilMask(0); glStencilFunc(GL_EQUAL,SUPPLEMENTAL_STENCIL,SUPPLEMENTAL_STENCIL); }
-        else glDisable(GL_STENCIL_TEST);
-        if (c->supp) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.0f,1.0f); s_temp_won=s_temp_supp; }
-        glDepthFunc(c->supp?GL_LESS:GL_LEQUAL); glDepthMask(GL_TRUE);
-        const int depth_program = !s_zbuffer_oracle && temporal_bind_depth_program(s,c);
-        if (!depth_program) p_glUniform1i(u->pass,c->semi<0?3:4);
-        draw_world_depth(vertices,count,!c->supp,1);
-        if (depth_program) p_glUseProgram(s_temp_tex_prog);
+        if(!depth_first){
+            glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE); glDisable(GL_BLEND);
+            if (s_temp_supp && c->supp) {  /* as tex_batch_by_depth's held-back batch */
+                if (c->supp==1) temporal_extend_supplemental_bounds(&s_temp_supplemental_bounds,s,vertices,count,sy,sh);
+                glEnable(GL_STENCIL_TEST); glStencilMask(HELD_BACK_WON_STENCIL|SUPPLEMENTAL_DEPTH_STENCIL);
+                glStencilFunc(GL_EQUAL,SUPPLEMENTAL_STENCIL|HELD_BACK_WON_STENCIL|
+                                      (c->supp==1?SUPPLEMENTAL_DEPTH_STENCIL:0),SUPPLEMENTAL_STENCIL);
+                glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
+            } else if (s_temp_supp) { glEnable(GL_STENCIL_TEST); glStencilMask(0); glStencilFunc(GL_EQUAL,SUPPLEMENTAL_STENCIL,SUPPLEMENTAL_STENCIL); }
+            else glDisable(GL_STENCIL_TEST);
+            if (c->supp) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.0f,1.0f); s_temp_won=s_temp_supp; }
+            glDepthFunc(c->supp?GL_LESS:GL_LEQUAL); glDepthMask(GL_TRUE);
+            const int depth_program = !s_zbuffer_oracle && temporal_bind_depth_program(s,c,!c->supp,NULL);
+            if (!depth_program) p_glUniform1i(u->pass,c->semi<0?3:4);
+            draw_world_depth(vertices,count,!c->supp,1,indexed);
+            if (depth_program) p_glUseProgram(s_temp_tex_prog);
+        }else glDepthFunc(GL_LEQUAL);
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glDepthMask(GL_FALSE);
         p_glUniform1f(s_temp_uPull,c->supp?0.0f:s_world_margin);
         if (c->supp) glDepthFunc(GL_EQUAL);
         if (!c->check && c->semi==4) {
             dual_source_blend(0);
             temporal_mask(0,c->mask);
-            p_glUniform1i(u->pass,0); glDrawArrays(GL_TRIANGLES,first,count);
+            p_glUniform1i(u->pass,0); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         } else if (c->semi<0) {
             opaque_blend(night); temporal_mask(c->check,c->mask);
-            p_glUniform1i(u->pass,0); glDrawArrays(GL_TRIANGLES,first,count);
+            p_glUniform1i(u->pass,0); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         } else {
             split_texel_blend(c->semi,1,1,night); temporal_mask(c->check,c->mask);
-            p_glUniform1i(u->pass,1); glDrawArrays(GL_TRIANGLES,first,count);
+            p_glUniform1i(u->pass,1); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
             split_texel_blend(c->semi,2,1,night); temporal_mask(c->check,1);
-            p_glUniform1i(u->pass,2); glDrawArrays(GL_TRIANGLES,first,count);
+            p_glUniform1i(u->pass,2); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         }
         p_glUniform1f(s_temp_uPull,0.0f); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);
         if (c->supp) glDisable(GL_POLYGON_OFFSET_FILL);
@@ -1342,47 +1593,47 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         if (!c->check && c->semi==4) {
             dual_source_blend(0);
             temporal_mask(0,c->mask); glStencilMask(write_mask);
-            p_glUniform1i(u->pass,0); glDrawArrays(GL_TRIANGLES,first,count);
+            p_glUniform1i(u->pass,0); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         } else if (c->semi<0) {
             opaque_blend(night); temporal_mask(c->check,c->mask); glStencilMask(write_mask);
-            p_glUniform1i(u->pass,0); glDrawArrays(GL_TRIANGLES,first,count);
+            p_glUniform1i(u->pass,0); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         } else {
             split_texel_blend(c->semi,1,1,night); temporal_mask(c->check,c->mask); glStencilMask(write_mask);
-            p_glUniform1i(u->pass,1); glDrawArrays(GL_TRIANGLES,first,count);
+            p_glUniform1i(u->pass,1); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
             split_texel_blend(c->semi,2,1,night); temporal_mask(c->check,1); glStencilMask(write_mask);
-            p_glUniform1i(u->pass,2); glDrawArrays(GL_TRIANGLES,first,count);
+            p_glUniform1i(u->pass,2); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         }
         if (read) temporal_hold_end(u);
         glStencilMask(1);
         p_glUniform1f(s_temp_uHold,0.0f);
         glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE); glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST); glDepthMask(GL_TRUE);
         glDepthFunc(GL_LEQUAL);  /* a farther sprite leaves the nearer surface's depth */
-        p_glUniform1i(u->pass,c->semi<0?3:4); glDrawArrays(GL_TRIANGLES,first,count);
+        p_glUniform1i(u->pass,c->semi<0?3:4); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glDepthFunc(GL_ALWAYS);
         continue;
     }
     const int split_depth=(opaque && !c->check && c->semi==4) ||
                           (!round && night && s_smooth_fade && s_temp_marked && s_temp_scene_depth && !s_temp_underlaying &&
-                           s_temp_part!=1 && c->mode==GL_TRIANGLES && temporal_has_sprite_fog(vertices,count));
+                           s_temp_part!=1 && c->mode==GL_TRIANGLES && temporal_has_sprite_fog(vertices,count,indexed));
     if (split_depth) {
         glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE); glDisable(GL_BLEND);
         temporal_mask(c->check,c->mask); glStencilMask(0); glDepthMask(GL_TRUE);
-        p_glUniform1i(u->pass,c->semi<0?3:4); glDrawArrays(GL_TRIANGLES,first,count);
+        p_glUniform1i(u->pass,c->semi<0?3:4); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         glDepthMask(GL_FALSE); glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     }
     if (!c->check && c->semi==4) {
         dual_source_blend(0);
         temporal_mask(0,c->mask);
-        p_glUniform1i(u->pass,0); glDrawArrays(GL_TRIANGLES,first,count);
+        p_glUniform1i(u->pass,0); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
     } else if (c->semi<0) {
         opaque_blend(night); temporal_mask(c->check,c->mask);
-        p_glUniform1i(u->pass,0); glDrawArrays(GL_TRIANGLES,first,count);
+        p_glUniform1i(u->pass,0); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
     } else {
         split_texel_blend(c->semi,1,1,night); temporal_mask(c->check,c->mask);
-        p_glUniform1i(u->pass,1); glDrawArrays(GL_TRIANGLES,first,count);
+        p_glUniform1i(u->pass,1); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         split_texel_blend(c->semi,2,1,night); temporal_mask(c->check,1);
         if (opaque) glDepthMask(GL_FALSE);
-        p_glUniform1i(u->pass,2); glDrawArrays(GL_TRIANGLES,first,count);
+        p_glUniform1i(u->pass,2); camera_draw_arrays(indexed,GL_TRIANGLES,first,count);
         if (opaque && !split_depth) glDepthMask(GL_TRUE);
     }
     if (split_depth) glDepthMask(GL_TRUE);
@@ -1397,9 +1648,9 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         temporal_extend_supplemental_bounds(&bounds,s,vertices,count,sy,sh);
         const int clear_width=bounds.right>bounds.left ? bounds.right-bounds.left : 0;
         const int clear_height=bounds.bottom>bounds.top ? bounds.bottom-bounds.top : 0;
-        glScissor(bounds.left*s->scale,bounds.top*s->scale,clear_width*s->scale,clear_height*s->scale);
+        temporal_scissor(bounds.left*s->scale,bounds.top*s->scale,clear_width*s->scale,clear_height*s->scale);
         temporal_supp_mark(s,c,u,first,count,0,depth_after,write_after);
-        glScissor(0,sy*s->scale,s->width*s->scale,sh*s->scale);
+        temporal_scissor(0,sy*s->scale,s->width*s->scale,sh*s->scale);
     }
 }
 /* The game draws back to front and keeps no depth, so nothing says where a
@@ -1468,10 +1719,34 @@ static void temporal_draw_underlay_ranges(const TemporalScene *p,int height) {
     }
 }
 
+static int temporal_underlay_near(const TemporalScene *p,const TemporalScene *s,const TemporalCommand *c,
+                                  int j,float alpha,int covered,float *draw) {
+    if (!(c->semi<0 || (c->textured && c->semi==4)) || !s->onward_ok) return 0;
+    const float *source=&p->vertices[(c->first+j)*TEXV];
+    double nx[3],ny[3],weight[3];
+    for(int k=0;k<3;++k) {
+        const float *v=&source[k*TEXV];
+        if(!gpu_temporal_camera_project_h(&s->onward,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]))return 0;
+    }
+    memcpy(draw,source,3*TEXV*sizeof(float));
+    for(int k=0;k<3;++k) {
+        float *v=&draw[k*TEXV],after[3];
+        if(temporal_near_find(p,c->first+j+k,s,s->camera.shift,-1,nx[k],ny[k],weight[k],v[22],after))
+            psx_near_towards(after,1.0f-alpha,&v[20]);
+        else psx_near_between(nx[k],ny[k],weight[k],1.0f-alpha,&v[20]);
+        if(covered)psx_near_farther(&v[20],TEMP_ORDER_CLEARANCE);
+        v[0]=v[20];v[1]=v[21];
+    }
+    return 1;
+}
+
 static void temporal_underlay(float alpha,int covered) {
     const TemporalScene *p=&s_temp_prev, *s=&s_temp_curr;
     if (!s->mesh_stats.departed_faces || p->width!=s->width || p->scale!=s->scale) return;
     s_temp_fade_nearer=covered ? TEMP_ORDER_CLEARANCE : 1.0f;
+    const int blast = p->blast_animation || s->blast_animation;
+    const float blast_ticks = p->active && p->blast_animation && s->blast_animation ? (float)temporal_blast_elapsed(p->blast_tick, s->blast_tick) : 0.0f;
+    if (blast) { p_glUseProgram(s_temp_tex_prog); p_glUniform1f(s_temp_uBlastBefore,-alpha*blast_ticks); }
     glDepthFunc(covered ? GL_LESS : GL_ALWAYS); glDepthMask(covered ? GL_FALSE : GL_TRUE);
     if (covered) glDepthRange(TEMP_ORDER_OVER_NEAREST,1.0);
     s_temp_scene_depth=!covered; s_temp_underlaying=1;
@@ -1502,21 +1777,7 @@ draw_commands:
             int show=p->gone[ti];
             if (!show) continue;
             if (t && source[19]>3.5f && source[19]<4.5f) {
-                double nx[3], ny[3], weight[3];
-                show=opaque && s->onward_ok;
-                for (int k=0;k<3 && show;++k) {
-                    const float *v=&source[k*TEXV];
-                    show=gpu_temporal_camera_project_h(&s->onward,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]);
-                }
-                if (!show) continue;
-                memcpy(draw,source,3*TEXV*sizeof(float));
-                for (int k=0;k<3;++k) {
-                    float *v=&draw[k*TEXV], after[3];
-                    if (temporal_near_find(p,c->first+j+k,s,s->camera.shift,-1,nx[k],ny[k],weight[k],v[22],after)) psx_near_towards(after,1.0f-alpha,&v[20]);
-                    else psx_near_between(nx[k],ny[k],weight[k],1.0f-alpha,&v[20]);
-                    if (covered) psx_near_farther(&v[20],TEMP_ORDER_CLEARANCE);
-                    v[0]=v[20]; v[1]=v[21];
-                }
+                if(!temporal_underlay_near(p,s,c,j,alpha,covered,draw))continue;
                 kept+=3;
                 continue;
             }
@@ -1559,6 +1820,7 @@ draw_commands:
         temporal_draw_underlay_ranges(p,s->height);
     }
 finish:
+    if (blast) { p_glUseProgram(s_temp_tex_prog); p_glUniform1f(s_temp_uBlastBefore,(1.0f-alpha)*blast_ticks); }
     s_temp_sky_moved=moved;
     glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE); glDepthRange(0.0,1.0);
     s_temp_scene_depth=1; s_temp_underlaying=0;
@@ -1627,7 +1889,10 @@ static void temporal_prepare_command(const TemporalScene *s, const TemporalComma
             }
             for (int k=0;k<3 && carried;++k) {
                 float *v=&scratch[(j+k)*TEXV], before[3];
-                if (temporal_near_find(s,c->first+j+k,&s_temp_prev,s->camera.shift,1,nx[k],ny[k],weight[k],v[22],before))
+                double shared_x, shared_y, shared_weight;
+                if (gpu_temporal_near_share(&s->from[ti],k,&shared_x,&shared_y,&shared_weight))
+                    psx_near_between(shared_x,shared_y,shared_weight,alpha,&v[20]);
+                else if (temporal_near_find(s,c->first+j+k,&s_temp_prev,s->camera.shift,1,nx[k],ny[k],weight[k],v[22],before))
                     psx_near_towards(before,alpha,&v[20]);
                 else psx_near_between(nx[k],ny[k],weight[k],alpha,&v[20]);
                 v[0]=v[20]; v[1]=v[21];
@@ -1648,19 +1913,264 @@ static void temporal_prepare_command(const TemporalScene *s, const TemporalComma
             ? TEMP_ORDER_FAR : TEMP_ORDER_NEAR;
 }
 
+static GLuint s_reuse_fbo;
+static TemporalDamage s_reuse_damage;
+static uint64_t s_reuse_tested,s_reuse_damage_ok;
+static uint64_t s_reuse_near_rejected,s_reuse_departed_rejected,s_reuse_large_rejected;
+
+/* Bound a moving primitive over its entire interval, with the positive-denominator projection's conservative envelope. */
+static int temporal_damage_face(const TemporalScene *s, const GpuTemporalTriangle *before,
+                                const GpuTemporalTriangle *now, int corrected, TemporalDamage *damage) {
+    double left=INFINITY, top=INFINITY, right=-INFINITY, bottom=-INFINITY;
+    for (int end=0;end<2;++end) {
+        const GpuTemporalTriangle *face=end ? now : before;
+        for (int k=0;k<3;++k) {
+            const double weight=face->w[k]!=0.0f ? face->w[k] : 1.0;
+            if (!(weight>0.25)) return 0;
+            const double x=face->x[k]/weight, y=face->y[k]/weight;
+            if (!isfinite(x) || !isfinite(y)) return 0;
+            left=fmin(left,x);right=fmax(right,x);top=fmin(top,y);bottom=fmax(bottom,y);
+        }
+    }
+    const PsxCameraProjection lens=view_lens(s->camera_mode,(float)s->width,s->centre_y,s->focal_x,s->focal_y);
+    if (corrected && view_lens_active(lens)) {
+        PsxCameraRect rect={left,top,right,bottom};
+        if(!psx_camera_rect_bound(lens,s->width*0.5,s->centre_y,s->focal_x,s->focal_y,&rect))return 0;
+        left=rect.left;top=rect.top;right=rect.right;bottom=rect.bottom;
+    }
+    const int width=s->width*s->scale,height=s->height*s->scale;
+    /* Include the widest grown rim and the rasterizer's sample alignment. */
+    const int l=(int)fmax(0.0,fmin(width,floor((left-4)*s->scale)));
+    const int r=(int)fmax(0.0,fmin(width,ceil((right+4)*s->scale)));
+    const int t=(int)fmax(0.0,fmin(height,floor((top-4)*s->scale)));
+    const int b=(int)fmax(0.0,fmin(height,ceil((bottom+4)*s->scale)));
+    if (l>=r || t>=b) return 1;
+    if (!damage->set) *damage=(TemporalDamage){l,t,r,b,1};
+    else {
+        if(l<damage->left)damage->left=l;if(r>damage->right)damage->right=r;
+        if(t<damage->top)damage->top=t;if(b>damage->bottom)damage->bottom=b;
+    }
+    return 1;
+}
+
+static int temporal_prepared_motion(const float *a,const float *b,int textured,float floor) {
+    for(int k=0;k<3;++k)for(int field=0;field<TEXV;++field) {
+        const int position=field<2 || field==(textured?20:7) || field==(textured?21:8);
+        const float first=a[k*TEXV+field],last=b[k*TEXV+field];
+        if(position ? !(fabsf(first-last)<=floor) : first!=last)return 1;
+    }
+    return 0;
+}
+
+static int temporal_damage_scene(const TemporalScene *s, TemporalDamage *damage) {
+    const TemporalScene *p=&s_temp_prev;
+    memset(damage,0,sizeof *damage);
+    if (!s->camera.stationary || !p->active || !gte_pose_same_projection(&p->draw_pose,&s->draw_pose) ||
+        p->night_view.yaw_sine!=s->night_view.yaw_sine || p->night_view.yaw_cosine!=s->night_view.yaw_cosine ||
+        p->centre_y!=s->centre_y || s->sky_back!=0.0f || s->backdrop_back!=0.0f ||
+        s_msaa>=2 || s_mesh_view || s_uv_view || s_zbuffer_oracle ||
+        s->archive_terminal || p->archive_terminal || s->water_tick!=-1 || p->water_tick!=-1 ||
+        s->blast_animation || p->blast_animation || s->night_view.smoke_tick>=0 || p->night_view.smoke_tick>=0)
+        return 0;
+    if (s->night_view.view>=0 || s->night_view.atmosphere>0) {
+#ifdef PSX_HAS_GAME_HOST
+        if (!(s->night_view.camera[3]==PSX_ROOFTOPS_SKY && s->night_view.atmosphere==3)) return 0;
+#else
+        return 0;
+#endif
+    }
+    const float floor=1.0f/(256.0f*s->scale);
+    int first_world=0,last_world=-1;
+    while(first_world<s->nt && !s->triangles[first_world].world)++first_world;
+    for(int i=s->nc-1;i>=0 && last_world<0;--i)
+        if(s->commands[i].mode==GL_TRIANGLES)
+            last_world=gpu_temporal_last_ordinary_world(s->triangles,s->commands[i].first_tri,
+                                                        s->commands[i].count/3,s->commands[i].supp);
+    for (int i=0;i<s->nc;++i) {
+        const TemporalCommand *c=&s->commands[i];
+        if (c->mode!=GL_TRIANGLES) continue;
+        int near_checked=0;
+        for (int j=0;j<c->count;j+=3) {
+            const int ti=c->first_tri+j/3;
+            const GpuTemporalTriangle *now=&s->triangles[ti], *before=&s->from[ti];
+            if (!now->world) continue;
+            const float flags=s->vertices[(c->first+j)*TEXV+(c->textured?19:6)];
+            if(flags>3.5f && flags<4.5f) {
+                if(!near_checked) {
+                    temporal_prepare_command(s,c,0.0f,first_world,last_world,s_temp_scratch,0);
+                    temporal_prepare_command(s,c,1.0f,first_world,last_world,s_temp_under,0);
+                    near_checked=1;
+                }
+                if(temporal_prepared_motion(s_temp_scratch+j*TEXV,s_temp_under+j*TEXV,c->textured,floor)) {
+                    ++s_reuse_near_rejected;return 0;
+                }
+                continue;
+            }
+            int changed=0;
+            for(int k=0;k<3;++k)
+                changed|=before->w[k]!=0.0f || before->q[k]!=now->q[k] ||
+                    !(fabsf(before->x[k]-now->x[k])<=floor) || !(fabsf(before->y[k]-now->y[k])<=floor);
+            if (changed && !temporal_damage_face(s,before,now,flags>0.5f,damage)) return 0;
+        }
+    }
+    if(s->raster_stationary && !damage->set) {
+        if(s->mesh_stats.departed_faces) for(int i=0;i<p->nc;++i) {
+            const TemporalCommand *c=&p->commands[i];
+            if(c->mode!=GL_TRIANGLES || !c->textured || c->check)continue;
+            for(int j=0;j<c->count;j+=3) {
+                if(!p->gone[c->first_tri+j/3])continue;
+                const float flags=p->vertices[(c->first+j)*TEXV+19];
+                if(!(flags>3.5f && flags<4.5f))continue;
+                float a[3*TEXV],b[3*TEXV];
+                const int first=temporal_underlay_near(p,s,c,j,0.0f,0,a);
+                const int last=temporal_underlay_near(p,s,c,j,1.0f,0,b);
+                if(first!=last || (first && temporal_prepared_motion(a,b,1,floor)))return 0;
+            }
+        }
+        /* A held world face is not movement by itself; an unpaired moving actor still needs its path. */
+        if(s->mesh_stats.departed_faces) for(int i=0;i<p->nt;++i) {
+            if(!p->gone[i] || !p->triangles[i].sprite || temporal_sprite_replaced(s,&p->gone_to[i]))continue;
+            for(int k=0;k<3;++k) {
+                const GpuTemporalTriangle *a=&p->start[i],*b=&p->gone_to[i];
+                const float aw=a->w[k]!=0.0f?a->w[k]:1.0f,bw=b->w[k]!=0.0f?b->w[k]:1.0f;
+                if(!(aw>0.25f && bw>0.25f) ||
+                   !(fabsf(a->x[k]/aw-b->x[k]/bw)<=floor) || !(fabsf(a->y[k]/aw-b->y[k]/bw)<=floor))return 0;
+            }
+        }
+        return 1;
+    }
+    if (s->mesh_stats.departed_faces) {
+        for(int i=0;i<p->nc;++i) {
+            const TemporalCommand *c=&p->commands[i];
+            if(c->mode!=GL_TRIANGLES)continue;
+            for(int j=0;j<c->count;j+=3) {
+                const int ti=c->first_tri+j/3;
+                if(!p->gone[ti])continue;
+                const GpuTemporalTriangle *was=&p->triangles[ti];
+                const float *source=&p->vertices[(c->first+j)*TEXV];
+                const float flags=p->vertices[(c->first+j)*TEXV+(c->textured?19:6)];
+                if(c->check)continue;
+                if(flags>3.5f && flags<4.5f) {
+                    if(c->semi<0 || (c->textured && c->semi==4)) {++s_reuse_departed_rejected;return 0;}
+                    continue;
+                }
+                if(was->sprite && temporal_sprite_replaced(s,&p->gone_to[ti]))continue;
+                if(!was->sprite && !(c->semi<0 || (c->textured && c->semi==4)))continue;
+                if(!was->sprite && c->textured && source[18]!=0.0f)continue;
+                if(!temporal_damage_face(s,&p->start[ti],&p->gone_to[ti],flags>0.5f,damage)) {
+                    ++s_reuse_departed_rejected;return 0;
+                }
+            }
+        }
+    }
+    if(damage->set && (int64_t)(damage->right-damage->left)*(damage->bottom-damage->top)*5 >=
+        (int64_t)s->width*s->height*s->scale*s->scale*3) { ++s_reuse_large_rejected;return 0; }
+    return 1;
+}
+
+static void temporal_reuse_detach(void) {
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,s_reuse_fbo);
+    p_glFramebufferTexture2D(PSXGL_READ_FRAMEBUFFER,PSXGL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,0,0);
+    p_glFramebufferTexture2D(PSXGL_READ_FRAMEBUFFER,PSXGL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,0,0);
+}
+
+static int temporal_reuse_read(const InterpPicture *picture) {
+    if (!picture->has_depth || !picture->depth || !picture->color || !wide_transfer_ready()) return 0;
+    if (!s_reuse_fbo) p_glGenFramebuffers(1,&s_reuse_fbo);
+    if (!s_reuse_fbo) return 0;
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,s_reuse_fbo);
+    p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER,PSXGL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,picture->color,0);
+    p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER,PSXGL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,picture->depth,0);
+    glDrawBuffer(PSXGL_COLOR_ATTACHMENT0);glReadBuffer(PSXGL_COLOR_ATTACHMENT0);
+    const int ready=p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER)==PSXGL_FRAMEBUFFER_COMPLETE && wide_transfer_succeeded();
+    if(!ready)temporal_reuse_detach();
+    return ready;
+}
+
+static int temporal_reuse_plan(const TemporalScene *s,const InterpPicture *picture) {
+    if(!s_geometry_correction || s_msaa>=2 || s_mesh_view || s_uv_view || s_zbuffer_oracle) return 0;
+    if (s_reuse_capture!=s_temp_published) {
+        s_reuse_capture=s_temp_published;s_reuse_plan=0;
+        if(s->camera.stationary)++s_reuse_tested;
+        if (!picture->has_depth || picture->w!=s->width*s->scale || picture->h!=s->height*s->scale ||
+            !temporal_damage_scene(s,&s_reuse_damage)) return 0;
+        ++s_reuse_damage_ok;
+        /* Ambient sky animation advances on the native raster when nothing visible moves. */
+        s_reuse_plan=(s->raster_stationary && !s_reuse_damage.set) ||
+            (s->night_view.view<0 && s->night_view.atmosphere<=0);
+    }
+    return s_reuse_plan;
+}
+
+static int temporal_copy_retained(const InterpPicture *picture) {
+    if (!temporal_reuse_read(picture)) return 0;
+    glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,s_reuse_fbo);
+    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER,s_temp_fbo);
+    p_glBlitFramebuffer(0,0,picture->w,picture->h,0,0,picture->w,picture->h,
+                        GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT,GL_NEAREST);
+    temporal_reuse_detach();
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,s_temp_fbo);
+    return wide_transfer_succeeded();
+}
+
+static int temporal_present_retained(const InterpPicture *picture,float alpha,int lx,int ly,int lw,int lh) {
+    s_temp_shown_stats=s_temp_curr.mesh_stats;s_temp_shown_faces=s_temp_curr.nt;
+    const float ix=0.5f*s_interp_scale/picture->w,iy=0.5f*s_interp_scale/picture->h;
+    ddgi_present_between(&s_temp_prev.ddgi,&s_temp_curr.ddgi,alpha);
+    gz_begin_at(1,GZ_SHADE);
+    const int shaded=ssao_draw(&s_ssao_thread,s_interp_thread_vao,0,picture->depth,picture->color,picture->glow,
+                               picture->w,picture->h,ix,iy,1-ix,1-iy,s_interp_scale,picture->linear,
+                               lx,ly,lw,lh,picture->horizon,picture->focal_x,picture->focal_y,picture->camera_mode,s_temp_published+1);
+    gz_end_at(1);
+    if (!shaded) {
+        glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        const int grown=aa_begin(1,picture->h,1,lx,ly,lw,lh);
+        p_glActiveTexture(PSXGL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,picture->color);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,picture->linear?GL_LINEAR:GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,picture->linear?GL_LINEAR:GL_NEAREST);
+        p_glUseProgram(s_temp_present_prog);p_glUniform4f(s_temp_present_uv_rect,ix,iy,1-ix,1-iy);
+        p_glBindVertexArray(s_interp_thread_vao);glDrawArrays(GL_TRIANGLES,0,3);
+        p_glBindVertexArray(0);p_glUseProgram(0);
+        aa_end(1,s_interp_thread_vao,grown,1,lx,ly,lw,lh);
+    }
+    ++s_temp_static_reuses;
+    return 1;
+}
+
+static void temporal_reuse_release_context(void) {
+    if(s_reuse_fbo)p_glDeleteFramebuffers(1,&s_reuse_fbo);
+    s_reuse_fbo=0;s_reuse_capture=UINT64_MAX;s_reuse_plan=0;
+    s_temp_damage_clip.set=0;
+}
+
 static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     TemporalScene *s=&s_temp_curr;
     int first_world, last_world, underlaid=0;
+    s_temp_damage_clip.set=0;
+    PsxTemporalTargetLayout layout;
     if (!s->active || !s->moving ||
-        !temporal_target(s->width,s->height,s->scale)) return 0;
+        !psx_temporal_target_layout(s->width,s->height,s->scale,VRAM_H,s_temp_compact,&layout) ||
+        !temporal_target(s->width,s->height,s->scale,&layout)) return 0;
     s_temp_sky_moved=(1.0f-alpha)*s->sky_back;
+    s_temp_view_horizon=s_temp_prev.active ? s_temp_prev.centre_y+(s->centre_y-s_temp_prev.centre_y)*alpha : s->centre_y;
     for (first_world=0;first_world<s->nt && !s->triangles[first_world].world;++first_world) {}
-    for (last_world=s->nt-1;last_world>=0 && !s->triangles[last_world].world;--last_world) {}
+    last_world=-1;
+    for (int i=s->nc-1;i>=0 && last_world<0;--i) {
+        const TemporalCommand *c=&s->commands[i];
+        if (c->mode==GL_TRIANGLES)
+            last_world=gpu_temporal_last_ordinary_world(s->triangles,c->first_tri,c->count/3,c->supp);
+    }
     if (s_interp_picture[s_interp_cur].ready) gz_wait(1,s_interp_picture[s_interp_cur].ready);
+    const InterpPicture *retained=&s_interp_picture[s_interp_cur];
+    const int reuse=alpha<1.0f && temporal_reuse_plan(s,retained);
+    if (reuse && !s_reuse_damage.set) return temporal_present_retained(retained,alpha,lx,ly,lw,lh);
     const int use_msaa=temporal_ms_ready(s->height);
     const int shading=use_msaa && s_ssaa;
     if (s_temp_shading!=shading) sample_shading(s_temp_shading=shading);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER,use_msaa ? s_temp_ms.fbo : s_temp_fbo);
+    // The world vertex shaders still project into the logical VRAM viewport.
     glViewport(0,0,s->width*s->scale,VRAM_H*s->scale);
     gz_begin(GZ_BETWEEN_CLEAR);
     glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
@@ -1670,10 +2180,35 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE); glClearDepth(1.0);
     glEnable(PSXGL_DEPTH_CLAMP);
     glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    if (reuse) {
+        if (temporal_copy_retained(retained)) {
+            s_temp_damage_clip=s_reuse_damage;
+            glEnable(GL_SCISSOR_TEST);
+            temporal_scissor(0,0,s->width*s->scale,s->height*s->scale);
+            glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+            ++s_temp_partial_reuses;
+            if (s_interp_diag && s_temp_partial_reuses<=12)
+                fprintf(stdout,"psxrecomp: GL damage redraw capture=%llu alpha=%.3f rect=%d,%d,%d,%d\n",
+                    (unsigned long long)s_temp_published,alpha,s_temp_damage_clip.left,s_temp_damage_clip.top,
+                    s_temp_damage_clip.right,s_temp_damage_clip.bottom);
+        } else {
+            s_reuse_plan=0;
+            p_glBindFramebuffer(PSXGL_FRAMEBUFFER,s_temp_fbo);
+            glDisable(GL_SCISSOR_TEST);
+            glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        }
+    }
     glEnable(GL_SCISSOR_TEST);
-    glScissor(0,0,s->width*s->scale,s->height*s->scale);
-    night_draw(&s_night_between, s->night_view, s_temp_prev.active ? s_temp_prev.night_view : s->night_view, alpha,
+    temporal_scissor(0,0,s->width*s->scale,s->height*s->scale);
+    const int atmospheric_fog = night_draw(&s_night_between, s->night_view, s_temp_prev.active ? s_temp_prev.night_view : s->night_view, alpha,
                s->width, 0, s->scale, s->focal_x, s->focal_y, s->night_raw >= 0 ? s->textures[s->night_raw] : 0);
+#ifdef PSX_HAS_GAME_HOST
+    cloud_scene_uniforms(s_temp_tex_prog,&s_cloud_tiles_between,&s_cloud_between,&s->night_view,
+                s_temp_prev.active ? &s_temp_prev.night_view : &s->night_view,alpha,s->width,0,s->scale,s->focal_x,s->focal_y,atmospheric_fog);
+    cloud_fog_uniform(s_temp_tex_prog,&s_cloud_tiles_between,atmospheric_fog && s_cloud_tiles_between.enabled);
+#else
+    (void)atmospheric_fog;
+#endif
     glDisable(GL_SCISSOR_TEST);
     s_temp_supplemental_bounds = (TemporalSupplementalBounds){s->width,s->height,0,0,0};
     s_temp_under_cached=0;
@@ -1693,6 +2228,12 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     }
     p_glUseProgram(s_temp_tex_prog);
     p_glUniform1f(s_temp_uWaterTick, water_tick);
+    if (s->blast_animation || s_temp_prev.blast_animation) {
+        const float blast_ticks = s_temp_prev.active && s_temp_prev.blast_animation && s->blast_animation
+            ? (float)temporal_blast_elapsed(s_temp_prev.blast_tick, s->blast_tick) : 0.0f;
+        p_glUniform1f(s_temp_uBlastBefore,(1.0f-alpha)*blast_ticks);
+    }
+    s_temp_camera_active=0;
     const int prepared = temporal_scene_stream_begin(s);
     if (prepared) {
         for (int i = 0; i < s->nc; ++i) {
@@ -1701,6 +2242,7 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
             temporal_prepare_command(s, c, alpha, first_world, last_world, vertices, s_temp_stream_reused);
         }
         s_temp_stream_active = temporal_upload_scene_vertices(s);
+        s_temp_camera_active=temporal_index_prepare(s,first_world);
     }
     int last_mask_test=s->nc-1;
     while (last_mask_test>=0 && !s->commands[last_mask_test].check) --last_mask_test;
@@ -1726,6 +2268,7 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     }
     if (s_temp_stream_active) s_temp_uploaded_scene = s_temp_published;
     s_temp_stream_active = 0;
+    s_temp_camera_active=0;
     /* Departed commands with mask tests are skipped by temporal_underlay. */
     s_temp_write_psx_mask=0;
     if (underlaid && s_world_depth) { s_temp_fill=1; temporal_underlay(alpha,0); s_temp_fill=0; }
@@ -1734,19 +2277,23 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     gz_begin(GZ_BETWEEN_RESOLVE);
     s_temp_scene_depth=0;
     glDisable(GL_DEPTH_TEST);
-    const int resolved=!use_msaa || temporal_resolve_msaa(s->width*s->scale,s->height*s->scale);
+    const int resolved=!use_msaa || temporal_resolve_msaa(layout.width_pixels,s_temp_compact?layout.storage_rows:layout.visible_rows);
     gz_end(GZ_BETWEEN_RESOLVE);
     if (!resolved) {
+        s_temp_damage_clip.set=0;
         p_glBindFramebuffer(PSXGL_FRAMEBUFFER,0);
         p_glBindVertexArray(0); p_glUseProgram(0);
         glDisable(GL_STENCIL_TEST); glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
         return 0;
     }
     gz_begin(GZ_BETWEEN_RIMS);
+    const int clip[4]={s_temp_damage_clip.left,s_temp_damage_clip.top,
+                      s_temp_damage_clip.right-s_temp_damage_clip.left,s_temp_damage_clip.bottom-s_temp_damage_clip.top};
     if (s_temp_marked)
-        grown_rims_erase(&s_rims_thread,s_interp_thread_vao,s_temp_fbo,s_temp_depth,s->width*s->scale,VRAM_H*s->scale,0,
-                         s->height*s->scale,s->scale,s->clear);
+        grown_rims_erase(&s_rims_thread,s_interp_thread_vao,s_temp_fbo,s_temp_depth,layout.width_pixels,layout.storage_rows,0,
+                         layout.visible_rows,s->scale,s->clear,s_temp_damage_clip.set?clip:NULL);
     gz_end(GZ_BETWEEN_RIMS);
+    s_temp_damage_clip.set=0;
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER,s_temp_fbo);
 #ifndef PSX_NO_DEBUG_TOOLS
     temporal_dump_frame(0,0,s->width*s->scale,s->height*s->scale,alpha,s->mesh_stats.departed_faces);
@@ -1761,11 +2308,11 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     ddgi_present_between(&s_temp_prev.ddgi,&s->ddgi,alpha);
     gz_begin_at(1,GZ_SHADE);
     const DdgiGlow glow=use_msaa ? ddgi_multisample_glow(s_temp_ms.color,s_temp_samples) : (DdgiGlow){0, DDGI_GLOW_PACKED};
-    const int shaded=ssao_draw(&s_ssao_thread,s_interp_thread_vao,s_temp_fbo,s_temp_depth,s_temp_tex,glow,s->width*s->scale,VRAM_H*s->scale,
-                               0.5f/s->width,0.5f/VRAM_H,1-0.5f/s->width,(s->height-0.5f)/VRAM_H,
+    const int shaded=ssao_draw(&s_ssao_thread,s_interp_thread_vao,s_temp_fbo,s_temp_depth,s_temp_tex,glow,layout.width_pixels,layout.storage_rows,
+                               0.5f/s->width,layout.v0,1-0.5f/s->width,layout.v1,
                                s->scale,s_interp_linear,lx,ly,lw,lh,
-                               s->centre_y - 120.0f + (1.0f-alpha)*s->sky_back,
-                               s->focal_x, s->focal_y);
+                               s_temp_view_horizon - 120.0f,
+                               s->focal_x, s->focal_y, s->camera_mode,0);
     gz_end_at(1);
     if (shaded) {
         ++s_temp_replays;
@@ -1777,8 +2324,8 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s_interp_linear?GL_LINEAR:GL_NEAREST);
     p_glUseProgram(s_temp_present_prog);
     p_glUniform4f(s_temp_present_uv_rect,
-                  0.5f/s->width,0.5f/VRAM_H,
-                  1-0.5f/s->width,(s->height-0.5f)/VRAM_H);
+                  0.5f/s->width,layout.v0,
+                  1-0.5f/s->width,layout.v1);
     p_glBindVertexArray(s_interp_thread_vao); glDrawArrays(GL_TRIANGLES,0,3);
     p_glBindVertexArray(0); p_glUseProgram(0);
     aa_end(1,s_interp_thread_vao,grown,1,lx,ly,lw,lh);
@@ -1817,6 +2364,11 @@ static void temporal_verify_endpoint(int lx,int ly,int lw,int lh) {
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,0);
 }
 static void temporal_release(int context_current) {
+    camera_batch_release(&s_camera_between_batch);
+    camera_index_release(&s_camera_between_indices);
+    if(context_current && s_temp_camera_vbo)p_glDeleteBuffers(1,&s_temp_camera_vbo);
+    s_temp_camera_vbo=s_temp_camera_vao=0;
+    s_temp_camera_active=s_temp_camera_failed=0;
     /* Main context, only after the worker has stopped. Shared programs/buffers
      * disappear with the share group; free CPU allocations and texture pools. */
     for (int i=0;i<TEMP_BUILD_SLOTS+2;++i) {
@@ -1836,18 +2388,15 @@ static void temporal_release(int context_current) {
     memset(&s_temp_prepared, 0, sizeof s_temp_prepared);
     s_temp_stream_failed = s_temp_stream_active = 0;
     s_temp_uploaded_scene = 0;
-    free(s_temp_mesh_workspace.arrays.data);
-    free(s_temp_mesh_workspace.pair_tables.data);
-    free(s_temp_mesh_workspace.reverse_index.data);
-    free(s_temp_mesh_workspace.nodes);
-    memset(&s_temp_mesh_workspace,0,sizeof(s_temp_mesh_workspace));
+    gpu_temporal_mesh_workspace_release(&s_temp_mesh_workspace);
     s_temp_ready=NULL;
     if (context_current && s_temp_under_vbo) p_glDeleteBuffers(1,&s_temp_under_vbo);
     s_temp_under_vbo=s_temp_under_vao[0]=s_temp_under_vao[1]=0;
     free(s_temp_under_vertices);
     s_temp_under_vertices=NULL;
     s_temp_under_capacity=s_temp_under_cached=0;
-    s_temp_fbo=s_temp_tex=s_temp_depth=0; s_temp_width=s_temp_scale=0;
+    s_temp_fbo=s_temp_tex=s_temp_depth=0; s_temp_width=s_temp_scale=s_temp_rows=0;
+    s_temp_target_retry=(TemporalTargetRetry){0};
     memset(&s_temp_ms,0,sizeof(s_temp_ms));
-    s_temp_samples=s_temp_failed_ms_height=s_temp_shading=0;
+    s_temp_samples=s_temp_failed_ms_rows=s_temp_shading=0;
 }

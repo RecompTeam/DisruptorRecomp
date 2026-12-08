@@ -149,7 +149,13 @@ require(
     "    disruptor::objects::lag(guest, g_objects);\n"
     "    const uint32_t sector = guest.word(kSectors + 4u * guest.byte(kPlayerSector));\n"
     "    const uint32_t riding = sector != 0u ? guest.byte(sector + kSectorLift) : kNoSector;\n"
+    "    const bool impact = disruptor::impact_indicator::enabled();\n"
+    "    const uint32_t camera_before = impact ? guest.word(kCameraHeight) : 0u;\n"
     "    lag(guest, g_lifts, guest.word(kLiftRecords), kCameraHeight, guest.word(kPlayerHeight) - guest.word(kPlayerStands), riding);\n"
+    "    if (impact) {\n"
+    "        const int32_t delta = static_cast<int32_t>(guest.word(kCameraHeight) - camera_before);\n"
+    "        if (delta) disruptor::impact_indicator::lift_camera_shift(gte_pose_current_sequence(), delta);\n"
+    "    }\n"
     "}\n"
     in motion
     and "void frame_waits(CPUState *cpu, uint32_t) {\n    Guest guest;\n    take_back(guest, g_shifts);\n" in motion

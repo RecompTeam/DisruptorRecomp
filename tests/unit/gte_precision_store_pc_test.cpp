@@ -1458,6 +1458,11 @@ struct BlastWaveMemory {
 };
 
 int test_blast_warp_retains_projection_depth() {
+    for (uint32_t mode = 0; mode <= 4; ++mode) {
+        if (disruptor::blast_wave::mesh_mode(mode, false) != mode ||
+            disruptor::blast_wave::mesh_mode(mode, true) != (mode == disruptor::blast_wave::kMode ? 0u : mode))
+            return fail("only Blast's packed-coordinate mesh wave is disabled in the corrected view");
+    }
     constexpr uint32_t projected = 0x00460050u, warped = 0x00370038u;
     if (!disruptor::blast_wave::matches(BlastWaveMemory{}, projected, warped) ||
         disruptor::blast_wave::matches(BlastWaveMemory{0}, projected, warped) ||

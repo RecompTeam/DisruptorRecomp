@@ -125,6 +125,16 @@ sites = [
     # Portal traversal: the recursion depth, where a walk past the game's own
     # distance is turned back from a sector out of memory, unique-room
     # completion, and the three candidate-distance values before their tests.
+    ["0x80040FD4", "0x24429D18"],
+    ["0x8003A498", "0x00230821"],
+    ["0x8003A7A4", "0x00230821"],
+    ["0x8003A858", "0x00230821"],
+    ["0x8003A6C8", "0x24639D18"],
+    ["0x8003A7BC", "0x24639D18"],
+    ["0x8003A870", "0x24639D18"],
+    ["0x80041100", "0x26319D18"],
+    ["0x800240CC", "0x24A59D18"],
+    ["0x8002DAE8", "0x25299D18"],
     ["0x8003A0F8", "0x93B300C0"],
     ["0x8003A390", "0xA082001F"],
     ["0x8003A92C", "0x00005812"],
@@ -155,10 +165,21 @@ sites = [
     ["0x800410E0", "0x93830310"],
     ["0x800410F8", "0x8F820680"],
     ["0x800411D8", "0x8F8301D4"],
+    # Mesh renderer: keep the new view's corners beyond the original light table.
+    ["0x80046370", "0x21EEFD00"],
+    # Mesh renderer: a corrected view cannot use Blast's packed-coordinate wave.
+    ["0x800462B0", "0x8FDE0000"],
+    ["0x80046B80", "0x8FFF0000"],
+    ["0x800479FC", "0x8D6B0000"],
     # Mesh renderer: a face with a corner it marked is tested on that corner's real sides.
     ["0x80046C18", "0x3021003F"],
     # Mesh renderer: the split's middle point on the diagonal the whole polygon's triangles share.
     ["0x8004791C", "0xACAD0004"],
+    # Mesh renderer: the split quarters use the projected view's source rows.
+    ["0x80047A50", "0x3108003F"],
+    ["0x80047B10", "0x3108003F"],
+    ["0x80047BD0", "0x3108003F"],
+    ["0x80047C94", "0x3108003F"],
     # Mesh renderer: the split quarters' texture words meet at texel 16.
     ["0x80047AD0", "0xAF290030"],
     ["0x80047B90", "0xAF290030"],

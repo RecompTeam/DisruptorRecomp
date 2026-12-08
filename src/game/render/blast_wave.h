@@ -7,10 +7,17 @@
 
 namespace disruptor::blast_wave {
 
+inline constexpr uint32_t kMode = 3u;
+
+// Applying the retail wave to packed polygon corners can destroy the near-plane geometry.
+inline constexpr uint32_t mesh_mode(uint32_t mode, bool corrected) {
+    return corrected && mode == kMode ? 0u : mode;
+}
+
 // The matching mode-3 paths at 0x800468C4 and 0x80047E00 operate on the packed screen word.
 template <class Memory>
 bool matches(const Memory &memory, uint32_t projected, uint32_t stored) {
-    if (memory.word(0x80071368u) != 3u) return false;
+    if (memory.word(0x80071368u) != kMode) return false;
     const auto centre_x = std::bit_cast<int32_t>(memory.word(0x800717D8u));
     const auto centre_y = std::bit_cast<int32_t>(memory.word(0x800712FCu));
     if (centre_x < INT16_MIN || centre_x > INT16_MAX || centre_y < INT16_MIN || centre_y > INT16_MAX) return false;

@@ -1,5 +1,5 @@
 diff --git a/runtime/include/gpu_gl_renderer.h b/runtime/include/gpu_gl_renderer.h
-index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..291b3294aafb024579bbb2267da45757e2d6358b 100644
+index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..1b7c2465ef45ed02cebc18c3a0e9032c4124fa9e 100644
 --- a/runtime/include/gpu_gl_renderer.h
 +++ b/runtime/include/gpu_gl_renderer.h
 @@ -9,6 +9,7 @@
@@ -35,7 +35,15 @@ index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..291b3294aafb024579bbb2267da45757
  
  /* Bezel art shown in the letterbox/pillarbox margins. Takes RGBA8 pixels; the
   * caller owns them and may free them on return. Passing NULL clears it.
-@@ -581,6 +580,19 @@
+@@ -252,6 +251,7 @@
+  * VRAM tiles match the last present. Call after savestate restore so a
+  * reloaded identical frame still reaches the window (double/triple buffer). */
+ void gl_renderer_invalidate_present(void);
++void gl_renderer_invalidate_camera_bands(void);
+ 
+ /* After savestate restore: push the CPU VRAM mirror into the GL FBO. Needed
+  * when the load happened while GP1 depth24 was on — the normal path skips
+@@ -581,6 +581,19 @@
   * sets/frame avg, [17]=wide FBO creations/frame avg. GPU phases are true
   * GL_TIME_ELAPSED times (CPU-overhead independent). Returns the count. */
  int gl_renderer_perf_aggregate(int wide_filter, double out[18]);

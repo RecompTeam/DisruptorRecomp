@@ -1,9 +1,11 @@
 #include "game/render/mover_steps.h"
 #include "game/render/object_steps.h"
+#include "game/render/impact_indicator.h"
 
 #include "cpu_state.h"
 #include "game/frame/frame_rate.h"
 #include "game/guest.h"
+#include "gte_pose.h"
 #include "mod_plugins.h"
 
 #include <cstdint>
@@ -49,7 +51,13 @@ void draw_world(CPUState *, uint32_t) {
     disruptor::objects::lag(guest, g_objects);
     const uint32_t sector = guest.word(kSectors + 4u * guest.byte(kPlayerSector));
     const uint32_t riding = sector != 0u ? guest.byte(sector + kSectorLift) : kNoSector;
+    const bool impact = disruptor::impact_indicator::enabled();
+    const uint32_t camera_before = impact ? guest.word(kCameraHeight) : 0u;
     lag(guest, g_lifts, guest.word(kLiftRecords), kCameraHeight, guest.word(kPlayerHeight) - guest.word(kPlayerStands), riding);
+    if (impact) {
+        const int32_t delta = static_cast<int32_t>(guest.word(kCameraHeight) - camera_before);
+        if (delta) disruptor::impact_indicator::lift_camera_shift(gte_pose_current_sequence(), delta);
+    }
 }
 
 void draw_sector(CPUState *cpu, uint32_t) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gte_pose.h"
+#include "gpu_view_projection.h"
 
 #include <algorithm>
 #include <array>
@@ -60,7 +61,8 @@ inline Vector world_vertex(uint64_t identity, const GteCameraPose& pose) {
 
 struct Offset { double x, y; };
 
-inline std::optional<Offset> project(const Vector& world, const GteCameraPose& pose, double yaw_units) {
+inline std::optional<Offset> project(const Vector& world, const GteCameraPose& pose, double yaw_units,
+                                     int mode = PSX_CAMERA_LEGACY, double half_width = 160.0) {
     if (!pose.focal || !std::isfinite(yaw_units)) return {};
     const Vector relative{world[0] - pose.offset[0], world[1] - pose.offset[1], world[2] - pose.offset[2]};
     Vector camera{};
@@ -72,6 +74,16 @@ inline std::optional<Offset> project(const Vector& world, const GteCameraPose& p
     const double x = camera[0] * cosine + camera[2] * sine, z = camera[2] * cosine - camera[0] * sine;
     if (z <= 1.0) return {};
     const double centre_y = pose.centre_y16 / 65536.0;
+    if (mode != PSX_CAMERA_LEGACY) {
+        const double pitch = std::atan((centre_y - 120.0) / pose.focal);
+        const double physical_half_width=pose.squash_num>0 && pose.squash_den>0
+            ? half_width*pose.squash_den/pose.squash_num : half_width;
+        const auto lens = psx_camera_projection(pitch, pose.focal, pose.focal, physical_half_width,
+                                                psx_camera_compression(mode, physical_half_width, pose.focal));
+        const auto projected = psx_camera_project(lens, {x, camera[1], z});
+        if (projected.depth <= 1.0 || !std::isfinite(projected.x + projected.y + projected.depth)) return {};
+        return Offset{projected.x / projected.depth / 240.0, projected.y / projected.depth / 240.0};
+    }
     const Offset offset{pose.focal * x / z / 240.0, (centre_y - 120.0 + pose.focal * camera[1] / z) / 240.0};
     if (!std::isfinite(offset.x) || !std::isfinite(offset.y)) return {};
     return offset;

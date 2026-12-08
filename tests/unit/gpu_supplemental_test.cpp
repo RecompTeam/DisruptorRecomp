@@ -159,25 +159,43 @@ void test_the_last_answer_is_the_search_through_every_change() {
 }  // namespace
 
 void test_supplemental_visibility_rules() {
-    expect(psx_supplemental_draw_kind(1, 0) == 1, "an added room cannot cover original geometry");
-    expect(psx_supplemental_draw_kind(1, 1) == 1, "the reference view excludes added rooms");
-    expect(psx_supplemental_draw_kind(2, 0) == 0, "regular edge pieces keep the original face over sky and world");
-    expect(psx_supplemental_draw_kind(2, 1) == 0, "the reference view uses the original whole face");
-    expect(psx_supplemental_draw_kind(0, 0) == 0 && psx_supplemental_draw_kind(0, 1) == 0, "original faces remain original");
+    expect(psx_supplemental_draw_kind(1, 0, 0, 1) == 1, "an added room cannot cover original geometry");
+    expect(psx_supplemental_draw_kind(1, 1, 0, 1) == 1, "the reference view excludes added rooms");
+    expect(psx_supplemental_draw_kind(2, 0, 0, 1) == 0, "regular edge pieces keep the original face over sky and world");
+    expect(psx_supplemental_draw_kind(2, 1, 0, 1) == 0, "the reference view uses the original whole face");
+    expect(psx_supplemental_draw_kind(0, 0, 0, 0) == 0 && psx_supplemental_draw_kind(0, 1, 0, 1) == 0,
+           "original faces remain original");
+    expect(psx_supplemental_draw_kind(2, 0, 1, 1) == 0 && psx_supplemental_draw_kind(2, 0, 1, 0) == 1,
+           "a proven near edge may use ordinary rendering only with real world depth");
+    auto ranges = std::make_unique<PsxSupplemental>();
+    psx_supplemental_frame(ranges.get());
+    psx_supplemental_add(ranges.get(), 0x1000u, 0x1034u);
+    psx_supplemental_add_projected(ranges.get(), 0x1034u, 0x1068u);
+    expect(psx_supplemental_whole_kind(psx_supplemental_find(ranges.get(), 0x1000u)) == 1 &&
+               psx_supplemental_whole_kind(psx_supplemental_find(ranges.get(), 0x1034u)) == PSX_SUPPLEMENTAL_PROJECTED_GUARD,
+           "a proven guard packet cannot merge with or replace a normal added-room packet");
+    expect(psx_supplemental_draw_kind(PSX_SUPPLEMENTAL_PROJECTED_GUARD, 0, 0, 1) == 0 &&
+               psx_supplemental_draw_kind(PSX_SUPPLEMENTAL_PROJECTED_GUARD, 0, 1, 0) == 1 &&
+               psx_supplemental_draw_kind(PSX_SUPPLEMENTAL_PROJECTED_GUARD, 1, 0, 1) == 1,
+           "projected guard faces use real depth only when available, and the original reference diagnostic still excludes them");
 }
 
 void test_span_geometry_selects_the_draw_policy() {
     struct Case {
-        int near_face;
+        int near_face, projected_near;
         int32_t least, most;
         int expected_draw;
     };
-    const Case cases[] = {{1, 130, 180, 1}, {0, 50, 250, 1}, {0, 50, 150, 0},
-                          {0, 150, 250, 0}, {0, 100, 250, 0}, {0, 50, 200, 0}};
+    const Case cases[] = {{1, 0, 130, 180, 1}, {0, 0, 50, 250, 1}, {0, 0, 50, 150, 0},
+                          {0, 0, 150, 250, 0}, {0, 0, 100, 250, 0}, {0, 0, 50, 200, 0},
+                          {1, 1, 50, 150, 0}, {1, 1, 150, 250, 0}, {1, 1, 50, 250, 1}};
     for (const Case &example : cases) {
-        const int kind = psx_supplemental_span_kind(example.near_face, example.least, example.most, 100, 200);
-        expect(psx_supplemental_draw_kind(kind, 0) == example.expected_draw, "near and two-edge overhangs stay restricted, regular edge pieces sort by depth");
-        expect(psx_supplemental_draw_kind(kind, 1) == 0, "the reference view retains every part of the original face");
+        const int two_edges = example.least < 100 && example.most > 200;
+        const int kind = psx_supplemental_span_kind(example.near_face, example.projected_near, two_edges);
+        expect(psx_supplemental_draw_kind(kind, 0, example.near_face, 1) == example.expected_draw,
+               "proven projected near edge pieces sort by depth while legacy near and two-edge overhangs stay restricted");
+        expect(psx_supplemental_draw_kind(kind, 1, example.near_face, 1) == 0,
+               "the reference view retains every part of the original face");
     }
 }
 

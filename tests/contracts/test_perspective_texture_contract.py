@@ -352,27 +352,58 @@ def main() -> int:
         "no nearest/bilinear sampling may bypass the local corrected UV",
     )
 
-    # Perspective correction is attribute-only: no change to clipping, coverage or geometry through W.
-    require("gl_Position.w" not in tex_vs, "texture correction must not mutate gl_Position.w")
+    # Texture correction remains attribute-only in the canonical pass. The new visual lens alone changes homogeneous W.
+    require("gl_Position.w" not in tex_vs, "texture correction must not mutate gl_Position.w directly")
     require(
         re.search(r"gl_Position\s*=\s*vec4\([^;]*0\.0\s*,\s*1\.0\s*\)", tex_vs, re.DOTALL) is not None,
-        "TEX_VS must keep homogeneous W fixed at 1",
+        "TEX_VS starts with homogeneous W equal to 1",
+    )
+    require(
+        '"  bool corrected = u_visual > 0.5 && a_visual_flags > 0.5;\\n"' in tex_vs
+        and '"  float view_den=1.0, view_weight=1.0;\\n"' in tex_vs
+        and '"  if(corrected && u_view_lens.w>0.5){\\n"' in tex_vs
+        and re.findall(r"\bview_weight\s*=", tex_vs) == ["view_weight=", "view_weight="]
+        and re.findall(r"gl_Position\s*(?:[*/+-]?=)", tex_vs) == ["gl_Position =", "gl_Position *="]
+        and "gl_Position *= view_weight" in tex_vs
+        and "if(close) hw*=view_den; else {view_weight=q>0.0 ? view_den/q : view_den;" in tex_vs,
+        "canonical W stays at one and only the guarded visual projection can supply a nonidentity weight",
     )
     flush = function_body(gl, "flush_tex_batch_now")
     canonical = flush.find("if (!s_tb_held_back && !queued) {")
-    visual = flush.find("geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, 1)")
+    visual = flush.find("geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, &s_tex_view, 1)")
     require(
         0 <= flush.find("bind_tex_batch(semi);") < canonical < visual
-        and "tex_batch_draw_passes(nverts, semi);" in flush[canonical:visual]
-        and "geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, 0)"
+        and "tex_batch_draw_passes(nverts, semi,NULL);" in flush[canonical:visual]
+        and "geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, &s_tex_view, 0)"
         in function_body(gl, "bind_tex_batch"),
         "an immediate canonical batch selects affine coordinates before drawing ahead of the visual pass",
     )
     require(
         "if (queued) {\n        deferred_vram_enqueue(page, nverts, semi);" in flush
-        and "geometry_visual_uniforms(s_tex_uVisual,s_tex_uCamera,s_tex_uVisualOptions,0)"
+        and "geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, &s_tex_view, 0)"
         in function_body(gl, "deferred_draw_page"),
         "a deferred canonical batch also selects affine coordinates before drawing",
+    )
+
+    deferred_draw = function_body(gl, "deferred_draw_page")
+    deferred_find = function_body(gl, "deferred_vram_find_page")
+    subtractive = deferred_draw.partition("if (batch->semi == 2) {")[2].partition("} else {")[0]
+    require(
+        "semi>=0 && semi!=2 && semi!=4" in deferred_find
+        and "s_mask_check || s_tb_mask" in deferred_find
+        and "glDisable(GL_STENCIL_TEST);" in deferred_draw
+        and "s_stencil_valid=0;" in function_body(gl, "deferred_vram_enqueue")
+        and re.search(
+            r"split_texel_blend\(2, 1, 0, 0\);\s*p_glUniform1i\(s_uSemipass, 1\);\s*"
+            r"glDrawArrays\(GL_TRIANGLES, 0, batch->count\);\s*"
+            r"split_texel_blend\(2, 2, 0, 0\);\s*p_glUniform1i\(s_uSemipass, 2\);\s*"
+            r"glDrawArrays\(GL_TRIANGLES, 0, batch->count\);",
+            subtractive,
+        ) is not None
+        and subtractive.index("p_glUniform1i(s_uSemipass, 0);") > subtractive.index("p_glUniform1i(s_uSemipass, 2);")
+        and "int isolate = (semi >= 0 && (semi == 2 || s_mask_check));"
+        in function_body(gl, "gpu_textured_triangle"),
+        "isolated subtractive canonical batches replay both original texel passes and keep authoritative alpha",
     )
 
     # Rectangles and UI never carry GTE-world metadata: every one-shot is cleared so no q leaks.

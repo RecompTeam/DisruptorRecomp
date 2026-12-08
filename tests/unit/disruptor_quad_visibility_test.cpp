@@ -34,6 +34,33 @@ int main() {
         std::cerr << "FAIL: " << example.name << '\n';
         ++failures;
     }
+    using disruptor::quad_visibility::front_triangle;
+    const bool near_winding = front_triangle({0, 0, -1}, {2, 0, 1}, {0, 2, 1}, 1) &&
+                              !front_triangle({0, 0, -1}, {2, 0, 1}, {0, 2, 1}, -1) &&
+                              !front_triangle({0, 0, -1}, {2, 0, -1}, {0, 2, -1}, 1);
+    if (!near_winding) {
+        std::cerr << "FAIL: winding across the viewer plane\n";
+        ++failures;
+    }
+    if (front_triangle({0, 0, 1}, {4.0 / 3, 1, 1}, {20.0 / 3, 5, 1}, 1)) {
+        std::cerr << "FAIL: roundoff on a collinear triangle\n";
+        ++failures;
+    }
+    using namespace disruptor::quad_visibility;
+    const std::array<uint32_t, 4> io_floor = {at(171, 124), at(173, 124), at(163, 123), at(162, 123)};
+    const std::array<ProjectedCorner, 4> io_precise = {{{171.274521, 124.345612, 1.0}, {173.142441, 124.996857, 1.0},
+                                                       {163.230896, 123.961090, 1.0}, {162.400208, 123.150421, 1.0}}};
+    const uint32_t io_flags = kBothTriangles | kReverseWinding;
+    if (!retail_rejects(io_floor, io_flags) || emitted_winding(io_floor, io_flags) != EmittedWinding::uncertain ||
+        !projected_front(io_precise, io_flags) || projected_front(io_precise, io_flags ^ kReverseWinding)) {
+        std::cerr << "FAIL: Io floor winding lost by pixel quantization\n";
+        ++failures;
+    }
+    const std::array<uint32_t, 4> back_face = {at(10, 10), at(30, 10), at(30, 30), at(10, 30)};
+    if (emitted_winding(back_face, 0u) != EmittedWinding::back) {
+        std::cerr << "FAIL: clearly back-facing quad needs no subpixel lookup\n";
+        ++failures;
+    }
     if (failures) return 1;
     std::cout << "quad_visibility: PASS\n";
     return 0;

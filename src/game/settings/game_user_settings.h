@@ -11,8 +11,11 @@ namespace PSXRecompV4 {
 inline constexpr int kDisruptorFovOriginal = 100;
 inline constexpr int kDisruptorFovMinimum = 85;
 inline constexpr int kDisruptorFovMaximum = 125;
+inline constexpr int kDisruptorCameraProjectionDefault = 2;
 inline constexpr int kDisruptorReferenceFocalLength = 160;
 inline constexpr int kDisruptorCrosshairSizeDefault = 70;
+inline constexpr int kDisruptorImpactSizeDefault = 70;
+inline constexpr int kDisruptorImpactOpacityDefault = 54;
 inline constexpr int kDisruptorVolumeDefault = 5;
 inline constexpr int kDisruptorVolumeMaximum = 7;
 inline constexpr int kDisruptorSwayOff = 0;
@@ -45,7 +48,7 @@ struct GameUserSettings {
     bool has_key_second = false; std::vector<std::string> key_second;
     bool has_horizontal_sensitivity = false; double horizontal_sensitivity = 0.1;
     bool has_invert_horizontal = false; bool invert_horizontal = false;
-    bool has_vertical_look = false; bool vertical_look = false;
+    bool has_vertical_look = false; bool vertical_look = true;
     bool has_vertical_sensitivity = false; double vertical_sensitivity = 0.08;
     bool has_invert_vertical = false; bool invert_vertical = false;
     bool has_auto_aim = false; bool auto_aim = false;
@@ -55,6 +58,9 @@ struct GameUserSettings {
     bool has_crosshair_colour = false; int crosshair_colour = 0;  // an index into kDisruptorCrosshairColours
     bool has_crosshair_opacity = false; int crosshair_opacity = 90;
     bool has_impact_indicator = false; bool impact_indicator = false;
+    bool has_impact_size = false; int impact_size = kDisruptorImpactSizeDefault;
+    bool has_impact_colour = false; int impact_colour = 0;
+    bool has_impact_opacity = false; int impact_opacity = kDisruptorImpactOpacityDefault;
     bool has_separate_vertical_speed = false; bool separate_vertical_speed = false;
     bool has_stick_layout = false; int stick_layout = 1;     // an index into kDisruptorStickLayouts
     bool has_look_speed = false; int look_speed = 100;       // percent of the D-pad's turn at a full push
@@ -64,6 +70,7 @@ struct GameUserSettings {
     bool has_vibration = false; bool vibration = false;
     bool has_high_precision_camera = false; bool high_precision_camera = false;
     bool has_field_of_view = false; int field_of_view = kDisruptorFovOriginal;  // percent in settings.toml
+    bool has_camera_projection = false; int camera_projection = kDisruptorCameraProjectionDefault;
     bool has_frame_unlock = false; bool frame_unlock = false;
     bool has_skip_intro = false; bool skip_intro = false;
     bool has_fast_disc_reads = false; bool fast_disc_reads = false;

@@ -4,6 +4,16 @@
 #include "gpu_temporal_match.h"
 #include "gpu_temporal_sprite.h"
 #include <string.h>
+
+/* A supplemental command can follow the screen overlay without extending the ordinary world's draw order. */
+static inline int gpu_temporal_last_ordinary_world(const GpuTemporalTriangle *triangles, int first, int count,
+                                                    int supplemental) {
+    if (supplemental) return -1;
+    for (int index = first + count - 1; index >= first; --index)
+        if (triangles[index].world) return index;
+    return -1;
+}
+
 #if !defined(GPU_TEMPORAL_CAMERA_SCALAR) && (defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64))
 #define GPU_TEMPORAL_CAMERA_SSE2 1
 #include <emmintrin.h>
@@ -31,7 +41,7 @@ typedef struct GpuTemporalMeshStats {
 
 typedef struct GpuTemporalMeshNode {
     int parent, size, first, next, votes, conflict, held, pending, pending_next;
-    int link, statics, camera;
+    int link, statics, camera, near_anchor;
     float depth;
     double min_dx, max_dx, min_dy, max_dy, dx, dy;
     double nx, ny, weight; /* a camera corner's previous position, homogeneous */
@@ -41,18 +51,45 @@ typedef struct GpuTemporalMeshWorkspace {
     GpuTemporalMeshNode *nodes;
     int node_capacity;
     GpuTemporalBuffer arrays, pair_tables, reverse_index;
+    GpuTemporalBuffer camera_samples, face_tables[2], corner_table;
 } GpuTemporalMeshWorkspace;
+
+static inline void gpu_temporal_mesh_workspace_release(GpuTemporalMeshWorkspace *work) {
+    free(work->nodes);
+    free(work->arrays.data);
+    free(work->pair_tables.data);
+    free(work->reverse_index.data);
+    free(work->camera_samples.data);
+    free(work->face_tables[0].data);
+    free(work->face_tables[1].data);
+    free(work->corner_table.data);
+    memset(work, 0, sizeof(*work));
+}
 
 /* Rigid camera motion maps a current corner to its previous screen position by a ratio of linear forms in (x, y, 1, 1/depth). */
 #define GPU_TEMPORAL_CAMERA_TERMS 11
 #define GPU_TEMPORAL_CAMERA_MIN_INLIERS 24
 #define GPU_TEMPORAL_CAMERA_TOLERANCE 0.75 /* px; matched motion this close to the model is static world */
+#define GPU_TEMPORAL_CAMERA_MIN_DENOMINATOR 0.25
+
+/* Refuse a turn whose source viewport reaches the unstable part of the previous camera's projection. */
+static inline int gpu_temporal_yaw_interval_safe(double before, double after, double width, double focal) {
+    if (!isfinite(before) || !isfinite(after) || !isfinite(width) || !isfinite(focal) || width <= 0.0 || focal <= 0.0)
+        return 0;
+    const double units = fabs(remainder(after - before, 256.0));
+    if (units == 0.0) return 1;
+    if (units >= 64.0) return 0;
+    const double angle = units * (6.28318530717958647692 / 256.0);
+    const double centre = cos(angle);
+    return centre - sin(angle) * (width / (2.0 * focal)) > GPU_TEMPORAL_CAMERA_MIN_DENOMINATOR * centre;
+}
 
 typedef struct GpuTemporalCamera {
     double m[GPU_TEMPORAL_CAMERA_TERMS];
     int samples, inliers;
     int shift[3]; /* camera step in level units, see gpu_temporal_mesh_pairs */
     double scale; /* previous depth / current depth = denominator * scale */
+    int stationary;
 } GpuTemporalCamera;
 
 /* Zero is the view axis, so the denominator stays positive up to a right-angle turn (from the corner it changed sign at 37 degrees). */
@@ -62,11 +99,16 @@ static inline double gpu_temporal_camera_v(float y) { return ((double)y - 120.0)
 static inline int gpu_temporal_camera_project(const GpuTemporalCamera *camera,
                                               float x, float y, float depth,
                                               double *px, double *py) {
+    if (camera->stationary) {
+        if (depth == 0.0f || !gpu_temporal_finite(depth)) return 0;
+        *px = x; *py = y;
+        return gpu_temporal_finite(x) && gpu_temporal_finite(y);
+    }
     const double u = gpu_temporal_camera_u(x), v = gpu_temporal_camera_v(y);
     const double w = 256.0 / (double)depth;
     const double *m = camera->m;
     const double denominator = m[8] * u + m[9] * v + 1.0 + m[10] * w;
-    if (!(denominator > 0.25 && denominator < 4.0)) return 0;
+    if (!(denominator > GPU_TEMPORAL_CAMERA_MIN_DENOMINATOR && denominator < 4.0)) return 0;
     *px = (m[0] * u + m[1] * v + m[2] + m[3] * w) / denominator;
     *py = (m[4] * u + m[5] * v + m[6] + m[7] * w) / denominator;
     return gpu_temporal_finite((float)*px) && gpu_temporal_finite((float)*py);
@@ -75,6 +117,11 @@ static inline int gpu_temporal_camera_project(const GpuTemporalCamera *camera,
 static inline int gpu_temporal_camera_project_h(const GpuTemporalCamera *camera,
                                                 float x, float y, float depth,
                                                 double *nx, double *ny, double *weight) {
+    if (camera->stationary) {
+        if (depth == 0.0f || !gpu_temporal_finite(depth)) return 0;
+        *nx = x; *ny = y; *weight = 1.0;
+        return gpu_temporal_finite(x) && gpu_temporal_finite(y);
+    }
     const double u = gpu_temporal_camera_u(x), v = gpu_temporal_camera_v(y);
     const double w = 256.0 / (double)depth;
     const double *m = camera->m;
@@ -88,6 +135,7 @@ static inline int gpu_temporal_camera_project_h(const GpuTemporalCamera *camera,
 /* The exact inverse of the fitted camera, so faces placed by either meet along shared edges. */
 static inline int gpu_temporal_camera_invert(const GpuTemporalCamera *camera,
                                              GpuTemporalCamera *inverse) {
+    if (camera->stationary && camera->scale == 1.0) { *inverse = *camera; return 1; }
     const double *m = camera->m;
     const double a[3][3] = {
         {(m[0] - 160.0 * m[8]) / 320.0, (m[1] - 160.0 * m[9]) / 320.0, (m[2] - 160.0) / 320.0},
@@ -178,7 +226,7 @@ static inline int gpu_temporal_camera_agrees(const double *m, const GpuTemporalC
     const double u = samples->u[index], v = samples->v[index], w = samples->w[index];
     const double denominator = m[8] * u + m[9] * v + 1.0 + m[10] * w;
     double dx, dy;
-    if (!(denominator > 0.25 && denominator < 4.0)) return 0;
+    if (!(denominator > GPU_TEMPORAL_CAMERA_MIN_DENOMINATOR && denominator < 4.0)) return 0;
     dx = (m[0] * u + m[1] * v + m[2] + m[3] * w) / denominator - samples->tx[index];
     dy = (m[4] * u + m[5] * v + m[6] + m[7] * w) / denominator - samples->ty[index];
     return dx * dx + dy * dy <= limit * limit;
@@ -192,7 +240,7 @@ static inline int gpu_temporal_camera_agrees2(const __m128d *m, const GpuTempora
     const __m128d w = _mm_loadu_pd(samples->w + index);
     const __m128d denominator = _mm_add_pd(
         _mm_add_pd(_mm_add_pd(_mm_mul_pd(m[8], u), _mm_mul_pd(m[9], v)), _mm_set1_pd(1.0)), _mm_mul_pd(m[10], w));
-    const __m128d valid = _mm_and_pd(_mm_cmpgt_pd(denominator, _mm_set1_pd(0.25)),
+    const __m128d valid = _mm_and_pd(_mm_cmpgt_pd(denominator, _mm_set1_pd(GPU_TEMPORAL_CAMERA_MIN_DENOMINATOR)),
                                      _mm_cmplt_pd(denominator, _mm_set1_pd(4.0)));
     const __m128d dx = _mm_sub_pd(
         _mm_div_pd(_mm_add_pd(_mm_add_pd(_mm_add_pd(_mm_mul_pd(m[0], u), _mm_mul_pd(m[1], v)), m[2]),
@@ -390,14 +438,21 @@ static inline int gpu_temporal_camera_search(const GpuTemporalCameraSamples *sam
         if (agreeing > best_count) { best_count = agreeing; memcpy(best, trial, sizeof(best)); }
     }
     if (best_count < GPU_TEMPORAL_CAMERA_MIN_INLIERS || best_count * 3 < voters) return 0;
+    int all_inliers = 0;
     for (int pass = 0; pass < 4; ++pass) {
         int held;
         if (gpu_temporal_camera_refit(best, limits[pass], samples, count, trial, &held) &&
-            gpu_temporal_camera_count(trial, samples, count, limits[pass], held - 1) >= held)
+            gpu_temporal_camera_count(trial, samples, count, limits[pass], held - 1) >= held) {
             memcpy(best, trial, sizeof(best));
+            /* A refit of the same complete sample set at any remaining limit has the same normal equations. */
+            if (held == count && gpu_temporal_camera_count(best, samples, count, GPU_TEMPORAL_CAMERA_TOLERANCE, -1) == count) {
+                all_inliers = 1;
+                break;
+            }
+        }
     }
     memcpy(camera->m, best, sizeof(best));
-    camera->inliers = gpu_temporal_camera_count(best, samples, count, GPU_TEMPORAL_CAMERA_TOLERANCE, -1);
+    camera->inliers = all_inliers ? count : gpu_temporal_camera_count(best, samples, count, GPU_TEMPORAL_CAMERA_TOLERANCE, -1);
     return camera->inliers >= GPU_TEMPORAL_CAMERA_MIN_INLIERS;
 }
 
@@ -406,15 +461,15 @@ static inline int gpu_temporal_camera_fit(
         const GpuTemporalTriangle *prev, int prev_n,
         const GpuTemporalTriangle *curr, int curr_n, const int *pairs,
         const int *trusted, const GpuTemporalCamera *prior,
-        GpuTemporalCamera *camera) {
+        GpuTemporalCamera *camera, GpuTemporalBuffer *scratch, int known_stationary) {
     GpuTemporalCameraSamples samples;
     double *store;
     const size_t room = (size_t)(curr_n > 0 ? curr_n : 0) * 3;
-    int count = 0, voters = 0, found;
+    int count = 0, voters = 0, found, stationary = 1;
     memset(camera, 0, sizeof(*camera));
     camera->scale = 1.0;
     if (curr_n <= 0) return 0;
-    store = (double *)malloc(room * 5 * sizeof(*store));
+    store = (double *)gpu_temporal_reserve(scratch, room * 5 * sizeof(*store));
     if (!store) return 0;
     samples.u = store;
     samples.v = store + room;
@@ -432,6 +487,10 @@ static inline int gpu_temporal_camera_fit(
             !gpu_temporal_mesh_known_depth(curr[triangle].depth[1]) ||
             !gpu_temporal_mesh_known_depth(curr[triangle].depth[2])) continue;
         for (int vertex = 0; vertex < 3; ++vertex, ++count) {
+            if (pass == 0 && (curr[triangle].x[vertex] != prev[previous].x[vertex] ||
+                              curr[triangle].y[vertex] != prev[previous].y[vertex] ||
+                              curr[triangle].depth[vertex] != prev[previous].depth[vertex]))
+                stationary = 0;
             samples.u[count] = gpu_temporal_camera_u(curr[triangle].x[vertex]);
             samples.v[count] = gpu_temporal_camera_v(curr[triangle].y[vertex]);
             samples.w[count] = 256.0 / (double)curr[triangle].depth[vertex];
@@ -441,10 +500,24 @@ static inline int gpu_temporal_camera_fit(
         if (pass == 0) voters = count;
     }
     camera->samples = count;
-    if (count < GPU_TEMPORAL_CAMERA_MIN_INLIERS) { free(store); return 0; }
+    if (count < GPU_TEMPORAL_CAMERA_MIN_INLIERS) return 0;
+    if (known_stationary || (stationary && voters >= GPU_TEMPORAL_CAMERA_TRUSTED_CORNERS)) {
+        double solved[GPU_TEMPORAL_CAMERA_TERMS];
+        /* Identical 3D anchors still need a full-rank fit: one plane cannot prove the camera. */
+        if (known_stationary || gpu_temporal_camera_refit(NULL, 0.0, &samples, voters, solved, NULL)) {
+            camera->m[0] = 320.0; camera->m[2] = 160.0;
+            camera->m[5] = 240.0; camera->m[6] = 120.0;
+            camera->inliers = gpu_temporal_camera_count(camera->m, &samples, count, GPU_TEMPORAL_CAMERA_TOLERANCE, -1);
+            if (camera->inliers >= GPU_TEMPORAL_CAMERA_MIN_INLIERS) {
+                camera->stationary = 1;
+                return 1;
+            }
+            memset(camera->m, 0, sizeof camera->m);
+            camera->inliers = 0;
+        }
+    }
     if (voters < GPU_TEMPORAL_CAMERA_TRUSTED_CORNERS) voters = count;
     found = gpu_temporal_camera_search(&samples, count, voters, prior, camera);
-    free(store);
     return found;
 }
 
@@ -475,8 +548,8 @@ static inline double gpu_temporal_select_double(double *values, int count, int r
 /* Median of the depth ratios identical faces give, 0 when too few. */
 static inline double gpu_temporal_camera_depth_scale(
         const GpuTemporalCamera *camera, const GpuTemporalTriangle *prev, int prev_n,
-        const GpuTemporalTriangle *curr, int curr_n, const int *pairs, const int *trusted) {
-    double *ratios = (double *)malloc((size_t)curr_n * 3 * sizeof(*ratios));
+        const GpuTemporalTriangle *curr, int curr_n, const int *pairs, const int *trusted, GpuTemporalBuffer *scratch) {
+    double *ratios = (double *)gpu_temporal_reserve(scratch, (size_t)curr_n * 3 * sizeof(*ratios));
     double scale = 0.0;
     int count = 0;
     if (!ratios) return 0.0;
@@ -496,7 +569,6 @@ static inline double gpu_temporal_camera_depth_scale(
     if (count >= GPU_TEMPORAL_CAMERA_SCALE_CORNERS) {
         scale = gpu_temporal_select_double(ratios, count, count / 2);
     }
-    free(ratios);
     return gpu_temporal_finite((float)scale) && scale > 0.0 ? scale : 0.0;
 }
 
@@ -1003,6 +1075,7 @@ typedef struct GpuTemporalFaceIndex {
     const GpuTemporalTriangle *faces;
     int count, mask, failed;
     int *head, *next;
+    GpuTemporalBuffer *storage;
 } GpuTemporalFaceIndex;
 
 static inline uint64_t gpu_temporal_face_bucket(uint64_t material, int64_t column, int64_t row) {
@@ -1017,19 +1090,29 @@ static inline int gpu_temporal_face_indexable(double x, double y) {
 }
 
 static inline void gpu_temporal_face_index_free(GpuTemporalFaceIndex *index) {
-    free(index->head);
-    free(index->next);
+    if (!index->storage) {
+        free(index->head);
+        free(index->next);
+    }
     memset(index, 0, sizeof(*index));
 }
 
 static inline int gpu_temporal_face_index_build(GpuTemporalFaceIndex *index, const GpuTemporalTriangle *faces, int count) {
     int buckets = 1;
+    GpuTemporalBuffer *storage = index->storage;
     gpu_temporal_face_index_free(index);
+    index->storage = storage;
     while (buckets < 2 * count) buckets <<= 1;
-    index->head = (int *)malloc((size_t)buckets * sizeof(*index->head));
-    index->next = (int *)malloc((size_t)(count > 0 ? count : 1) * sizeof(*index->next));
+    if (storage) {
+        index->head = (int *)gpu_temporal_reserve(storage, ((size_t)buckets + (size_t)(count > 0 ? count : 1)) * sizeof(int));
+        index->next = index->head ? index->head + buckets : NULL;
+    } else {
+        index->head = (int *)malloc((size_t)buckets * sizeof(*index->head));
+        index->next = (int *)malloc((size_t)(count > 0 ? count : 1) * sizeof(*index->next));
+    }
     if (!index->head || !index->next) {
         gpu_temporal_face_index_free(index);
+        index->storage = storage;
         index->failed = 1;
         return 0;
     }
@@ -1179,6 +1262,21 @@ static inline int gpu_temporal_mesh_topology(const GpuTemporalTriangle *triangle
     return 1;
 }
 
+/* The renderer's signed-w faces follow the camera in a separate presentation path. */
+static inline int gpu_temporal_mesh_near(const GpuTemporalTriangle *triangle) {
+    return triangle->world && !triangle->sprite &&
+        triangle->q[0] == -1.0f && triangle->q[1] == -1.0f && triangle->q[2] == -1.0f;
+}
+
+static inline int gpu_temporal_near_share(const GpuTemporalTriangle *from, int vertex,
+                                          double *nx, double *ny, double *weight) {
+    if (!(from->near_shared & (1u << vertex))) return 0;
+    *nx = from->x[vertex];
+    *ny = from->y[vertex];
+    *weight = from->w[vertex] != 0.0f ? from->w[vertex] : 1.0;
+    return 1;
+}
+
 static inline int gpu_temporal_mesh_known_depth(float depth) {
     /* SZ=65535 may be a saturated distant projection, not a shared 3D point. */
     return gpu_temporal_finite(depth) && depth > 0.0f && depth < 65535.0f;
@@ -1311,7 +1409,8 @@ static inline void gpu_temporal_mesh_write_triangle(
         if (nodes[root].camera && nodes[root].weight != 0.0) {
             out->x[vertex] = (float)nodes[root].nx;
             out->y[vertex] = (float)nodes[root].ny;
-            out->w[vertex] = (float)nodes[root].weight;
+            const float weight = (float)nodes[root].weight;
+            out->w[vertex] = weight == 1.0f ? 0.0f : weight;
             continue;
         }
         out->x[vertex] = (float)((double)current->x[vertex] + nodes[root].dx);
@@ -1325,13 +1424,14 @@ static inline void gpu_temporal_mesh_write_triangle(
  * eligible vertex groups, except propagated_vertices (unmatched corners receiving shared motion). */
 /* `departed*` have previous indexing and may be NULL: a previous face the game no longer submits is flagged and given its
  * path's two ends (a shared corner takes the current face's path). The flag is 2 for a corner without depth: it stays put. */
-static inline int gpu_temporal_mesh_prepare_scene(
+static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         const GpuTemporalTriangle *prev, int prev_n,
         const GpuTemporalTriangle *curr, int curr_n,
         const int *matches, GpuTemporalTriangle *from,
         GpuTemporalMeshStats *stats,
         GpuTemporalTriangle *departed_from, GpuTemporalTriangle *departed_to, int *departed,
-        GpuTemporalCamera *prior, GpuTemporalMeshWorkspace *workspace, const int *fog_shift) {
+        GpuTemporalCamera *prior, GpuTemporalMeshWorkspace *workspace, const int *fog_shift, int known_stationary,
+        float stationary_motion_floor) {
     GpuTemporalMeshWorkspace local = {0};
     GpuTemporalMeshWorkspace *work = workspace ? workspace : &local;
     GpuTemporalMeshNode *nodes = NULL;
@@ -1351,6 +1451,8 @@ static inline int gpu_temporal_mesh_prepare_scene(
     GpuTemporalFaceIndex prev_faces, curr_faces;
     memset(&prev_faces, 0, sizeof(prev_faces));
     memset(&curr_faces, 0, sizeof(curr_faces));
+    prev_faces.storage = &work->face_tables[0];
+    curr_faces.storage = &work->face_tables[1];
     if (stats) memset(stats, 0, sizeof(*stats));
     if (!departed_to || !departed_from) departed = NULL;
     if (departed && prev)
@@ -1475,6 +1577,10 @@ static inline int gpu_temporal_mesh_prepare_scene(
         nodes[corner].next = nodes[root].first;
         nodes[root].first = corner;
         if (!faces[corner / 3].eligible) {
+            if (gpu_temporal_mesh_near(&curr[corner / 3]) && gpu_temporal_mesh_known_depth(curr[corner / 3].depth[corner % 3])) {
+                nodes[root].near_anchor = 1;
+                continue;
+            }
             /* A collapsed rider edge cannot open while its endpoints share a node. */
             if (trusted[corner / 3] == 3) {
                 const int first = corner - corner % 3;
@@ -1486,11 +1592,12 @@ static inline int gpu_temporal_mesh_prepare_scene(
             nodes[root].held = 1;
         }
     }
-    has_camera = gpu_temporal_camera_fit(prev, prev_n, curr, curr_n, pairs, trusted, prior, &camera);
+    has_camera = gpu_temporal_camera_fit(prev, prev_n, curr, curr_n, pairs, trusted, prior, &camera, &work->camera_samples,
+                                         known_stationary);
     memcpy(camera.shift, shift, sizeof(shift));
     if (has_camera) {
-        const double scale = gpu_temporal_camera_depth_scale(&camera, prev, prev_n, curr, curr_n,
-                                                             pairs, trusted);
+        const double scale = camera.stationary ? 1.0 : gpu_temporal_camera_depth_scale(&camera, prev, prev_n, curr, curr_n,
+                                                                                      pairs, trusted, &work->camera_samples);
         if (scale > 0.0) {
             camera.scale = scale;
             has_forward = gpu_temporal_camera_invert(&camera, &forward);
@@ -1584,6 +1691,17 @@ static inline int gpu_temporal_mesh_prepare_scene(
         double spread_x = 0.0, spread_y = 0.0;
         int consistent;
         if (node->parent != corner || node->first < 0) continue;
+        if (node->near_anchor) {
+            if (!has_camera) node->held = 1;
+            else for (int member = node->first; member >= 0; member = nodes[member].next) {
+                const GpuTemporalTriangle *face = &curr[member / 3];
+                if (faces[member / 3].eligible && !face->sprite && face->depth[member % 3] == node->depth &&
+                    gpu_temporal_mesh_known_depth(node->depth)) {
+                    node->near_anchor = 2;
+                    break;
+                }
+            }
+        }
         if (node->votes) {
             spread_x = node->max_dx - node->min_dx;
             spread_y = node->max_dy - node->min_dy;
@@ -1699,6 +1817,9 @@ static inline int gpu_temporal_mesh_prepare_scene(
         gpu_temporal_mesh_write_triangle(&curr[triangle], triangle, nodes, &from[triangle]);
         for (int vertex = 0; vertex < 3; ++vertex) {
             const int root = gpu_temporal_mesh_root(nodes, triangle * 3 + vertex);
+            if (has_camera && nodes[root].near_anchor == 2 && gpu_temporal_mesh_near(&curr[triangle]) &&
+                curr[triangle].depth[vertex] == nodes[root].depth)
+                from[triangle].near_shared |= 1u << vertex;
             const int changed = from[triangle].x[vertex] != curr[triangle].x[vertex] ||
                                 from[triangle].y[vertex] != curr[triangle].y[vertex] ||
                                 from[triangle].w[vertex] != 0.0f;
@@ -1710,9 +1831,10 @@ static inline int gpu_temporal_mesh_prepare_scene(
         if (!position_motion)
             for (int vertex = 0; vertex < 3; ++vertex)
                 from[triangle].q[vertex] = curr[triangle].q[vertex];
+        const float motion_floor = camera.stationary && known_stationary ? stationary_motion_floor : 0.0f;
         for (int vertex = 0; vertex < 3; ++vertex)
-            moving |= from[triangle].x[vertex] != curr[triangle].x[vertex] ||
-                      from[triangle].y[vertex] != curr[triangle].y[vertex] ||
+            moving |= !(fabsf(from[triangle].x[vertex] - curr[triangle].x[vertex]) <= motion_floor) ||
+                      !(fabsf(from[triangle].y[vertex] - curr[triangle].y[vertex]) <= motion_floor) ||
                       from[triangle].w[vertex] != 0.0f ||
                       from[triangle].q[vertex] != curr[triangle].q[vertex];
         moving_triangles += moving != 0;
@@ -1728,7 +1850,9 @@ static inline int gpu_temporal_mesh_prepare_scene(
     if (departed && has_forward) {
         static const int zero[3] = {0, 0, 0};
         while (corner_mask < (unsigned)vertex_count * 2u) corner_mask <<= 1;
-        corners = (GpuTemporalCornerEntry *)calloc((size_t)corner_mask, sizeof(*corners));
+        const size_t corner_bytes = (size_t)corner_mask * sizeof(*corners);
+        corners = (GpuTemporalCornerEntry *)gpu_temporal_reserve(&work->corner_table, corner_bytes);
+        if (corners) memset(corners, 0, corner_bytes);
         --corner_mask;
         for (int corner = 0; corners && corner < vertex_count; ++corner) {
             const GpuTemporalTriangle *face = &curr[corner / 3];
@@ -1791,13 +1915,19 @@ static inline int gpu_temporal_mesh_prepare_scene(
 cleanup:
     gpu_temporal_face_index_free(&prev_faces);
     gpu_temporal_face_index_free(&curr_faces);
-    free(corners);
-    if (!workspace) {
-        free(local.nodes);
-        free(local.arrays.data);
-        free(local.pair_tables.data);
-    }
+    if (!workspace) gpu_temporal_mesh_workspace_release(&local);
     return moving_triangles;
+}
+
+static inline int gpu_temporal_mesh_prepare_scene(
+        const GpuTemporalTriangle *prev, int prev_n,
+        const GpuTemporalTriangle *curr, int curr_n,
+        const int *matches, GpuTemporalTriangle *from,
+        GpuTemporalMeshStats *stats,
+        GpuTemporalTriangle *departed_from, GpuTemporalTriangle *departed_to, int *departed,
+        GpuTemporalCamera *prior, GpuTemporalMeshWorkspace *workspace, const int *fog_shift) {
+    return gpu_temporal_mesh_prepare_scene_with_pose(prev, prev_n, curr, curr_n, matches, from, stats, departed_from,
+                                                      departed_to, departed, prior, workspace, fog_shift, 0, 0.0f);
 }
 
 static inline int gpu_temporal_mesh_prepare(

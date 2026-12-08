@@ -4,6 +4,7 @@
 #ifndef GPU_PRESENTATION_H
 #define GPU_PRESENTATION_H
 
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -33,6 +34,44 @@ typedef struct {
     unsigned slots, extra;
 } PsxLivePresentation;
 
+typedef struct {
+    int width, height;
+} PsxAoGrid;
+
+static inline PsxAoGrid psx_ao_grid(int width, int height, int reduce_allowed) {
+    const int reduced = reduce_allowed && width > 0 && height >= 1080 && (int64_t)width * height > 1920 * 1080;
+    const PsxAoGrid grid = {
+        reduced ? width / 2 + width % 2 : width,
+        reduced ? height / 2 + height % 2 : height
+    };
+    return grid;
+}
+
+typedef struct {
+    int width_pixels, visible_rows, storage_rows;
+    float v0, v1;
+} PsxTemporalTargetLayout;
+
+/* Half the logical rows preserves binary UV scaling; the remaining clear rows guard out-of-band depth samples. */
+static inline int psx_temporal_target_layout(int width,int height,int scale,int logical_height,int compact,
+                                             PsxTemporalTargetLayout *layout) {
+    if(!layout || width<=0 || height<=0 || scale<=0 || logical_height<height ||
+       width>INT_MAX/scale || logical_height>INT_MAX/scale)return 0;
+    const int visible=height*scale,full=logical_height*scale;
+    const int half_rows=full/2;
+    const int rows=compact && visible<full?(visible<half_rows?half_rows:visible+1):full;
+    const float half=0.5f*(float)scale;
+    const PsxTemporalTargetLayout result={width*scale,visible,rows,half/(float)rows,((float)visible-half)/(float)rows};
+    *layout=result;
+    return 1;
+}
+
+/* NTSC's 59.94 Hz and a rounded 60 FPS setting name the same presentation cadence. */
+static inline int psx_live_native_rate_matches(double source_hz, double target_hz) {
+    return source_hz > 0.0 && target_hz > 0.0 &&
+        target_hz >= source_hz - 0.5 && target_hz <= source_hz + 0.5;
+}
+
 static inline float psx_live_presentation_sample(PsxLivePresentation *plan, uint64_t capture,
                                                   uint64_t source_period, uint64_t display_period, int room) {
     if (!display_period) return 1.0f;
@@ -60,23 +99,69 @@ static inline void psx_live_presentation_shown(PsxLivePresentation *plan, uint64
     if (alpha >= 1.0f) plan->native_capture = capture;
 }
 
+static inline void psx_live_presentation_drop_optional(PsxLivePresentation *plan, uint64_t capture) {
+    if (plan->capture == capture && plan->slots) plan->extra = plan->slots - 1u;
+}
+
 static inline int psx_live_presentation_previous_due(const PsxLivePresentation *plan, uint64_t capture,
                                                       uint64_t source_period, uint64_t display_period) {
     return capture > 1u && plan->native_capture < capture - 1u &&
            (source_period > display_period || (plan->capture == capture - 1u && plan->extra));
 }
 
-static inline uint64_t psx_live_presentation_idle_slot(const PsxLivePresentation *plan, uint64_t slot,
-                                                       uint64_t last_source, uint64_t ready_age,
-                                                       uint64_t reserve, uint64_t grace) {
-    const uint64_t display = plan->interval, source = plan->source_interval;
-    if (!display || source < 2u * display - display / 8u || source > 2u * display + display / 8u ||
-        source <= reserve + grace) return 0;
-    const uint64_t next_source = last_source + source;
-    const uint64_t latest = source - reserve - grace;
-    const uint64_t age = ready_age + grace < latest ? ready_age + grace : latest;
-    const uint64_t target = next_source + age;
-    return slot >= next_source && target > slot + grace && target < slot + display ? target : 0;
+static inline uint64_t psx_live_presentation_slack(uint64_t period, uint64_t frequency) {
+    const uint64_t millisecond = frequency / 1000u;
+    return period / 8u < millisecond ? period / 8u : millisecond;
+}
+
+static inline uint64_t psx_live_presentation_cost(uint64_t measured, uint64_t frequency) {
+    const uint64_t minimum = frequency / 1000u;
+    return measured > minimum ? measured : minimum;
+}
+
+static inline uint64_t psx_live_presentation_lead(uint64_t period, uint64_t cost, uint64_t slack) {
+    const uint64_t wanted = cost + slack;
+    const uint64_t available = period - slack;
+    return wanted < available ? wanted : available;
+}
+
+static inline int psx_live_presentation_slot_after_swap(uint64_t slot, uint64_t last_swap,
+                                                       uint64_t period, uint64_t slack) {
+    return !last_swap || (slot >= last_swap && slot - last_swap >= period - slack);
+}
+
+/* Submit just ahead of a synchronized vblank, but stay safe if the driver returns without blocking. */
+static inline uint64_t psx_live_presentation_swap_target(uint64_t deadline, uint64_t last_swap,
+                                                        uint64_t period, uint64_t slack, int synchronized) {
+    if (!synchronized || !last_swap || deadline < slack) return deadline;
+    const uint64_t early = deadline - slack;
+    const uint64_t earliest = last_swap + period - slack;
+    return early > earliest ? early : earliest;
+}
+
+static inline int psx_live_presentation_optional_on_time(uint64_t now, uint64_t expires) {
+    return expires && now < expires;
+}
+
+/* Keep the output lattice when a slot is empty; a late swap can move it forward, never compress the next gap. */
+static inline uint64_t psx_live_presentation_next_slot(uint64_t previous, uint64_t now, uint64_t last_swap,
+                                                       uint64_t period, uint64_t lead, uint64_t slack) {
+    if (!period) return now;
+    uint64_t next = previous ? previous + period : now + lead;
+    if (!psx_live_presentation_slot_after_swap(next, last_swap, period, slack)) next = last_swap + period;
+    if (next < now) {
+        const uint64_t missed = now - next;
+        next += (missed / period + (missed % period != 0u)) * period;
+    }
+    return next;
+}
+
+/* A late capture or fence may be retried inside its slot, not by retiming the output. */
+static inline uint64_t psx_live_presentation_retry(uint64_t now, uint64_t prepare, uint64_t predicted, uint64_t poll) {
+    if (now >= prepare) return 0;
+    const uint64_t soon = now + poll;
+    const uint64_t wake = predicted > soon ? predicted : soon;
+    return wake < prepare ? wake : 0;
 }
 
 /* The VBlank since `first` that the emulated clock `cycle` falls in, 0 for a clock before it or no period. */

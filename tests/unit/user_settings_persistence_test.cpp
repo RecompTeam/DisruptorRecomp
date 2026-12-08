@@ -84,6 +84,8 @@ int main() {
         written.audio_muted = true;
         written.has_mouse_aim = true;
         written.mouse_aim = true;
+        written.has_camera_projection = true;
+        written.camera_projection = 1;
         written.has_mouse_wheel_switching = true;
         written.mouse_wheel_switching = false;
         written.has_modern_controls = true;
@@ -114,6 +116,10 @@ int main() {
         written.crosshair_opacity = 35;
         written.has_impact_indicator = true;
         written.impact_indicator = true;
+        written.has_impact_size = written.has_impact_colour = written.has_impact_opacity = true;
+        written.impact_size = 140;
+        written.impact_colour = 2;
+        written.impact_opacity = 65;
         written.has_high_precision_camera = true;
         written.high_precision_camera = true;
         written.has_geometry_correction = true;
@@ -256,6 +262,7 @@ int main() {
                     loaded.has_audio_muted && loaded.audio_muted,
                 "host audio controls did not round-trip");
         require(loaded.has_mouse_aim && loaded.mouse_aim &&
+                    loaded.has_camera_projection && loaded.camera_projection == 1 &&
                     loaded.has_mouse_wheel_switching && !loaded.mouse_wheel_switching &&
                     loaded.has_modern_controls && loaded.modern_controls &&
                     loaded.has_selection_wheels && loaded.selection_wheels &&
@@ -270,6 +277,8 @@ int main() {
                     loaded.has_crosshair_size && loaded.crosshair_size == 175 && loaded.has_crosshair_colour &&
                     loaded.crosshair_colour == 4 && loaded.has_crosshair_opacity && loaded.crosshair_opacity == 35 &&
                     loaded.has_impact_indicator && loaded.impact_indicator &&
+                    loaded.has_impact_size && loaded.impact_size == 140 && loaded.has_impact_colour && loaded.impact_colour == 2 &&
+                    loaded.has_impact_opacity && loaded.impact_opacity == 65 &&
                     loaded.has_high_precision_camera &&
                     loaded.high_precision_camera &&
                     loaded.has_geometry_correction &&

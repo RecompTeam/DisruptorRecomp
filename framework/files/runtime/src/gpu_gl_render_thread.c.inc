@@ -9,6 +9,7 @@
 #define RTHF_FLAT    0x0010u
 #define RTHF_SKY     0x0020u
 #define RTHF_POOL_SHIFT 6
+#define RTHF_BLAST 0x0400u
 
 static uint16_t *s_rth_vram_pub = NULL, *s_rth_vram_priv = NULL;
 static int s_rthm_area[4] = {0, 0, VRAM_W - 1, VRAM_H - 1};
@@ -38,6 +39,7 @@ static int ctx_prim_tagged(void) { return rth_replaying() ? s_rthx_tagged : psx_
 static int ctx_prim_in_backdrop(void) { return rth_replaying() ? s_rthx_backdrop : psx_ws_prim_in_backdrop(); }
 static int ctx_drawing_flat(void) { return rth_replaying() ? s_rthx_flat : gpu_ws_drawing_flat(); }
 static int ctx_packet_fade(void) { return rth_replaying() ? s_rthx_fade : gpu_current_packet_fade(); }
+static GpuBlastAnimation ctx_blast_animation(void) { return rth_replaying() ? s_rthx_blast : gpu_current_blast_animation(); }
 static int ctx_fortress_pool_shift(uint16_t page, uint16_t cx, uint16_t cy, int u, int v) {
     return rth_replaying() ? s_rthx_pool_shift : gpu_current_fortress_pool_shift(page, cx, cy, u, v);
 }
@@ -72,6 +74,7 @@ static void gl_rth_acquire(const char *reason) {
     if (!s_rth_on || !rth_on_emu_thread() || rt_held()) return;
     rth_group_close();
     rt_acquire(reason);
+    coverage_verify_pending();
     /* The replayed uploads, a save state's whole VRAM among them, reached only the render thread's copy. */
     rth_copy_vram_pages(s_rth_vram_pub, s_rth_vram_priv);
     s_vram = s_rth_vram_pub;
@@ -82,6 +85,7 @@ static void gl_rth_acquire(const char *reason) {
 
 static void gl_rth_release(void) {
     if (!s_rth_on || !rt_held()) return;
+    coverage_verify_pending();
     rth_copy_vram_pages(s_rth_vram_priv, s_rth_vram_pub);
     s_vram = s_rth_vram_priv;
     sw_renderer_rebind_vram(s_rth_vram_priv);
@@ -144,6 +148,16 @@ static uint16_t rth_prim_flags(void) {
 
 static uint16_t rth_textured_flags(uint16_t page, uint16_t cx, uint16_t cy, int u, int v) {
     const uint16_t flags = rth_prim_flags();
+    if (psx_world_flow_mission(s_level_material_record_mission)) {
+        const int mars = s_level_material_record_mission == 6;
+        const int io = s_level_material_record_mission == 9;
+        const int first_row = io ? 204 : mars ? 264 : 228;
+        if (((page >> 7) & 3) == 1 && cx == 320 && cy >= first_row && cy < first_row + 12 &&
+            (io ? psx_io_lava_atlas_index(page, u, v) :
+             mars ? psx_mars_river_atlas_index(page, u, v) : psx_dream_lava_atlas_index(page, u, v)) >= 0)
+            gpu_current_dream_origin();
+        return flags;
+    }
     if (s_level_material_record_mission != 13) return flags;
     return flags | (uint16_t)(gpu_current_fortress_pool_shift(page, cx, cy, u, v) << RTHF_POOL_SHIFT);
 }
@@ -287,7 +301,7 @@ static void rtb_set_near_triangle(const float a[3], const float b[3], const floa
 static void rtb_set_presentation_yaw(double yaw_units, double full_turn, double center_x, double center_y,
                                     double focal_x, double focal_y) {
     if (rth_record_mode()) {
-        const double v[6] = {yaw_units, full_turn, center_x, center_y, focal_x, focal_y};
+        const double v[7] = {yaw_units, full_turn, center_x, center_y, focal_x, focal_y, (double)camera_mode_setting()};
         if (rth_put(RTH_YAW, 0, v, sizeof v)) return;
     }
     glb_set_presentation_yaw(yaw_units, full_turn, center_x, center_y, focal_x, focal_y);
@@ -336,15 +350,26 @@ static void rtb_draw_flat_rect(int x, int y, int w, int h, uint16_t c) {
     glb_draw_flat_rect(x, y, w, h, c);
 }
 static void rtb_draw_textured_rect(int x, int y, int w, int h, int u, int v, uint16_t cx, uint16_t cy, uint16_t tp) {
-    if (rth_record_mode())
-        RTH_REC(RTH_TEX_RECT, rth_textured_flags(tp, cx, cy, u, v), x, y, w, h, u, v, cx, cy, tp, gpu_current_packet_fade(), gpu_current_hud_glyph());
+    if (rth_record_mode()) {
+        const GpuBlastAnimation blast = gpu_current_blast_animation();
+        const uint16_t flags = rth_textured_flags(tp, cx, cy, u, v);
+        if (blast.next)
+            RTH_REC(RTH_TEX_RECT, flags | RTHF_BLAST, x, y, w, h, u, v, cx, cy, tp, gpu_current_packet_fade(), gpu_current_hud_glyph(),
+                    (int32_t)blast.next, (int32_t)blast.previous, (int32_t)blast.fade_ticks, (int32_t)blast.tick);
+        else RTH_REC(RTH_TEX_RECT, flags, x, y, w, h, u, v, cx, cy, tp, gpu_current_packet_fade(), gpu_current_hud_glyph());
+    }
     glb_draw_textured_rect(x, y, w, h, u, v, cx, cy, tp);
 }
 static void rtb_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, int v0, int u1, int v1, uint16_t cx, uint16_t cy,
                                           uint16_t tp) {
-    if (rth_record_mode())
-        RTH_REC(RTH_TEX_RECT_SCALED, rth_textured_flags(tp, cx, cy, u0, v0), x, y, w, h, u0, v0, u1, v1, cx, cy, tp, gpu_current_packet_fade(),
-                gpu_current_hud_glyph());
+    if (rth_record_mode()) {
+        const GpuBlastAnimation blast = gpu_current_blast_animation();
+        const uint16_t flags = rth_textured_flags(tp, cx, cy, u0, v0);
+        if (blast.next)
+            RTH_REC(RTH_TEX_RECT_SCALED, flags | RTHF_BLAST, x, y, w, h, u0, v0, u1, v1, cx, cy, tp, gpu_current_packet_fade(),
+                    gpu_current_hud_glyph(), (int32_t)blast.next, (int32_t)blast.previous, (int32_t)blast.fade_ticks, (int32_t)blast.tick);
+        else RTH_REC(RTH_TEX_RECT_SCALED, flags, x, y, w, h, u0, v0, u1, v1, cx, cy, tp, gpu_current_packet_fade(), gpu_current_hud_glyph());
+    }
     glb_draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, cx, cy, tp);
 }
 static void rtb_draw_line(int x0, int y0, int x1, int y1, uint16_t c) {
@@ -409,10 +434,13 @@ static void rtb_wide_clear(int base_x, int y, int h, uint16_t color) {
     const NightView sky = night_view(color, h, y);
     if (rth_record_mode()) {
         const uint32_t tick = (uint32_t)sky.smoke_tick;
-        int32_t tick_bits;
+        int32_t tick_bits, atmosphere_bits;
         memcpy(&tick_bits, &tick, sizeof tick);
+        memcpy(&atmosphere_bits, &sky.atmosphere_tick, sizeof atmosphere_bits);
         RTH_REC(RTH_WIDE_CLEAR, 0, base_x, y, h, color, sky.view, sky.camera[0], sky.camera[1],
-                sky.camera[2], sky.camera[3], sky.balcony, sky.factory_flash, tick_bits, sky.smoke_tick >= 0);
+                sky.camera[2], sky.camera[3], sky.balcony, tick_bits, sky.smoke_tick >= 0,
+                sky.atmosphere, sky.atmosphere_yaw, atmosphere_bits, sky.atmosphere_clut_x, sky.atmosphere_clut_y,
+                sky.draw_heading);
     }
     glb_wide_clear_view(base_x, y, h, color, sky);
 }
@@ -420,9 +448,10 @@ static void rtb_wide_clear_margins(int base_x, int y, int h, uint16_t color, int
     if (rth_record_mode()) RTH_REC(RTH_WIDE_CLEAR_MARGINS, 0, base_x, y, h, color, sides);
     glb_wide_clear_margins(base_x, y, h, color, sides);
 }
-static void rtb_wide_copy_frame(int src_base_x, int src_y, int dst_base_x, int dst_y, int h) {
-    if (rth_record_mode()) RTH_REC(RTH_WIDE_COPY_FRAME, 0, src_base_x, src_y, dst_base_x, dst_y, h);
-    glb_wide_copy_frame(src_base_x, src_y, dst_base_x, dst_y, h);
+static int rtb_wide_copy_frame(int src_base_x, int src_y, int dst_base_x, int dst_y, int h) {
+    // Unlike row moves, the copied frame's camera must not be published before the actual blit succeeds.
+    GL_RT_SYNC("wide_copy_frame");
+    return glb_wide_copy_frame(src_base_x, src_y, dst_base_x, dst_y, h);
 }
 static void rtb_wide_copy_rows(int base_x, int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
     if (rth_record_mode()) RTH_REC(RTH_WIDE_COPY_ROWS, 0, base_x, src_x, src_y, dst_x, dst_y, w, h);
@@ -493,6 +522,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
 
 /* ---- replay on the render thread --------------------------------------------- */
 static void rth_prim_begin(uint16_t flags, int fade, int glyph) {
+    s_rthx_blast = (GpuBlastAnimation){0};
     s_rthx_tagged = (flags & RTHF_TAGGED) != 0;
     s_rthx_backdrop = (flags >> RTHF_BD_SHIFT) & 3;
     s_rthx_flat = (flags & RTHF_FLAT) != 0;
@@ -562,7 +592,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_NEAR: glb_set_near_triangle(&fv[0], &fv[3], &fv[6]); break;
     case RTH_YAW: {
         const double *d = (const double *)payload;
-        glb_set_presentation_yaw(d[0], d[1], d[2], d[3], d[4], d[5]);
+        glb_set_presentation_view(d[0], d[1], d[2], d[3], d[4], d[5], (int)d[6]);
         break;
     }
     case RTH_FILL: glb_fill_rect(v[0], v[1], v[2], v[3], (uint16_t)v[4]); break;
@@ -585,10 +615,12 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_FLAT_RECT: glb_draw_flat_rect(v[0], v[1], v[2], v[3], (uint16_t)v[4]); break;
     case RTH_TEX_RECT:
         rth_prim_begin(c->flags, v[9], v[10]);
+        if (c->flags & RTHF_BLAST) s_rthx_blast = (GpuBlastAnimation){(uint32_t)v[11], (uint32_t)v[12], (uint32_t)v[13], (uint32_t)v[14]};
         glb_draw_textured_rect(v[0], v[1], v[2], v[3], v[4], v[5], (uint16_t)v[6], (uint16_t)v[7], (uint16_t)v[8]);
         break;
     case RTH_TEX_RECT_SCALED:
         rth_prim_begin(c->flags, v[11], v[12]);
+        if (c->flags & RTHF_BLAST) s_rthx_blast = (GpuBlastAnimation){(uint32_t)v[13], (uint32_t)v[14], (uint32_t)v[15], (uint32_t)v[16]};
         glb_draw_textured_rect_scaled(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], (uint16_t)v[8], (uint16_t)v[9],
                                       (uint16_t)v[10]);
         break;
@@ -604,21 +636,35 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_WIDE_CLEAR: {
         NightView sky = {v[4], {v[5], v[6], v[7], v[8]}};
         sky.balcony = v[9];
-        sky.factory_flash = v[10];
-        sky.smoke_tick = v[12] ? (int64_t)(uint32_t)v[11] : -1;
+        sky.smoke_tick = v[11] ? (int64_t)(uint32_t)v[10] : -1;
+        sky.atmosphere = v[12];
+        sky.atmosphere_yaw = v[13];
+        sky.atmosphere_tick = (uint32_t)v[14];
+        sky.atmosphere_clut_x = v[15];
+        sky.atmosphere_clut_y = v[16];
+        sky.draw_heading = v[17];
         glb_wide_clear_view(v[0], v[1], v[2], (uint16_t)v[3], sky); break;
     }
     case RTH_WIDE_CLEAR_MARGINS: glb_wide_clear_margins(v[0], v[1], v[2], (uint16_t)v[3], v[4]); break;
-    case RTH_WIDE_COPY_FRAME: glb_wide_copy_frame(v[0], v[1], v[2], v[3], v[4]); break;
     case RTH_WIDE_COPY_ROWS: glb_wide_copy_rows(v[0], v[1], v[2], v[3], v[4], v[5], v[6]); break;
     case RTH_PRESENT_WIDE:
         s_rthx_presented = (uint64_t)(uint32_t)v[7] | (uint64_t)(uint32_t)v[8] << 32;
         s_rthx_cycle = (uint64_t)(uint32_t)v[9] | (uint64_t)(uint32_t)v[10] << 32;
         s_rthx_ui = (uint32_t)v[12];
         s_rthx_crosshair = (uint64_t)(uint32_t)v[13] | (uint64_t)(uint32_t)v[14] << 32;
+        s_temporal_present_pose.sequence = (uint32_t)v[15];
+        for (int i = 0; i < 9; ++i) s_temporal_present_pose.rotation[i] = (int16_t)v[16 + i];
+        for (int i = 0; i < 3; ++i) {
+            s_temporal_present_pose.translation[i] = v[25 + i];
+            s_temporal_present_pose.offset[i] = v[28 + i];
+        }
+        s_temporal_present_pose.centre_x16 = v[31]; s_temporal_present_pose.centre_y16 = v[32];
+        s_temporal_present_pose.squash_num = v[33]; s_temporal_present_pose.squash_den = v[34];
+        s_temporal_present_pose.focal = (uint16_t)v[35];
         gl_renderer_present_wide_or_vram(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[11]);
         break;
     case RTH_PRESENT_VRAM:
+        s_temporal_present_pose.sequence = 0;
         s_rthx_presented = (uint64_t)(uint32_t)v[6] | (uint64_t)(uint32_t)v[7] << 32;
         s_rthx_cycle = (uint64_t)(uint32_t)v[8] | (uint64_t)(uint32_t)v[9] << 32;
         s_rthx_ui = (uint32_t)v[10];
@@ -645,6 +691,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
 #endif
     case RTH_DDGI_SHOT: s_rthx_ddgi_shot = v[0]; break;
     case RTH_INVALIDATE_PRESENT: gl_renderer_invalidate_present(); break;
+    case RTH_CAMERA_BANDS_RESET: gl_renderer_invalidate_camera_bands(); break;
     case RTH_GROUP:
         for (uint32_t at = 0; at + sizeof(RtCmd) <= c->payload;) {
             const RtCmd *sub = (const RtCmd *)((const uint8_t *)payload + at);

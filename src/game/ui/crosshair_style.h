@@ -13,6 +13,8 @@ inline constexpr int kShapeCount = 3;
 inline constexpr int kColourCount = 5;
 inline constexpr int kSmallest = 50, kLargest = 300;  /* size in percent of the plain dot */
 inline constexpr int kFaintest = 20, kOpaque = 100;    /* opacity in percent */
+inline constexpr int kImpactFaintest = 10;
+static_assert(kShapeCount <= 4 && kColourCount <= 8 && kLargest - kSmallest <= 255 && kOpaque - kImpactFaintest <= 127);
 
 struct Rgba {
     std::uint8_t r, g, b, a;
@@ -23,6 +25,12 @@ struct Style {
     int size = 100;
     int colour = 0;
     int opacity = 90;
+};
+
+struct ImpactStyle {
+    int size = 70;
+    int colour = 0;
+    int opacity = 54;
 };
 
 struct Impact {
@@ -71,16 +79,38 @@ inline constexpr std::array<Rgba, kColourCount> kColours{{
     return style;
 }
 
-/* A style in one word another thread can take whole; 0 is no crosshair. */
-[[nodiscard]] inline std::uint64_t packed(const Style& asked, const Impact& impact = {}) {
+[[nodiscard]] inline ImpactStyle clamped(ImpactStyle style) {
+    if (style.colour < 0 || style.colour >= kColourCount) style.colour = 0;
+    style.size = std::clamp(style.size, kSmallest, kLargest);
+    style.opacity = std::clamp(style.opacity, kImpactFaintest, kOpaque);
+    return style;
+}
+
+/* Both styles occupy the low 40 bits; the existing impact position occupies bits 40..62. */
+[[nodiscard]] inline std::uint64_t packed(const Style& asked, const Impact& impact = {}, const ImpactStyle& asked_marker = {}) {
     const Style style = clamped(asked);
-    return std::uint64_t{1} << 63 | static_cast<std::uint64_t>(style.shape) | static_cast<std::uint64_t>(style.size) << 8 |
-           static_cast<std::uint64_t>(style.colour) << 24 | static_cast<std::uint64_t>(style.opacity) << 32 | packed_impact(impact);
+    const ImpactStyle marker = clamped(asked_marker);
+    return std::uint64_t{1} << 63 | static_cast<std::uint64_t>(style.shape) |
+           static_cast<std::uint64_t>(style.size - kSmallest) << 2 | static_cast<std::uint64_t>(style.colour) << 10 |
+           static_cast<std::uint64_t>(style.opacity - kFaintest) << 13 |
+           static_cast<std::uint64_t>(marker.size - kSmallest) << 20 | static_cast<std::uint64_t>(marker.colour) << 28 |
+           static_cast<std::uint64_t>(marker.opacity - kImpactFaintest) << 31 | packed_impact(impact);
 }
 
 [[nodiscard]] inline Style unpacked(std::uint64_t word) {
-    return clamped(Style{static_cast<int>(word & 0xFFu), static_cast<int>((word >> 8) & 0xFFFFu),
-                         static_cast<int>((word >> 24) & 0xFFu), static_cast<int>((word >> 32) & 0xFFu)});
+    return clamped(Style{static_cast<int>(word & 3u), kSmallest + static_cast<int>((word >> 2) & 255u),
+                         static_cast<int>((word >> 10) & 7u), kFaintest + static_cast<int>((word >> 13) & 127u)});
+}
+
+[[nodiscard]] inline ImpactStyle unpacked_impact_style(std::uint64_t word) {
+    return clamped(ImpactStyle{kSmallest + static_cast<int>((word >> 20) & 255u),
+                               static_cast<int>((word >> 28) & 7u),
+                               kImpactFaintest + static_cast<int>((word >> 31) & 127u)});
+}
+
+[[nodiscard]] inline std::uint64_t with_impact(std::uint64_t snapshot, const Impact& impact) {
+    constexpr std::uint64_t keep = (std::uint64_t{1} << 63) | ((std::uint64_t{1} << 40) - 1);
+    return snapshot ? (snapshot & keep) | packed_impact(impact) : 0;
 }
 
 /* The dot's radius in pixels: 3 at 1080 rows, never under 1.5. */
@@ -89,11 +119,20 @@ inline constexpr std::array<Rgba, kColourCount> kColours{{
     return std::max(1.5f, plain * static_cast<float>(std::clamp(size_percent, kSmallest, kLargest)) / 100.0f);
 }
 
+[[nodiscard]] inline Rgba colour_with_opacity(int index, int opacity) {
+    Rgba colour = kColours[static_cast<std::size_t>(index)];
+    colour.a = static_cast<std::uint8_t>(std::lround(255.0 * opacity / 100.0));
+    return colour;
+}
+
 [[nodiscard]] inline Rgba fill(const Style& style) {
     const Style kept = clamped(style);
-    Rgba colour = kColours[static_cast<std::size_t>(kept.colour)];
-    colour.a = static_cast<std::uint8_t>(std::lround(255.0 * kept.opacity / 100.0));
-    return colour;
+    return colour_with_opacity(kept.colour, kept.opacity);
+}
+
+[[nodiscard]] inline Rgba fill(const ImpactStyle& style) {
+    const ImpactStyle kept = clamped(style);
+    return colour_with_opacity(kept.colour, kept.opacity);
 }
 
 /* The dark rim under the fill, a little fainter than it. */

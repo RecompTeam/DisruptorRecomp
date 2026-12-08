@@ -20,10 +20,11 @@ struct Pick {
 };
 
 /* Mission 1's city: 191 texels a radian over the middle third of 16:9, so 160/191 of its size, smoothed. */
-inline constexpr std::array<Pick, 3> kPicks = {{
+inline constexpr std::array<Pick, 4> kPicks = {{
     {0xA6A30DE71D65100Dull, {838, Sampling::kSmooth}},
     {0x4CAEF66DF7CE8E2Dull, {1000, Sampling::kSmooth}},
     {0x30776B002F9D32F5ull, {1000, Sampling::kBlendTiles}},
+    {0x705B8BFA188C1BE0ull, {1000, Sampling::kSmooth}},
 }};
 
 inline Look look(uint64_t picture) {

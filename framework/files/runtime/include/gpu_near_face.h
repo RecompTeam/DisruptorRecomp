@@ -26,6 +26,79 @@ static inline int psx_near_polygon(const GtePrecisionView *corner, const int *pi
     return near_one;
 }
 
+/* Only a projection of one genuine world polygon may replace the PS1's saturated screen coordinates. */
+static inline int psx_projected_world_polygon(const GtePrecisionView *corner, const GtePacketCorner *source, int count) {
+    if (count < 3 || count > 4 || !source[0].pose) return 0;
+    int ahead = 0;
+    for (int i = 0; i < count; ++i) {
+        if (!source[i].viewed || source[i].pose != source[0].pose || !(source[i].identity >> 63) ||
+            !corner[i].focal || corner[i].focal != corner[0].focal ||
+            corner[i].centre_x != corner[0].centre_x || corner[i].centre_y != corner[0].centre_y ||
+            !isfinite(corner[i].hx) || !isfinite(corner[i].hy) ||
+            !isfinite(corner[i].centre_x) || !isfinite(corner[i].centre_y)) return 0;
+        ahead |= corner[i].w > 0;
+    }
+    return ahead;
+}
+
+/* Projected extrema of a triangle clipped to positive w, including its limits at the camera plane. */
+static inline int psx_homogeneous_interval(const double h[3], const double w[3], double *low, double *high) {
+    *low = INFINITY;
+    *high = -INFINITY;
+    int ahead = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (!isfinite(h[i]) || !isfinite(w[i])) return 0;
+        if (w[i] <= 0.0) continue;
+        const double value = h[i] / w[i];
+        if (!isfinite(value)) return 0;
+        *low = fmin(*low, value);
+        *high = fmax(*high, value);
+        ahead = 1;
+    }
+    if (!ahead) return 0;
+    for (int i = 0; i < 3; ++i) {
+        if (w[i] <= 0.0) continue;
+        for (int j = 0; j < 3; ++j) {
+            if (w[j] > 0.0) continue;
+            const double first = -h[i] * w[j], second = h[j] * w[i];
+            const double at_plane = first + second, magnitude = fabs(first) + fabs(second);
+            if (!isfinite(magnitude) || (magnitude > 0.0 && fabs(at_plane) <= 1e-12 * magnitude)) return 0;
+            if (at_plane < 0.0) *low = -INFINITY;
+            if (at_plane > 0.0) *high = INFINITY;
+        }
+    }
+    return 1;
+}
+
+static inline int psx_projected_world_rows(const GtePrecisionView *corner, int count, int32_t top, int32_t bottom) {
+    if (count < 3 || count > 4) return 0;
+    int reaches = 0;
+    static const int triangles[2][3] = {{0, 1, 2}, {2, 1, 3}};
+    for (int triangle = 0; triangle < (count == 4 ? 2 : 1); ++triangle) {
+        double h[3], w[3];
+        int ahead = 0;
+        for (int i = 0; i < 3; ++i) {
+            const GtePrecisionView *point = &corner[triangles[triangle][i]];
+            w[i] = point->w;
+            h[i] = point->hy + point->centre_y * w[i];
+            ahead |= w[i] > 0.0;
+        }
+        if (!ahead) continue;
+        double low, high;
+        if (!psx_homogeneous_interval(h, w, &low, &high)) return 0;
+        reaches |= (top < 0 && low < 0.0 && high >= top) || (bottom > 240 && high > 240.0 && low <= bottom);
+    }
+    return reaches;
+}
+
+/* An unprovable crossing conservatively retains the strict two-edge policy. */
+static inline int psx_near_spans_both(const float *a, const float *b, const float *c, int32_t left, int32_t right) {
+    const double h[3] = {(double)a[0] * a[2], (double)b[0] * b[2], (double)c[0] * c[2]};
+    const double w[3] = {a[2], b[2], c[2]};
+    double low, high;
+    return !psx_homogeneous_interval(h, w, &low, &high) || (low < left && high > right);
+}
+
 /* Where a corner projects, through the centre when behind, and its w. On the viewer's plane it counts as a quarter behind: a face wholly there is not drawn. */
 static inline void psx_near_place(const GtePrecisionView *corner, double shift_x, double shift_y, float place[3]) {
     const double w = corner->w != 0 ? (double)corner->w : -0.25;

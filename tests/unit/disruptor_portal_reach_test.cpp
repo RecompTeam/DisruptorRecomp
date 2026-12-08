@@ -219,6 +219,43 @@ void test_sight() {
     expect(sight.seen(sector_reach::kNoSector), "the list's empty room is always kept");
 }
 
+void test_projected_guard_sight() {
+    Sight reference;
+    PresentationSight guard;
+    const Visit open{};
+    const PresentationVisit proven_open{true};
+    reference.enter(0u, 1u, kScreen, open, kLists);
+    guard.enter(0u, 1u, kScreen, proven_open);
+    reference.enter(1u, 3u, kMargin, open, kLists);
+    guard.enter(1u, 3u, kMargin, proven_open);
+    expect(!reference.seen(3u) && guard.proven(3u), "the projected guard proves the open room at the reference edge without changing gameplay sight");
+    const PresentationVisit closed{};
+    guard.enter(1u, 4u, kMargin, closed);
+    guard.enter(2u, 5u, kMargin, proven_open);
+    expect(!guard.proven(4u) && !guard.proven(5u), "a closed door cannot prove a projected path to another room");
+    guard.enter(1u, 6u, {{500, 1448}, {-500, 1448}}, proven_open);
+    guard.enter(2u, 7u, kMargin, proven_open);
+    expect(!guard.proven(6u) && !guard.proven(7u), "an unknown wedge does not prove a projected path");
+    guard.clear();
+    expect(!guard.proven(3u), "the guard proof is local to one traversal");
+    guard.enter(2u, 8u, kMargin, proven_open);
+    expect(!guard.proven(8u), "a traversal missing its root cannot grant proof");
+    guard.enter(0u, 1u, kScreen, proven_open);
+    guard.enter(2u, 8u, kMargin, proven_open);
+    expect(!guard.proven(8u), "a skipped parent cannot reuse a path proof");
+    const PresentationVisit unloaded{};
+    guard.enter(1u, 9u, kMargin, unloaded);
+    guard.enter(2u, 10u, kMargin, proven_open);
+    expect(!guard.proven(9u) && !guard.proven(10u), "an unloaded room ends the proven path");
+    guard.enter(0u, 1u, kScreen, proven_open);
+    guard.enter(1u, 2u, kMargin, proven_open);
+    guard.enter(2u, 3u, kMargin, proven_open);
+    guard.enter(1u, 4u, kMargin, closed);
+    guard.enter(4u, 5u, kMargin, proven_open);
+    guard.enter(3u, 6u, kMargin, proven_open);
+    expect(!guard.proven(5u) && !guard.proven(6u), "a skipped depth after a closed sibling cannot resurrect an abandoned path");
+}
+
 void test_the_game_walk_spans() {
     Sight sight;
     sight.clear();
@@ -272,6 +309,12 @@ void test_a_face_beside_its_span() {
     expect(room_band(50, 320, band) && band.left == 50 && band.right == disruptor::portal_reach::kBandFar, "the screen's right edge stays open");
     expect(room_band(0, 200, band) && band.left == -disruptor::portal_reach::kBandFar && band.right == 200, "the screen's left edge stays open");
     expect(!room_band(-8, 328, band) && !room_band(0, 320, band), "a full-screen span has no internal edge");
+    const auto turned=source_span({40,240},0.4);
+    expect(turned.inner && turned.band.left == -140 && turned.band.right == 360,
+           "an internal portal edge outside the original viewport remains an internal source edge");
+    const auto edge=source_span({0,240},0.4);
+    expect(edge.band.left == disruptor::portal_reach::kBandFar * -1 && edge.band.right == 360,
+           "the viewport edge remains open after undoing the visibility compression");
     expect(disruptor::portal_reach::kWholeFace.left > disruptor::portal_reach::kWholeFace.right, "a whole face has no band");
 }
 
@@ -285,6 +328,63 @@ struct Bytes {
         for (uint32_t index = 0; index < 4u; ++index) set_byte(address + index, value >> (8u * index));
     }
 };
+
+struct CheckedBytes : Bytes {
+    mutable uint32_t invalid_reads = 0u;
+    uint32_t byte(uint32_t address) const {
+        if (address < 0x80000000u || address > 0x801FFFFFu) ++invalid_reads;
+        return Bytes::byte(address);
+    }
+    uint32_t word(uint32_t address) const {
+        if (address < 0x80000000u || address > 0x801FFFFCu || (address & 3u)) ++invalid_reads;
+        return Bytes::word(address);
+    }
+};
+
+void test_presentation_visit() {
+    CheckedBytes memory;
+    constexpr uint32_t sector_slot = sector_reach::kSectors + 4u * 3u;
+    constexpr uint32_t sector = 0x80100000u, objects = 0x80110000u, door = 0x80120000u;
+    for (uint32_t missing : {0u, 0x90000000u, 0x801FFFFCu}) {
+        memory.set_word(sector_slot, missing);
+        expect(!presentation_visit_at(memory, 3u).open, "invalid or truncated sectors never prove visibility");
+    }
+    memory.set_word(sector_slot, sector);
+    memory.set_byte(sector + kSectorDoor, 2u);
+    for (uint32_t missing : {0u, 0x90000000u, 0x801FFFFCu}) {
+        memory.set_word(kObjects, missing);
+        expect(!presentation_visit_at(memory, 3u).open, "the door table must cover its requested slot");
+    }
+    memory.set_word(kObjects, objects);
+    for (uint32_t missing : {0u, 0x90000000u, 0x801FFFFCu}) {
+        memory.set_word(objects + 8u, missing);
+        expect(!presentation_visit_at(memory, 3u).open, "the door object must cover both state bytes");
+    }
+    memory.set_word(objects + 8u, door);
+    expect(!presentation_visit_at(memory, 3u).open, "a known closed door is not presentation authority");
+    memory.set_byte(door + 5u, 1u);
+    memory.set_byte(sector + kSectorCompanions, 4u);
+    memory.set_byte(sector + kSectorCompanions + 1u, 5u);
+    memory.set_word(sector_reach::kSectors + 4u * 4u, 0x90000000u);
+    memory.set_word(sector_reach::kSectors + 4u * 5u, sector + 0x100u);
+    memory.set_byte(sector + 0x100u + kSectorDoor, sector_reach::kNoSector);
+    const auto opened = presentation_visit_at(memory, 3u);
+    expect(opened.open && opened.companions[0] == sector_reach::kNoSector && opened.companions[1] == 5u,
+           "only a valid companion with a proven open sector earns presentation authority");
+    constexpr uint32_t companion = sector + 0x200u, companion_door = door + 0x100u;
+    memory.set_word(sector_reach::kSectors + 4u * 4u, companion);
+    memory.set_byte(companion + kSectorDoor, 3u);
+    memory.set_word(objects + 12u, 0x90000000u);
+    expect(presentation_visit_at(memory, 3u).companions[0] == sector_reach::kNoSector,
+           "a valid companion sector with an invalid door object is not proven");
+    memory.set_word(objects + 12u, companion_door);
+    expect(presentation_visit_at(memory, 3u).companions[0] == sector_reach::kNoSector,
+           "a valid companion behind its own closed door is not proven");
+    memory.set_byte(companion_door + 1u, 1u);
+    expect(presentation_visit_at(memory, 3u).companions[0] == 4u,
+           "the same companion is proven once its valid door opens");
+    expect(memory.invalid_reads == 0u, "a failed visibility proof never reads outside main RAM");
+}
 
 void test_visit_and_view() {
     Bytes memory;
@@ -706,9 +806,11 @@ int main() {
     test_facing();
     test_listed();
     test_sight();
+    test_projected_guard_sight();
     test_the_game_walk_spans();
     test_a_face_beside_its_span();
     test_visit_and_view();
+    test_presentation_visit();
     test_objects();
     test_keep();
     test_beside();

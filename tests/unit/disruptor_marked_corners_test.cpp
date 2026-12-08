@@ -52,11 +52,29 @@ void test_a_corner_at_the_viewer_counts_on_no_side() {
     expect(real_sides(marked(17u), at(552, 81), -8, 328) == kRight, "past the limit it has a place");
 }
 
+void test_projected_light_table() {
+    uint32_t offset = 868u, guard = 100u;
+    expect(clamp_projected_light_lookup(95, offset, guard) && offset == 766u && static_cast<int32_t>(guard) == -2,
+           "the missing fence corner at x=-274 can be lit using the final valid table element");
+    offset = 768u;
+    guard = 0u;
+    expect(!clamp_projected_light_lookup(16, offset, guard) && offset == 768u && guard == 0u,
+           "a near-plane corner still follows the game's original guard");
+    offset = 766u;
+    guard = static_cast<uint32_t>(-2);
+    expect(!clamp_projected_light_lookup(95, offset, guard) && offset == 766u,
+           "the unmodified light table range stays unchanged");
+}
+
 void test_the_floor_under_the_wall_button_stays() {
     const std::array<uint32_t, 4> words = {marked(1u), 56u << 16 | 32u, 56u << 16 | 32u, marked(16u)};
     const std::array<uint32_t, 4> screen = {at(1023, 695), at(260, 244), at(260, 244), at(552, 81)};
     expect((words[0] & words[1] & words[2] & words[3] & kSides) == kBelow, "the game finds it below the screen");
     expect(shared_sides(words, screen, -8, 328) == 0u, "it covers the screen's corner");
+    const std::array<uint32_t,4> below={at(120,280),at(200,280),at(120,330),at(200,330)};
+    const std::array<uint32_t,4> below_flags={100u<<16|kBelow,100u<<16|kBelow,100u<<16|kBelow,100u<<16|kBelow};
+    expect(shared_sides(below_flags,below,-8,328)==kBelow && shared_source_sides(below_flags,below,-300,620,-200,400)==0u,
+           "a pitched view retains the floor below the source screen");
     const std::array<uint32_t, 4> right = {marked(100u), 56u << 16 | 8u, 56u << 16 | 8u, marked(100u)};
     expect(shared_sides(right, {at(700, 10), at(400, 20), at(400, 30), at(800, 40)}, -8, 328) == kRight,
            "a face wholly right of the span is still dropped");
@@ -72,6 +90,7 @@ int main() {
     test_a_corner_marked_for_its_depth_keeps_every_side();
     test_a_corner_marked_for_the_light_table_lies_on_its_real_sides();
     test_a_corner_at_the_viewer_counts_on_no_side();
+    test_projected_light_table();
     test_the_floor_under_the_wall_button_stays();
     if (g_failures) {
         std::cerr << g_failures << " failure(s)\n";

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <numbers>
 #include <string_view>
 #include <type_traits>
@@ -129,6 +130,7 @@ constexpr const char* antialiasing_levels[] = {"Off", "2x MSAA", "4x MSAA", "8x 
 constexpr const char* texture_filters[] = {"Nearest (original)", "Bilinear", "Trilinear", "Anisotropic 2x",
                                            "Anisotropic 4x", "Anisotropic 8x", "Anisotropic 16x", "xBR"};
 constexpr const char* skyboxes[] = {"Original", "Enhanced"};
+constexpr const char* camera_projections[] = {"Legacy", "Perspective", "Panini"};
 constexpr const char* draw_distances[] = {"Original", "1.25x", "1.5x", "2x"};
 constexpr const char* fog_shapes[] = {"Original", "Soft", "Late"};
 constexpr int distances_offered = 2;  /* Original and 1.25x for now */
@@ -167,6 +169,8 @@ constexpr const char* needs_aim[] = {aim_key};
 constexpr const char* needs_vertical[] = {vertical_key};
 constexpr const char* crosshair_key = "disruptor.crosshair";
 constexpr const char* needs_crosshair[] = {vertical_key, crosshair_key};
+constexpr const char* impact_key = "disruptor.impact_indicator";
+constexpr const char* needs_impact[] = {vertical_key, crosshair_key, impact_key};
 constexpr const char* crosshair_shapes[] = {"Dot", "Plus", "Ring"};
 constexpr const char* crosshair_colours[] = {"White", "Green", "Red", "Yellow", "Cyan"};
 constexpr const char* needs_separate[] = {separate_key};
@@ -283,7 +287,7 @@ constexpr Option option_list[] = {
         "disruptor.depth_sorted_world", "Depth-sorted world", 1,
         "Keeps nearer world surfaces in front of farther ones", needs_geometry),
     choice("disruptor.enhanced_skyboxes", "Skyboxes", 1,
-           "Choose between original disc skies and enhanced artwork",
+           "Original disc skies or enhanced skies",
            skyboxes, saved<&Settings::has_enhanced_skyboxes>, read<&Settings::enhanced_skyboxes>,
            write<&Settings::has_enhanced_skyboxes, &Settings::enhanced_skyboxes>),
     toggle<&Settings::has_facing_sprites, &Settings::facing_sprites>(
@@ -372,7 +376,7 @@ constexpr Option option_list[] = {
         "disruptor.high_precision_camera", "Smooth turning", 1,
         "Turns the view smoothly between the game's 256 steps\nAlso needs Exact-provenance geometry, under Enhancements", needs_aim_and_geometry),
     toggle<&Settings::has_vertical_look, &Settings::vertical_look>(
-        "disruptor.vertical_look", "Vertical mouse look", 0,
+        "disruptor.vertical_look", "Vertical mouse look", 1,
         "Looks up and down, about 31 degrees each way", needs_aim),
     toggle("disruptor.separate_vertical_speed", "Separate vertical speed", 0,
            "Off: tilts as fast as it turns", separate_saved,
@@ -407,6 +411,15 @@ constexpr Option option_list[] = {
     toggle<&Settings::has_impact_indicator, &Settings::impact_indicator>(
         "disruptor.impact_indicator", "Impact indicator", 0,
         "Shows where shots are expected to hit\nWith Auto-aim off", needs_crosshair),
+    slider("disruptor.impact_size", "Impact size", PSXRecompV4::kDisruptorImpactSizeDefault, "", 50, 300, Unit::percent,
+           saved<&Settings::has_impact_size>, read<&Settings::impact_size>,
+           write<&Settings::has_impact_size, &Settings::impact_size>, needs_impact),
+    choice("disruptor.impact_colour", "Impact colour", 0, "", crosshair_colours,
+           saved<&Settings::has_impact_colour>, read<&Settings::impact_colour>,
+           write<&Settings::has_impact_colour, &Settings::impact_colour>, needs_impact),
+    slider("disruptor.impact_opacity", "Impact opacity", PSXRecompV4::kDisruptorImpactOpacityDefault, "", 10, 100, Unit::percent,
+           saved<&Settings::has_impact_opacity>, read<&Settings::impact_opacity>,
+           write<&Settings::has_impact_opacity, &Settings::impact_opacity>, needs_impact),
     slider("controller.deadzone", "Stick dead zone", 37,
            "How far the moving stick goes before it counts\nRaise it if you walk or turn without touching the stick", 0, 90,
            Unit::percent, saved<&Settings::has_deadzone>, deadzone_percent, set_deadzone_percent),
@@ -515,6 +528,12 @@ constexpr Option option_list[] = {
            "Horizontal angle at 4:3\n90\xc2\xb0 is the original view",
            fov_minimum_degrees, fov_maximum_degrees, Unit::degrees,
            saved<&Settings::has_field_of_view>, fov_degrees, set_fov_degrees, needs_geometry),
+    choice("disruptor.camera_projection", "Camera projection", PSXRecompV4::kDisruptorCameraProjectionDefault,
+           "Perspective: rotates the view in three dimensions\n"
+           "Panini: also reduces stretching at wide screen angles\n"
+           "Legacy: keeps the former vertical look",
+           camera_projections, saved<&Settings::has_camera_projection>, read<&Settings::camera_projection>,
+           write<&Settings::has_camera_projection, &Settings::camera_projection>, needs_geometry),
     toggle<&Settings::has_probe_lighting, &Settings::probe_lighting>(
         "disruptor.probe_lighting", "Bounced light", 0,
         "Light from shots and blasts bounces off nearby surfaces", needs_geometry_shots),
@@ -602,8 +621,9 @@ bool applies(const Option& option, const std::function<bool(const Option&)>& on)
     });
 }
 
-bool fixed_lighting_amount(std::string_view key) {
-    return key == "disruptor.probe_strength" || key == "disruptor.shadow_strength" || key == "disruptor.shadow_fill" ||
+bool fixed_player_value(std::string_view key) {
+    return key == "disruptor.camera_projection" ||
+           key == "disruptor.probe_strength" || key == "disruptor.shadow_strength" || key == "disruptor.shadow_fill" ||
            key == "disruptor.shadow_underneath" || key == "disruptor.shot_light_strength";
 }
 
@@ -614,7 +634,7 @@ bool always_enabled(std::string_view key) {
 }
 
 int stored(const Settings& settings, const Option& option) {
-    if (fixed_lighting_amount(option.key) || !option.saved(settings)) return option.initial;
+    if (fixed_player_value(option.key) || !option.saved(settings)) return option.initial;
     const int value = option.get(settings);
     return (option.kind == Kind::choice || option.kind == Kind::toggle) && value > option.highest ? option.initial : value;
 }
@@ -624,10 +644,31 @@ bool sky_lighting_enabled(const Settings& settings, bool shadows, bool replay) {
     return shadows && (!settings.has_sun_lighting || settings.sun_lighting);
 }
 
-Settings with_defaults(Settings settings) {
+int camera_projection_for(const Settings& settings, bool replay) {
+    if (replay && settings.has_camera_projection && settings.camera_projection >= 0 && settings.camera_projection <= 2)
+        return settings.camera_projection;
+    return PSXRecompV4::kDisruptorCameraProjectionDefault;
+}
+
+bool camera_replay_override() {
+#if defined(DISRUPTOR_DEV_TOOLS) && DISRUPTOR_DEV_TOOLS
+    const char* replay = std::getenv("PSX_DISRUPTOR_CAPSULE_REPLAY");
+    return replay && replay[0];
+#else
+    return false;
+#endif
+}
+
+Settings with_defaults(Settings settings, bool replay) {
+    // Older capsules without this setting were recorded with vertical look off.
+    if (replay && !settings.has_vertical_look) {
+        settings.has_vertical_look = true;
+        settings.vertical_look = false;
+    }
     for (const auto& option : option_list)
         if (std::string_view(option.key).starts_with("disruptor") && !option.saved(settings))
             option.set(settings, option.initial);
+    settings.camera_projection = camera_projection_for(settings, replay);
     if (settings.has_frame_interpolation_fps)
         settings.frame_interpolation_fps = disruptor_present_rate_normalized(settings.frame_interpolation_fps);
     return settings;
@@ -637,8 +678,11 @@ std::string describe(const Settings& settings, bool replay) {
     std::string text;
     for (const auto& option : option_list) {
         if (!text.empty()) text += ' ';
-        const int value = std::string_view(option.key) == sun_key
-            ? sky_lighting_enabled(settings, settings.dynamic_shadows, replay) : stored(settings, option);
+        const std::string_view key(option.key);
+        const int value = key == sun_key ? sky_lighting_enabled(settings, settings.dynamic_shadows, replay)
+                          : key == "disruptor.camera_projection" ? camera_projection_for(settings, replay)
+                          : key == vertical_key && replay && !settings.has_vertical_look ? 0
+                          : stored(settings, option);
         text += std::string(option.key) + '=' + std::to_string(value);
     }
     return text;

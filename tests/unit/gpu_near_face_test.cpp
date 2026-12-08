@@ -78,6 +78,64 @@ void test_near_polygon() {
     expect(!psx_near_polygon(blind, last, 3), "corners with no focal length are taken for a projection");
 }
 
+void test_projected_world_polygon() {
+    GtePrecisionView quad[4] = {
+        {98756.533333, -391168.0, 160.0, 196.720245, 1672, 128, 0},
+        {32662.666667, -391168.0, 160.0, 196.720245, 912, 128, 0},
+        {167156.0, -391168.0, 160.0, 196.720245, 1027, 128, 0},
+        {101062.133333, -391168.0, 160.0, 196.720245, 267, 128, 0},
+    };
+    GtePacketCorner source[4]{};
+    for (int i = 0; i < 4; ++i) {
+        source[i].identity = UINT64_C(0x8000000000000000) | static_cast<uint64_t>(i);
+        source[i].pose = 7u;
+        source[i].viewed = 1;
+    }
+    const int none[4]{};
+    expect(!psx_near_polygon(quad, none, 4) && psx_projected_world_polygon(quad, source, 4),
+           "the captured saturated Mars ceiling quad has a proven projection even though every corner is ahead");
+    expect(psx_projected_world_rows(quad, 4, -255, 240),
+           "the captured ceiling intersects the newly visible rows");
+    expect(!psx_projected_world_rows(quad, 4, 0, 240), "ordinary rows do not permit projected recovery");
+    GtePrecisionView horizontal_only[4] = {quad[0], quad[1], quad[2], quad[3]};
+    for (auto &point : horizontal_only) point.hy = (120.0 - point.centre_y) * point.w;
+    expect(!psx_projected_world_rows(horizontal_only, 4, -255, 495),
+           "a solely horizontal oversize does not intersect the extra vertical rows");
+    for (auto &point : horizontal_only) point.hy = (-500.0 - point.centre_y) * point.w;
+    expect(!psx_projected_world_rows(horizontal_only, 4, -255, 495),
+           "a polygon wholly beyond the expanded rows is not recovered");
+    source[3].viewed = 0;
+    expect(!psx_projected_world_polygon(quad, source, 4), "a lost projection may not recover an oversized face");
+    source[3].viewed = 1;
+    source[3].pose = 8u;
+    expect(!psx_projected_world_polygon(quad, source, 4), "a mixed camera pose is not one homogeneous polygon");
+    source[3].pose = 7u;
+    source[3].identity = 3u;
+    expect(!psx_projected_world_polygon(quad, source, 4), "screen-only provenance cannot recover world geometry");
+    source[3].identity |= UINT64_C(0x8000000000000000);
+    quad[3].centre_y += 1.0;
+    expect(!psx_projected_world_polygon(quad, source, 4), "different projection centres are refused");
+    quad[3].centre_y = quad[0].centre_y;
+    quad[3].hy = std::numeric_limits<double>::infinity();
+    expect(!psx_projected_world_polygon(quad, source, 4), "nonfinite coordinates are refused");
+    quad[3].hy = quad[0].hy;
+    for (auto &point : quad) point.w = -1;
+    expect(!psx_projected_world_polygon(quad, source, 4), "a wholly behind polygon is not recovered");
+}
+
+void test_homogeneous_span() {
+    const float left[3] = {125.0f, 0.0f, 1.0f}, right[3] = {175.0f, 0.0f, 1.0f};
+    const float behind_middle[3] = {150.0f, 0.0f, -1.0f};
+    expect(psx_near_spans_both(left, right, behind_middle, 100, 200),
+           "three packed points inside the band may leave both edges after positive-w clipping");
+    const float behind_left[3] = {80.0f, 0.0f, -1.0f};
+    expect(!psx_near_spans_both(left, right, behind_left, 100, 200),
+           "a proven one-edge crossing is not made strict");
+    const float uncertain[3] = {125.0f, 0.0f, -1.0f};
+    expect(psx_near_spans_both(left, right, uncertain, 100, 200),
+           "ambiguous cancellation at the eye retains conservative clipping");
+}
+
 void test_near_place() {
     float place[3] = {0.0f, 0.0f, 0.0f};
     GtePrecisionView ahead = corner(40, -20, 80);
@@ -262,6 +320,8 @@ void test_identity_mark() {
 int main() {
     test_near_depth();
     test_near_polygon();
+    test_projected_world_polygon();
+    test_homogeneous_span();
     test_near_place();
     test_between_is_a_straight_line_in_space();
     test_between_across_the_viewers_plane();

@@ -35,7 +35,7 @@ require(
 )
 require(
     "    if (rth_record_mode()) {" in renderer[renderer.index("void gl_renderer_present_wide_or_vram(") :][:500]
-    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 15)) {\n"
+    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, sizeof(v) / sizeof(v[0]))) {\n"
     "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
     in renderer
     and "        gl_renderer_present_vram(canonical_x, disp_y, w, h, linear, force_4_3);\n" in renderer,
@@ -104,6 +104,16 @@ require(
     "the present path clears the whole window from an accepted demo cancel until the game returns to its menu",
 )
 
+require(
+    "psx_live_native_rate_matches(source, target) && psx_game_native_frame_cadence()" in host
+    and "const double source = g_frame_period_ms > 0.0 ? 1000.0 / g_frame_period_ms : 0.0;" in host
+    and "gl_renderer_set_interpolation_suspended(content_suspended || native_cadence);" in host
+    and "!disruptor_capsule_replaying_as_shown() && disruptor_frame_rate_native_ready()" in read("src/game/host.cpp")
+    and "disruptor_frame_rate_reset_native_cadence();"
+    in body(read("src/game/host.cpp"), "void psx_game_state_loaded("),
+    "native cadence bypass preserves scripted pictures and requires fresh evidence after a state restore",
+)
+
 
 for function, handoff_return in (
     ("void gl_renderer_present_vram(", "return;"),
@@ -114,6 +124,12 @@ for function, handoff_return in (
     require(
         present.index("glClear(GL_COLOR_BUFFER_BIT)") > present.index(handoff_return, handoff),
         f"{function} clears the window back buffer only on the path that presents natively",
+    )
+    require(
+        present.index(handoff_return, handoff)
+        < present.index("interp_begin_direct_present();", handoff)
+        < present.index("glClear(GL_COLOR_BUFFER_BIT)"),
+        f"{function} claims the window before any native drawing",
     )
 
 
@@ -164,7 +180,9 @@ session = preferences[preferences.index("void load_preferences_for_session() {")
 session = session[: session.index("\n}\n")]
 require(
     "        !gpu_geometry_correction_enabled())\n            g_frame_interpolation = 0;\n" in host
-    and session.index("    apply_saved_preferences(disruptor::settings::with_defaults(settings));\n")
+    and session.index(
+        "    apply_saved_preferences(disruptor::settings::with_defaults(settings, disruptor::settings::camera_replay_override()));\n"
+    )
     < session.index(
         "    if (asked ? std::atoi(asked) != 0 : settings.has_frame_interpolation && settings.frame_interpolation)\n"
         "        (void)disruptor_present_rate_enable(1);\n"

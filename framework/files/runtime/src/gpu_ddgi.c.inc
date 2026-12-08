@@ -24,6 +24,7 @@ static DdgiList s_ddgi_lists[2];
 static int s_ddgi_now; /* the list the polygons go to */
 static int s_ddgi_done = -1;
 static int s_ddgi_view, s_ddgi_capture;
+static int s_ddgi_hud_widget_page = -1;
 static int s_ddgi_env = -1;
 static GpuDdgiStats s_ddgi_stats;
 
@@ -39,6 +40,12 @@ void gpu_ddgi_set_view(int enabled) { s_ddgi_view = enabled != 0; }
 int gpu_ddgi_view(void) { return s_ddgi_view; }
 void gpu_ddgi_set_capture(int enabled) { s_ddgi_capture = enabled != 0; }
 static int ddgi_capturing(void) { return s_ddgi_capture || s_ddgi_view || ddgi_logging(); }
+
+void gpu_ddgi_set_hud_widget_page(int page_x, int page_y) {
+    s_ddgi_hud_widget_page = page_x >= 0 && page_x < 16 && page_y >= 0 && page_y < 2 ? page_x | (page_y << 4) : -1;
+}
+
+static int ddgi_hud_widgets_wanted(void) { return s_ddgi_hud_widget_page >= 0 && ddgi_capturing(); }
 
 static int ddgi_project(const GteCameraPose *pose, const float world[3], double *sx, double *sy, double *depth) {
     const double v[3] = {world[0] - pose->offset[0], world[1] - pose->offset[1], world[2] - pose->offset[2]};
@@ -216,8 +223,12 @@ static int ddgi_note_card(const WsTag *tag, int x, int y, int w, int h, const fl
     card->colour[2] = (uint8_t)((colour >> 16) & 0xFFu);
     card->clut = clut;
     card->texpage = texpage;
-    card->flags = (uint8_t)((semi ? 1 : 0) | (raw ? 2 : 0) | (tag->shadow ? 4 : 0) | (tag->whole ? 8 : 0) | (tag->effect || turned ? 16 : 0));
+    card->flags = (uint8_t)((semi ? 1 : 0) | (raw ? 2 : 0) | (tag->shadow ? 4 : 0) | (tag->base_actor ? 8 : 0) | (tag->effect || turned ? 16 : 0));
     card->light = tag->light;
+    if (!turned && tag->effect) {
+        const TemporalBlast *blast = temporal_blast_slot(tag);
+        if (blast->animation.next) card->light *= blast->light;
+    }
     card->contact = tag->contact;
     if (card->contact != GPU_DDGI_CONTACT_ROUND) memcpy(card->contact_axis, tag->contact_axis, sizeof card->contact_axis);
     card->muzzle_power = tag->muzzle_power;
@@ -238,6 +249,34 @@ static int ddgi_note_sprite(const WsTag *tag, int x, int y, int w, int h, const 
 #endif
 
 
+/* Read the original packet: the flash's draw coordinates may already have been squashed or HUD-scaled. */
+static int ddgi_hud_panel_packet(uint16_t texpage) {
+    if (!ws_hud.enabled || s_ddgi_hud_widget_page < 0 || (texpage & 0x1Fu) != (unsigned)s_ddgi_hud_widget_page ||
+        gp0_cmd_source_addr == UINT32_MAX) return 0;
+    const uint32_t op = (gp0_cmd_buf[0] >> 24) & 0xFCu;
+    int32_t x0, y0, x1, y1;
+    if (op == 0x64u && gp0_words_needed >= 4) {
+        parse_vertex(gp0_cmd_buf[1], &x0, &y0);
+        x1 = x0 + (int32_t)(gp0_cmd_buf[3] & 0x3FFu);
+        y1 = y0 + (int32_t)((gp0_cmd_buf[3] >> 16) & 0x1FFu);
+        return psx_ws_hud_widgets_owns(&ws_hud, x0, y0, x1, y1, 1);
+    }
+    if (!ws_hud.in_hud_layer) return 0;
+    const int stride = op == 0x2Cu && gp0_words_needed >= 9 ? 2 : op == 0x3Cu && gp0_words_needed >= 12 ? 3 : 0;
+    if (!stride) return 0;
+    parse_vertex(gp0_cmd_buf[1], &x0, &y0);
+    x1 = x0; y1 = y0;
+    for (int corner = 1; corner < 4; ++corner) {
+        int32_t x, y;
+        parse_vertex(gp0_cmd_buf[1 + corner * stride], &x, &y);
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    return psx_ws_hud_widgets_owns(&ws_hud, x0, y0, x1, y1, 0);
+}
+
 /* A flat added-blend picture in the lower middle of the frame, x, y before the draw offset: the weapon's muzzle glow. */
 static void ddgi_note_flash(int x, int y, int w, int h, int left_u, int top_v, int right_u, int bottom_v, uint16_t clut,
                             uint16_t texpage, uint32_t colour, int raw, float share) {
@@ -248,6 +287,7 @@ static void ddgi_note_flash(int x, int y, int w, int h, int left_u, int top_v, i
     if (!list->pose || list->area[1] != draw_area_top || rows <= 0 || columns <= 0) return;
     const float cx = (float)x + (float)w * 0.5f, cy = (float)y + (float)h * 0.5f;
     if (cy < 0.45f * (float)rows || cx < 0.15f * (float)columns || cx > 0.85f * (float)columns || w > columns * 4 / 5) return;
+    if (ddgi_hud_panel_packet(texpage)) return;
     GpuDdgiCard card;
     memset(&card, 0, sizeof card);
     card.uv[0] = (int16_t)left_u;

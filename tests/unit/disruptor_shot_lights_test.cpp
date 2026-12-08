@@ -1,5 +1,8 @@
 #include "game/render/shot_lights.h"
+#include "game/render/blast_animation.h"
+#include "game/render/drain_animation.h"
 
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
@@ -63,6 +66,165 @@ Memory shot(uint32_t kind, std::span<const uint32_t> description = kBolt) {
     memory.put(kKinds + 4u * kind, kDescription);
     memory.bytes[kRecord + kKindByte] = static_cast<uint8_t>(kind);
     return memory;
+}
+
+constexpr uint32_t kEffectPacket = 0x80090000u, kEffectPictures = 0x80091000u;
+constexpr uint32_t kBlastDescription[] = {kEffectPictures,0u,0u,0u,0u,0x20u,0x30u,0x1c0u,0x0810400du,
+                                          0x22050001u,0x13121110u,0x19110900u,0x15101020u,0x15101020u};
+constexpr uint32_t kTeraDescription[] = {kEffectPictures,0u,0u,0u,0u,0x28u,0x40u,0x240u,0x0810400du,
+                                         0x23050001u,0x13121110u,0x1a120a00u,0x15101020u,0x15101020u};
+constexpr uint32_t kDrainDescription[] = {kEffectPictures,0u,0x18u,0u,0u,0x18u,0x18u,0x18u,0x0211c80bu,
+                                          0x10010001u,0x13121110u,0x0c080400u,0x14303014u,0x14303014u};
+constexpr uint32_t kReturnDescription[] = {kEffectPictures,0u,0u,0u,0u,0x20u,0x20u,0x20u,0x0000fe0cu,
+                                           0x08010001u,0xffffffffu,0x04040400u,0x20202020u,0x20202020u};
+
+Memory effect(bool tera) {
+    Memory memory = shot(14u, tera ? std::span<const uint32_t>(kTeraDescription) : std::span<const uint32_t>(kBlastDescription));
+    const uint32_t flight = tera ? 10u : 9u, total = tera ? 35u : 34u;
+    for (uint32_t index = 0; index < total; ++index) {
+        const uint32_t size = index < flight ? 32u : index < flight + 16u ? 16u : 21u;
+        const uint32_t hold = index < flight ? (tera ? 1u : 2u) : index < flight + 16u ? (tera ? 1u : 6u) : 3u;
+        const uint32_t address = kEffectPictures + index * 16u;
+        memory.put(address, 0x102000a9u + index % 2u);
+        memory.put(address + 4u, (index % 4u) * size | ((index / 4u) * 21u << 8) | (1u << 16) | (hold << 24));
+        memory.put(address + 8u, size | (size << 8));
+    }
+    return memory;
+}
+
+void select_frame(Memory &memory, uint32_t index, uint32_t stage, uint32_t counter, uint32_t life) {
+    memory.bytes[kRecord + 29u] = static_cast<uint8_t>(stage);
+    memory.bytes[kRecord + 30u] = static_cast<uint8_t>(index);
+    memory.bytes[kRecord + 31u] = static_cast<uint8_t>(counter);
+    memory.bytes[kRecord + 32u] = static_cast<uint8_t>(life);
+    memory.bytes[kRecord + 33u] = static_cast<uint8_t>(life >> 8);
+    const auto picture = disruptor::blast_animation::picture_at(memory, kEffectPictures + index * 16u);
+    const uint32_t right = picture.u() + picture.width() - 1u, bottom = picture.v() + picture.height() - 1u;
+    memory.put(kEffectPacket + 4u, 0x2e808080u);
+    memory.put(kEffectPacket + 12u, picture.u() | (picture.v() << 8) | (picture.clut() << 16));
+    memory.put(kEffectPacket + 20u, right | (picture.v() << 8) | (picture.page() << 16));
+    memory.put(kEffectPacket + 28u, picture.u() | (bottom << 8));
+    memory.put(kEffectPacket + 36u, right | (bottom << 8));
+}
+
+Memory drain_effect(bool returning) {
+    Memory memory = returning ? shot(15u, kReturnDescription) : shot(14u, kDrainDescription);
+    for (uint32_t index = 0; index < (returning ? 8u : 16u); ++index) {
+        const uint32_t group = index / 4u;
+        const uint32_t size = returning || group == 1u || group == 2u ? 32u : 20u;
+        const uint32_t hold = returning ? 2u : group == 0u || group == 2u ? 4u : 1u;
+        const uint32_t address = kEffectPictures + index * 16u;
+        memory.put(address, 0x102000abu);
+        memory.put(address + 4u, (index % 4u) * size | (group * 32u << 8) | (1u << 16) | (hold << 24));
+        memory.put(address + 8u, size | (size << 8));
+    }
+    return memory;
+}
+
+void drain_interpolates_original_pictures_and_preserves_the_initial_return_hold() {
+    namespace drain = disruptor::drain_animation;
+    namespace frames = disruptor::blast_animation;
+    drain::Cache cache;
+    const auto sample = [&](const Memory &memory, uint32_t index, uint32_t tick) {
+        return drain::visual(memory, cache, appearance(memory, kRecord), kRecord, kEffectPictures + index * 16u,
+                             kEffectPacket, tick, 4u);
+    };
+    const auto location = [](const Memory &memory, uint32_t index) {
+        return frames::picture_at(memory, kEffectPictures + index * 16u).location();
+    };
+    Memory normal = drain_effect(false);
+    select_frame(normal, 1u, 0u, 2u, 1487u);
+    const auto flight = sample(normal, 1u, 21u);
+    expect(appearance(normal, kRecord).key == drain::kDrainKey && flight &&
+           flight->phase.next == (location(normal, 2u) | (4u << frames::kHoldShift) | (1u << frames::kParityShift)) &&
+           flight->phase.previous == (location(normal, 0u) | (2u << frames::kHoldShift)) &&
+           std::abs(flight->light - (drain::kDrainEnergy[1] + drain::kDrainEnergy[2]) * .5f /
+                                   drain::kDrainEnergy[1]) < .0001f,
+           "Drain blends the next actual flight picture across its ten-tick hold and matches its light");
+    select_frame(normal, 5u, 1u, 0u, 193u);
+    const auto hit = sample(normal, 5u, 21u);
+    expect(hit && (hit->phase.next & frames::kLocationMask) == location(normal, 6u) &&
+           (hit->phase.previous & frames::kLocationMask) == location(normal, 4u),
+           "the actor impact uses its own original electrical pictures");
+    select_frame(normal, 11u, 2u, 0u, 193u);
+    const auto charge = sample(normal, 11u, 21u);
+    expect(charge && (charge->phase.next & frames::kLocationMask) == location(normal, 11u) &&
+           charge->phase.fade_ticks == frames::kFullFade, "a charge never blends into the next stage prematurely");
+    select_frame(normal, 15u, 3u, 0u, 1466u);
+    const auto ring = sample(normal, 15u, 21u);
+    expect(ring && ring->phase.fade_ticks == 1u && std::abs(ring->light - .25f) < .0001f,
+           "the last ring fades on its actual animation countdown, not the shot lifetime");
+
+    Memory returning = drain_effect(true);
+    select_frame(returning, 0u, 0u, 14u, 766u);
+    const auto delayed = sample(returning, 0u, 20u);
+    select_frame(returning, 0u, 0u, 3u, 760u);
+    const auto still_delayed = sample(returning, 0u, 21u);
+    expect(appearance(returning, kRecord).key == drain::kReturnKey && delayed && still_delayed &&
+           delayed->phase.next == still_delayed->phase.next && delayed->phase.previous == still_delayed->phase.previous &&
+           (delayed->phase.next & frames::kLocationMask) == location(returning, 0u) &&
+           (delayed->phase.previous & frames::kLocationMask) == location(returning, 0u) && delayed->light == 1.f,
+           "the extended return hold stays on the original picture with only spatial smoothing");
+    select_frame(returning, 0u, 0u, 2u, 759u);
+    const auto resumed = sample(returning, 0u, 20u);
+    expect(resumed && (resumed->phase.next & frames::kLocationMask) == location(returning, 1u) &&
+           (resumed->phase.previous & frames::kLocationMask) == location(returning, 3u),
+           "the ordinary six-tick return animation resumes on its own cyclic pictures");
+    select_frame(returning, 4u, 1u, 2u, 700u);
+    const auto shared_ring = sample(returning, 4u, 20u);
+    expect(shared_ring && (shared_ring->phase.next & frames::kLocationMask) == location(returning, 5u),
+           "the return descriptor's repeated impact starts refer to the same original ring sequence");
+    select_frame(returning, 0u, 1u, 2u, 700u);
+    expect(!sample(returning, 0u, 20u), "a return flight picture cannot be used for an impact");
+    select_frame(normal, 0u, 0u, 5u, 1490u);
+    expect(!sample(normal, 0u, 20u), "an invalid ordinary Drain counter is rejected");
+    select_frame(normal, 0u, 0u, 4u, 1490u);
+    normal.put(kEffectPacket + 20u, 0u);
+    expect(!sample(normal, 0u, 20u) &&
+           !drain::visual(normal, cache, appearance(normal, kRecord), kRecord, 0x1f800000u, kEffectPacket, 20u, 4u) &&
+           normal.outside == 0 && returning.outside == 0, "only validated original texture packets can be resampled");
+}
+
+void interpolates_blast_and_terablast_art_without_changing_the_timer() {
+    namespace animation = disruptor::blast_animation;
+    animation::Cache cache;
+    Memory blast = effect(false);
+    select_frame(blast, 1u, 0u, 2u, 40u);
+    auto description = appearance(blast, kRecord);
+    expect(description.key == animation::kBlastKey, "normal Blast uses its recorded description");
+    auto first = animation::visual(blast, cache, description, kRecord, kEffectPictures + 16u, kEffectPacket, 20u, 4u);
+    expect(first && ((first->phase.next >> animation::kHoldShift) & 7u) == 2u && first->light == 1.f,
+           "the first real tick of a Blast art frame retains its original energy");
+    select_frame(blast, 1u, 0u, 1u, 39u);
+    auto middle = animation::visual(blast, cache, description, kRecord, kEffectPictures + 16u, kEffectPacket, 23u, 4u);
+    expect(middle && ((middle->phase.next >> animation::kParityShift) & 1u) == 1u &&
+           ((middle->phase.previous >> animation::kHoldShift) & 7u) == 1u &&
+           std::abs(middle->light - (animation::kBlastEnergy[1] + animation::kBlastEnergy[2]) * .5f /
+                                   animation::kBlastEnergy[1]) < .0001f,
+           "the middle of a six-tick flight phase has the same blended light as its picture");
+    select_frame(blast, 8u, 0u, 0u, 31u);
+    auto loop = animation::visual(blast, cache, description, kRecord, kEffectPictures + 8u * 16u, kEffectPacket, 25u, 4u);
+    expect(loop && (loop->phase.next & animation::kLocationMask) == animation::picture_at(blast, kEffectPictures).location(),
+           "the flight cycle wraps to its actual first picture");
+    select_frame(blast, 9u, 1u, 6u, 1u);
+    description = appearance(blast, kRecord);
+    auto fading = animation::visual(blast, cache, description, kRecord, kEffectPictures + 9u * 16u, kEffectPacket, 31u, 4u);
+    expect(fading && fading->phase.fade_ticks == 1u && fading->light < .3f &&
+           (fading->phase.previous & animation::kLocationMask) == animation::picture_at(blast, kEffectPictures + 9u*16u).location(),
+           "dying impact particles fade without blending into a previous flight stage");
+    blast.put(kEffectPacket + 20u, 0u);
+    expect(!animation::visual(blast, cache, description, kRecord, kEffectPictures + 9u * 16u, kEffectPacket, 31u, 4u),
+           "a mismatched texture packet retains its original art");
+
+    Memory tera = effect(true);
+    select_frame(tera, 9u, 0u, 1u, 40u);
+    description = appearance(tera, kRecord);
+    auto upgraded = animation::visual(tera, cache, description, kRecord, kEffectPictures + 9u * 16u, kEffectPacket, 40u, 12u);
+    expect(description.key == animation::kTeraKey && upgraded && ((upgraded->phase.next >> animation::kHoldShift) & 7u) == 1u &&
+           (upgraded->phase.next & animation::kLocationMask) == animation::picture_at(tera, kEffectPictures).location(),
+           "TerraBlast keeps its own ten-frame flight cycle and four real ticks per art phase");
+    expect(!animation::visual(tera, cache, description, kRecord, 0x1f800000u, kEffectPacket, 40u, 12u) &&
+           tera.outside == 0 && blast.outside == 0, "invalid frame pointers are rejected without reads outside main memory");
 }
 
 void finds_the_robots_bolt() {
@@ -157,6 +319,8 @@ void leaves_other_shots() {
 }  // namespace
 
 int main() {
+    drain_interpolates_original_pictures_and_preserves_the_initial_return_hold();
+    interpolates_blast_and_terablast_art_without_changing_the_timer();
     finds_the_robots_bolt();
     brightens_the_green_bolt_in_flight();
     lights_the_flying_robot_bolt();

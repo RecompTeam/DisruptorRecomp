@@ -43,6 +43,22 @@ render_thread = read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc")
 
 require("    disruptor_contract(probe_lighting)\n" in cmake, "this contract is registered")
 
+panel_packet = function_body(capture, "static int ddgi_hud_panel_packet(uint16_t texpage) {")
+flat_flash = function_body(capture, "static void ddgi_note_flash(")
+require(
+    "!ws_hud.enabled || s_ddgi_hud_widget_page < 0 || (texpage & 0x1Fu) != (unsigned)s_ddgi_hud_widget_page" in panel_packet
+    and "gp0_cmd_source_addr == UINT32_MAX" in panel_packet
+    and "parse_vertex(gp0_cmd_buf[1], &x0, &y0);" in panel_packet
+    and "op == 0x64u && gp0_words_needed >= 4" in panel_packet
+    and "op == 0x2Cu && gp0_words_needed >= 9 ? 2 : op == 0x3Cu && gp0_words_needed >= 12 ? 3 : 0" in panel_packet
+    and "psx_ws_hud_widgets_owns(&ws_hud, x0, y0, x1, y1," in panel_packet
+    and "constexpr int kPanelPage[2] = {15, 1};" in read("src/game/render/hud_widgets.cpp")
+    and "gpu_ddgi_set_hud_widget_page(kPanelPage[0], kPanelPage[1]);" in read("src/game/render/hud_widgets.cpp")
+    and flat_flash.index("if (ddgi_hud_panel_packet(texpage)) return;")
+    < flat_flash.index("psx_ddgi_card_look(vram, &card, 1, 0);"),
+    "flat flashes exclude only the HUD panel's configured atlas through the original packet and actual layer ownership",
+)
+
 normal = function_body(lighting, "vec3 surface_normal(vec2 uv, float d)")
 require(
     "texelFetch(u_depth, depth_pixel(uv), 0)" in lighting
@@ -61,11 +77,15 @@ require(
     and "case 5: return &kTritonMoon;" in sky
     and "case 6: return &kMissionSixSun;" in sky
     and "case 14: return &kPrisonMoon;" in sky
+    and "kPrisonMoon{132.0f, 41.0f," in sky
     and "const bool sun_blocked = (loaded_mission >= 7u && loaded_mission <= 9u) || loaded_mission == 11u ||\n"
     "                             loaded_mission == 12u || loaded_mission == 15u;"
     in sky
     and "const bool authored = profile && profile->light_scale > 0.0f;" in sky
-    and "const int has_direction = authored || profile->fixed_direction;" in lighting
+    and "const int has_direction = profile->light_scale > 0.f || profile->fixed_direction;" in lighting
+    and "ddgi_sun_direction(profile, ddgi_current_sun_offset(), s_ddgi_fit_now.sun_dir, now->sun);" in lighting
+    and "ddgi_sun_direction(&profile, ddgi_mission_sun_offset(level, profile.fixed_direction), NULL, light);"
+    in lighting
     and "gl_renderer_ddgi_sun_ask(asked, 35.0f, 50.0f);" in sky
     and "p_glUniform4f(ctx->la.sunlook, f->sun_look[0], f->sun_look[1], f->sun_look[2]" in lighting,
     "authored sky directions and their shadow strengths follow the mission into captured frames",
@@ -419,7 +439,7 @@ require(
 
 apply_set = function_body(lighting, "static void ddgi_apply_set(const DdgiApplyUniforms *u, const DdgiFrame *f,")
 require(
-    "    if (f->focal > 0.0f) centre_y += (f->centre_y - 120.0f) * focal_y / f->focal;\n" in apply_set
+    "    if (!projected && f->focal > 0.0f) centre_y += (f->centre_y - 120.0f) * focal_y / f->focal;\n" in apply_set
     and "        now->centre_y = (float)cam.centre_y16 / 65536.0f;\n" in update
     and "    shown->centre_y = before->centre_y * keep + after->centre_y * (1.0f - keep);\n" in between,
     "a world place taken back from the picture uses the projection's own centre row: the vertical look moves the horizon "

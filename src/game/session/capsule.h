@@ -171,6 +171,7 @@ void disruptor_capsule_key(int repeat, int ctrl, int shift);
 int disruptor_capsule_holds_states(void);
 /* Nonzero while a recording runs or starts, or a replay plays: the screen's picture is the recording's then. */
 int disruptor_capsule_recording(void);
+int disruptor_capsule_replaying_as_shown(void);
 
 #ifdef __cplusplus
 }  /* extern "C" */

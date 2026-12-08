@@ -190,7 +190,8 @@ require(
     "the kept logo is drawn once both halves of one frame's backdrop are, squashed on a wide frame and in its old place on any other",
 )
 require(
-    "                fmv_frame || mdec_recently_active(2) || gpu_ws_displayed_menu() != 0);" in host
+    "const bool content_suspended = fmv_frame || mdec_recently_active(2) || gpu_ws_displayed_menu() != 0;" in host
+    and "gl_renderer_set_interpolation_suspended(content_suspended || native_cadence);" in host
     and "int  gpu_ws_displayed_menu(void);" in read("psxrecomp/runtime/include/gpu.h"),
     "nothing is put in between the frames of a front-end screen",
 )

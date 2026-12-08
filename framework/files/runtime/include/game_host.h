@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 typedef struct CPUState CPUState;
+typedef struct GteCameraPose GteCameraPose;
 
 #ifdef __cplusplus
 #include <filesystem>
@@ -48,10 +49,15 @@ void psx_game_impact_triangle(uint32_t sequence, uint64_t a, uint64_t b, uint64_
 enum { PSX_ROOFTOPS_SKY = -4 };
 enum { PSX_FACTORY_SMOKE_CYCLE = 1024 };
 int psx_game_enhanced_skyboxes(void);
+int psx_game_camera_projection_mode(void);
+int psx_game_draw_heading(int top);
+int psx_game_draw_camera_pose(int top, GteCameraPose *pose);
 int psx_game_night_sky_view(int top, int32_t camera[4], int *balcony);
 int psx_game_chemical_sky_view(int top, int32_t camera[4], int64_t *smoke_tick);
 int psx_game_rooftops_sky_view(int top, int32_t camera[4]);
-const uint8_t *psx_game_sky_overlay(int width, int rows, int band, const uint8_t *indices, size_t *bytes);
+int psx_game_sky_atmosphere_view(int top, int *yaw, uint32_t *tick, int *clut_x, int *clut_y);
+enum { PSX_SKY_ATLAS_INDEXED, PSX_SKY_ATLAS_RGBA_UPPER, PSX_SKY_ATLAS_JUPITER_TOWERS };
+const uint8_t *psx_game_sky_overlay(int width, int rows, int band, const uint8_t *indices, size_t *bytes, int *kind);
 typedef struct PsxNightVertex {
     float position[3], uv[2];
     uint16_t clut, page;
@@ -85,6 +91,8 @@ void psx_game_before_input(void);
 void psx_game_after_input(void);
 /* Nonzero when the game requests a black picture during a transition. */
 int psx_game_blank_display(void);
+/* Nonzero when recent gameplay frames already arrive once per VBlank. */
+int psx_game_native_frame_cadence(void);
 /* The SPU's stereo output at `rate`, on the main thread, before any fade, gain or resampling: to change in place. */
 void psx_game_audio_output(int16_t *stereo, int frames, int rate);
 /* Hardware voice belongs to the title's shared-volume sound group, queried at KEYON and after loading a state. */

@@ -8,11 +8,15 @@
 static GLuint factory_smoke_program(void) {
     return build_program(
         "#version 330 core\n"
-        "uniform vec4 camera, project, smoke;\n"
+        "uniform vec4 camera, project, smoke, view_lens;\n"
+        "uniform int supplied_mesh; layout(location=0) in vec3 mesh_position; layout(location=1) in vec2 mesh_plume; layout(location=2) in float mesh_seed;\n"
+        PSX_CAMERA_SPACE_GLSL
         "out vec2 plume; out float depth; flat out float seed;\n"
         "const int corner[6] = int[6](0,1,2,2,1,3);\n"
         "const int sections = " FACTORY_SMOKE_GLSL_TEXT(FACTORY_SMOKE_SECTIONS) ";\n"
         "void main(){\n"
+        "  if(supplied_mesh!=0){plume=mesh_plume;seed=mesh_seed;depth=mesh_position.z;vec3 p=camera_space(mesh_position,view_lens);"
+        "gl_Position=vec4(p.x*project.x,p.z*project.y+p.y*project.z,p.z-2.0,p.z);return;}\n"
         "  int pipe = gl_VertexID / (sections * 6), strip = gl_VertexID % (sections * 6) / 6;\n"
         "  int vertex = corner[gl_VertexID % 6];\n"
         "  float section = float(strip + vertex / 2) / float(sections);\n"
@@ -33,7 +37,8 @@ static GLuint factory_smoke_program(void) {
         ".0 + " FACTORY_SMOKE_GLSL_TEXT(FACTORY_SMOKE_RISE_VARIATION)
         ".0 * sin(seed * 1.5)) * height - camera.y;\n"
         "  depth = dot(offset, forward);\n"
-        "  gl_Position = vec4(dot(offset, right) * project.x, depth * project.y - rise * project.z, depth - 2.0, depth);\n"
+        "  vec3 p=camera_space(vec3(dot(offset,right),-rise,depth),view_lens);\n"
+        "  gl_Position = vec4(p.x*project.x,p.z*project.y+p.y*project.z,p.z-2.0,p.z);\n"
         "}\n",
         "#version 330 core\n"
         "uniform vec4 smoke;\n"
@@ -67,6 +72,31 @@ static GLuint factory_smoke_program(void) {
         "  float density = cover * falloff * (0.68 + 0.30 * pressure) * (1.0 - haze);\n"
         "  frag = vec4(0.105, 0.096, 0.083, density);\n"
         "}\n");
+}
+
+static int factory_smoke_mesh(CameraBatchBuffer *buffer,const float eye[3],float yaw,float phase,
+                              PsxCameraProjection lens,double half_x,double half_y) {
+    const int corner[6]={0,1,2,2,1,3};
+    const float forward_x=cosf(yaw),forward_z=sinf(yaw),right_x=forward_z,right_z=-forward_x;
+    int count=0;
+    for(int pipe=0;pipe<3;++pipe)for(int strip=0;strip<FACTORY_SMOKE_SECTIONS;++strip)for(int face=0;face<2;++face){
+        float triangle[3*6];PsxCameraRay points[3];
+        for(int i=0;i<3;++i){
+            const int vertex=corner[face*3+i];
+            const float section=(float)(strip+vertex/2)/FACTORY_SMOKE_SECTIONS,height=section*section;
+            const float side=(vertex&1)?1.0f:-1.0f,taper=(1.0f-height)*(1.0f-height);
+            const float spread=48.0f+234.0f*(1.0f-taper*taper*(1.0f-height))+36.0f*height;
+            const float meander=54.0f*sinf(8.5f*height+pipe*1.8f-phase*12.5663706f)*height;
+            const float ox=12448.0f+256.0f*pipe-eye[0]+340.0f*height*height+right_x*(side*spread+meander);
+            const float oz=3136.0f-eye[2]+128.0f*height*height+right_z*(side*spread+meander);
+            const float rise=FACTORY_SMOKE_BASE_HEIGHT+(FACTORY_SMOKE_RISE+FACTORY_SMOKE_RISE_VARIATION*sinf(pipe*1.5f))*height-eye[1];
+            points[i]=(PsxCameraRay){ox*right_x+oz*right_z,-rise,ox*forward_x+oz*forward_z};
+            float *v=&triangle[i*6];v[0]=(float)points[i].x;v[1]=(float)points[i].y;v[2]=(float)points[i].z;
+            v[3]=side;v[4]=height;v[5]=(float)pipe;
+        }
+        if(!camera_aux_triangle(buffer,&count,triangle,6,5,points,lens,half_x,half_y))return -1;
+    }
+    return count;
 }
 
 #undef FACTORY_SMOKE_GLSL_TEXT

@@ -61,18 +61,21 @@ constexpr Placement placed[] = {
     {"disruptor.high_precision_camera", Page::controls, nullptr, 1},
     {"disruptor.invert_horizontal", Page::controls, nullptr, 1},
     {"disruptor.horizontal_sensitivity", Page::controls, nullptr, 1},
-    {"disruptor.mouse_wheel_switching", Page::controls},
     {"disruptor.vertical_look", Page::controls},
     {"disruptor.invert_vertical", Page::controls, nullptr, 1},
     {"disruptor.separate_vertical_speed", Page::controls, nullptr, 1},
     {"disruptor.vertical_sensitivity", Page::controls, nullptr, 1},
-    {"disruptor.auto_aim", Page::controls, nullptr, 1},
-    {"disruptor.crosshair", Page::controls, nullptr, 1},
-    {"disruptor.crosshair_shape", Page::controls, nullptr, 2},
-    {"disruptor.crosshair_size", Page::controls, nullptr, 2},
-    {"disruptor.crosshair_colour", Page::controls, nullptr, 2},
-    {"disruptor.crosshair_opacity", Page::controls, nullptr, 2},
-    {"disruptor.impact_indicator", Page::controls, nullptr, 2},
+    {"disruptor.auto_aim", Page::controls, "Aiming"},
+    {"disruptor.crosshair", Page::controls},
+    {"disruptor.crosshair_shape", Page::controls, nullptr, 1},
+    {"disruptor.crosshair_size", Page::controls, nullptr, 1},
+    {"disruptor.crosshair_colour", Page::controls, nullptr, 1},
+    {"disruptor.crosshair_opacity", Page::controls, nullptr, 1},
+    {"disruptor.impact_indicator", Page::controls, nullptr, 1},
+    {"disruptor.impact_size", Page::controls, nullptr, 2},
+    {"disruptor.impact_colour", Page::controls, nullptr, 2},
+    {"disruptor.impact_opacity", Page::controls, nullptr, 2},
+    {"disruptor.mouse_wheel_switching", Page::controls, "Weapons and psionics"},
     {"disruptor.stick_layout", Page::controls, "Gamepad"},
     {"disruptor.look_speed", Page::controls, nullptr, 1},
     {"disruptor.look_deadzone", Page::controls, nullptr, 1},
@@ -90,6 +93,7 @@ constexpr Placement placed[] = {
     {"disruptor.mute_in_background", Page::audio},
     {"audio.muted", Page::audio},
     {"disruptor.field_of_view", Page::experimental, "Camera"},
+    {"disruptor.camera_projection", Page::experimental},
     {"disruptor.shot_lights", Page::experimental, "Dynamic shadows and lighting"},
     {"disruptor.shot_light_strength", Page::experimental, nullptr, 1},
     {"disruptor.probe_lighting", Page::experimental, nullptr, 1},
@@ -124,15 +128,16 @@ bool listed(const std::vector<std::string>& discs, const std::string& path) {
 }
 } // namespace
 
-ControlsTab controls_tab_of(std::string_view group) {
-    if (group == "Mouse look") return ControlsTab::mouse;
-    if (group == "Gamepad") return ControlsTab::gamepad;
+ControlsTab controls_tab_of(std::string_view section_key) {
+    if (section_key == "disruptor.mouse_aim" || section_key == "disruptor.auto_aim" ||
+        section_key == "disruptor.mouse_wheel_switching") return ControlsTab::mouse;
+    if (section_key == "disruptor.stick_layout") return ControlsTab::gamepad;
     return ControlsTab::keys;
 }
 
 std::span<const Placement> layout() { return placed; }
 bool row_shown(std::string_view key) {
-    return !settings::always_enabled(key) && !settings::fixed_lighting_amount(key) && !automatic_parent(key) &&
+    return !settings::always_enabled(key) && !settings::fixed_player_value(key) && !automatic_parent(key) &&
            (settings::kAirLightControlsVisible || !key.starts_with("disruptor.air_")) &&
            key != "disruptor.sun_turn" && key != "disruptor.sun_raise" && key != rate_key;
 }
@@ -285,7 +290,7 @@ template <typename Change> bool SettingsFile::change(Change&& alter) {
 }
 
 bool SettingsFile::set(const Option& option, int value) {
-    if (settings::always_enabled(option.key) || settings::fixed_lighting_amount(option.key) || automatic_parent(option.key)) return false;
+    if (settings::always_enabled(option.key) || settings::fixed_player_value(option.key) || automatic_parent(option.key)) return false;
     if (std::string_view(option.key) == rate_key && !disruptor_present_rate_accepted(value)) return false;
     return change([&](Settings& settings) { option.set(settings, value); });
 }

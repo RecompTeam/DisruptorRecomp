@@ -20,8 +20,13 @@ def require(condition: bool, message: str) -> None:
 
 cmake = read("CMakeLists.txt")
 renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
+texture_vertex_shader, _, texture_fragment_shader = renderer.partition("static const char *TEX_VS =")[2].partition(
+    "static const char *TEX_FS ="
+)
+texture_fragment_shader = texture_fragment_shader.partition("/* Quad blit:")[0]
 factory = read("psxrecomp/runtime/src/gpu_gl_factory_water.c.inc")
 presenter = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
+thread = read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc")
 arena = read("src/game/render/render_arena.cpp")
 menu = menu_text(ROOT)
 enhancements = read("src/game/ui/menu/tab_enhancements.cpp")
@@ -81,13 +86,59 @@ require(
     "Fortress converts only its pool's 27 cells to continuous coordinates and samples all phases in its own palette",
 )
 
-water_sample = factory.partition("vec3 factory_water_sample(")[2].partition("bool factory_water_color(")[0]
+water_sample = factory.partition("vec2 water_sample_position(")[2].partition("vec3 factory_water_sample(")[0]
 edge_stretch = water_sample.partition('"  if (side != 3) {\\n"')[2].partition('"  }\\n"')[0]
 require(
     '"  vec2 at = point - 0.5;\\n"' in water_sample
     and "at = point - 0.65" in edge_stretch
     and water_sample.count("at = point - 0.65") == 1,
     "The world-aligned Fortress pool samples its continuous atlas without distorting every tile edge",
+)
+
+dream_sample = factory.partition("bool dream_lava_sample(")[2].partition("int mars_river_raw(")[0]
+require(
+    "any(equal(colors, ivec4(0)))" in dream_sample
+    and "((colors.x | colors.y | colors.z | colors.w) & 0x8000) != 0" in dream_sample
+    and "if (!dream_lava_sample(point + vec2" in dream_sample
+    and "if (!dream_lava_sample(ripple, 11, fine)) return false;" in dream_sample
+    and "bool world_flow_nearest = g_water_family == 1 && world_flow_palette(v_clut.y) && (mode == 0 || mode == 3);"
+    in renderer
+    and "g_water_family != 0 && !world_flow_nearest && stp == 0" in renderer,
+    "Dream must validate every colour tap and keep the existing filtered opacity when its replacement is unsafe",
+)
+
+mars_sample = factory.partition("int mars_river_raw(")[2].partition("int io_lava_raw(")[0]
+require(
+    "int index = 17 + 23 * ((pos.y / 32) * 2 + pos.x / 32);" in mars_sample
+    and "vec2 drift = point * 1.25 + vec2(96.0, -160.0) * (tick / 1024.0);" in mars_sample
+    and "(drift.y + 0.5 * drift.x) / 64.0 + tick / 128.0" in mars_sample
+    and "(drift.x - 0.25 * drift.y) / 64.0 - tick / 256.0" in mars_sample
+    and mars_sample.count("if (!mars_river_sample(") == 1
+    and "any(equal(colors, ivec4(0)))" in mars_sample
+    and "((colors.x | colors.y | colors.z | colors.w) & 0x8000) != 0" in mars_sample
+    and "if (detail <= 0.0) { color = mean; return true; }" in mars_sample,
+    "Mars continuously warps one coherent 64-texel source phase, wraps its clock and drops unresolved detail without extra samples",
+)
+
+io_sample = factory.partition("int io_lava_raw(")[2].partition("bool factory_water_color(")[0]
+require(
+    "pos = ivec2(mod(vec2(pos), 96.0));" in io_sample
+    and "int index = 5 * ((pos.y / 32) * 3 + pos.x / 32) + phase;" in io_sample
+    and "any(equal(colors, ivec4(0)))" in io_sample
+    and "((colors.x | colors.y | colors.z | colors.w) & 0x8000) != 0" in io_sample
+    and "float cycle = mod(tick, 64.0) * (5.0 / 64.0);" in io_sample
+    and "if (!io_lava_sample(drift, (phase + 1) % 5, following)) return false;" in io_sample
+    and "vec2 drift = point + vec2(48.0, -96.0) * (tick / 1024.0);" in io_sample
+    and "if (detail <= 0.0) { color = mean; return true; }" in io_sample
+    and "psx_io_lava_point(pid[i], s_static_fog_origin.offset, lava_uv[i])" in renderer
+    and "((visual_flags&2) && psx_io_lava_stretched(pid))" in renderer
+    and "psx_io_lava_partial_spike(xs,ys,pz,s_off_x,s_off_y," in renderer
+    and "if(!canonical)return;\n        cut_corners=0;\n        material=0;\n        if(!(visual_flags&2))visual_flags=1;" in renderer
+    and "const int source_corner = deferred || wrapped_io ? 0 : i;" in renderer
+    and "if (family == 1 && io_lava_palette(v_clut.y)) return 204;" in factory
+    and "const int io = s_level_material_record_mission == 9;" in thread
+    and "(io ? psx_io_lava_atlas_index(page, u, v) :" in thread,
+    "Io uses all five actual coherent lava phases in a continuous world mosaic, with cheap unresolved-distance sampling",
 )
 
 require(
@@ -119,23 +170,35 @@ require(
 )
 
 require(
-    '    "    float range = (1.0 + u_fade.w*abs(v_fade.y - u_fade_at.x)/u_fade_at.y)/(v_fade.x*u_fade_at.z);\\n"\n'
+    '    "    float old_z=1.0/(v_fade.x*u_fade_at.z);\\n"\n'
+    '    "    float range=(1.0+u_fade.w*abs(v_fade.y-u_fade_at.x)/u_fade_at.y)/(v_fade.x*u_fade_at.z);\\n"\n'
+    '    "    if(v_source_range_valid!=0){old_z=v_source_range.y/u_fade_at.z; range=(1.0+u_fade.w*abs(u_view_source.z*v_source_range.x/v_source_range.y)/u_fade_at.y)*old_z;}\\n"\n'
+    '    "    else if(camera_active()>0.5){vec3 ray=camera_pixel_ray(gl_FragCoord.xy); old_z*=ray.z; range=(1.0+u_fade.w*abs(u_view_source.z*ray.x/max(ray.z,0.0001))/u_fade_at.y)*old_z;}\\n"\n'
     '    "    float into = (range - u_fade.x)/(u_fade.y*float(rows));\\n"\n'
     '    "    float ramp = float(rows)*(into > 0.0 ? pow(min(into, 1.0), max(u_fade_power, 1.0)) : into);\\n"\n'
     '    "    level = clamp(ramp, 0.0, float(rows - 1));\\n"\n'
     '    "    past = clamp(ramp - float(rows - 1), 0.0, 1.0);\\n"\n'
     '    "    if (u_dissolve.y > 0.5) {\\n"\n'
-    '    "      dissolve = smoothstep(u_dissolve.x, u_dissolve.w, 1.0/(v_fade.x*u_fade_at.z));\\n"\n'
+    '    "      dissolve = smoothstep(u_dissolve.x, u_dissolve.w, old_z);\\n"\n'
     '    "      if (night) dissolve = max(dissolve, (u_clear.w-1.0)*smoothstep(0.0,1.0,past));\\n"\n'
     '    "    }\\n"\n'
     '    "    g_row = first + int(level);\\n"\n'
     in renderer
-    and '    "  int first = rows > 1 && v_fade.x > 0.0 && v_depth != 2 ? fade_first_row(rows) : -1;\\n"\n'
+    and '    "  int first = rows > 1 && v_fade.x > 0.0 && v_depth != 2 ? v_fade_first.x : -1;\\n"\n'
     '    "  if (first >= 0) {\\n"\n'
     in renderer
     and '    "  int rows = int(u_fade.z + 0.5); float level = -1.0, dissolve = 0.0, past = 0.0;\\n"\n' in renderer
     and '    "    if (u_fade_blocks[i].x == v_clut.x && v_clut.y >= u_fade_blocks[i].y && v_clut.y < u_fade_blocks[i].y + rows) return u_fade_blocks[i].y;\\n"\n'
     in renderer
+    and "fade_first_row(int rows)" in texture_vertex_shader
+    and "flat out ivec2 v_fade_first;" in texture_vertex_shader
+    and "fade_first_row(" not in texture_fragment_shader
+    and "flat in ivec2 v_fade_first;" in texture_fragment_shader
+    and '    "  v_fade_first.x = rows > 1 && v_depth != 2 ? fade_first_row(rows) : -1;\\n"\n' in renderer
+    and '    "  v_fade_first.y = (v_raw & 0x200000) != 0 && v_depth != 2 ? '
+    '(rows == 12 ? v_fade_first.x : fade_first_row(12)) : -1;\\n"\n'
+    in renderer
+    and '    "    int base = first >= 0 ? first : v_fade_first.y;\\n"\n' in renderer
     and "    publish_fade_blocks();\n" in arena
     and "    const uint32_t table = psx_mod_read_word(kDescriptors), count = psx_mod_read_word(kDescriptorCount);\n"
     in arena,
@@ -161,10 +224,12 @@ require(
     "with no fade is sampled from its own row as before",
 )
 require(
-    '    static const char fading[] = "  v_fade = (u_visual > 0.5 && abs(a_camz) > 16.0 && a_visual_flags > 1.5) ? vec2(1.0/abs(a_camz), a_pos.x) : vec2(-1.0, 0.0);\\n";\n'
+    '    static const char fading[] = "  v_fade = (u_visual > 0.5 && abs(a_camz) > 16.0 && a_visual_flags > 1.5) ? vec2(1.0/abs(a_camz*view_den), a_pos.x) : vec2(-1.0, 0.0);\\n"\n'
     in renderer
     and "depth_writing_shader(GEO_VS, 4, 0), *tex_vs = depth_writing_shader(TEX_VS, 12, 1);" in renderer
-    and '    "void main(){ v_uv = a_uv; v_col = a_col; v_fade = vec2(-1.0, 0.0);\\n"\n' in renderer,
+    and '    "void main(){ v_uv = a_uv; v_col = a_col; v_fade = vec2(-1.0, 0.0); v_source_range=vec2(0.0); v_source_range_valid=0;\\n"\n'
+    in renderer
+    and "v_source_range=vec2((source_x-u_view_source.x)*z/u_view_source.z,z);v_source_range_valid=1;" in renderer,
     "only the display mirror fades, and only the world's own triangles with a depth: the game's picture and a sprite keep the row the game chose",
 )
 require(
@@ -184,7 +249,7 @@ require(
     "the fade is off until it is switched on and the game has said its rows, and a textured batch is told its numbers with its own program bound",
 )
 require(
-    '            "  v_fade = (a_visual_flags > 1.5 && a_order > -0.9999 && a_order < 0.9999) ? vec2((1.0 - a_order)/32.0, a_visual_pos.x) : vec2(-1.0, 0.0);\\n"\n'
+    '            "  v_fade = (a_visual_flags > 1.5 && a_order > -0.9999 && a_order < 0.9999) ? vec2((1.0 - view_order)/32.0, a_visual_pos.x) : vec2(-1.0, 0.0);\\n"\n'
     in presenter
     and presenter.count(
         "smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, s_temp_fade_nearer);"
@@ -281,7 +346,7 @@ require(
     in renderer
     and "temporal_colour_without_depth" not in presenter
     and presenter.count("edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);") == 3
-    and "    if (t) smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, s_temp_fade_nearer);\n    if (t) {\n        edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);\n        night_terrain_uniform(u->clear, &s_night_between);\n    }\n"
+    and "    if(depth_first)temporal_gap_fade_upload(u,&gap_fade);\n    else if(t){\n        smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, s_temp_fade_nearer);\n        edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);\n        night_terrain_uniform(u->clear, &s_night_between);\n    }\n"
     in presenter
     and "    smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, s_temp_fade_nearer);\n    edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);\n"
     in presenter
@@ -306,7 +371,7 @@ require(
 )
 finish = (
     '    "  if (past > 0.0 && u_semipass < 2 && dst_factor == 0.0 && u_clear.w > 0.5 && u_fade_at.w < 0.5 &&\\n"\n'
-    '    "      all(lessThanEqual(abs(rgb - u_clear.rgb), vec3(1.5/31.0))))\\n"\n'
+    '    "      all(lessThanEqual(abs(rgb - u_clear.rgb), vec3(1.5/31.0)))) {\\n"\n'
     '    "    rgb = mix(rgb, u_clear.rgb, past);'
 )
 require(
@@ -317,6 +382,23 @@ require(
     "past the last fog row the smooth fade goes on into the frame's background, for an opaque texel whose last shade is "
     "within a step and a half of it: the level's palettes stop a five-bit step short of their fog, which left the bright "
     "edges of far shapes as faint lines. The UV view keeps its values",
+)
+require(
+    "if(u_sky_fog!=0 && u_cloud_motion.y>0. && u_visual>0.5 && u_fade_at.w<0.5 && u_clear.w>0.5 &&" in renderer
+    and "first>=0 && level>float(rows-2)" in renderer
+    and "v_sky_on==0 && v_semi==0 && u_semipass==0 && dst_factor==0.0" in renderer
+    and "u_visual_options.w>0.0 && u_visual_options.w!=3.0 && first>=0 && level>float(rows-2)" in renderer
+    and "u_visual_options.w!=3.0 && first>=0 && level>haze_start" in renderer
+    and "haze_start=u_cloud_haze.z>2.?max(0.,float(rows)-u_cloud_haze.z):float(rows-2);" in renderer
+    and "#define DEPTH_RESTORE_PASS 3.0f" in renderer
+    and "p_glUniform4f(u->options,0,0,s->tint,DEPTH_RESTORE_PASS);" in presenter
+    and "if ((u_visual_options.w == 2.0 || u_visual_options.w == 3.0) && past >= 1.0) discard;" in renderer
+    and "rgb=mix(rgb,cloud_fog_colour(u_clear.rgb),max(weight,dissolve));dissolve=0.;" in renderer
+    and renderer.index(finish)
+    < renderer.index("rgb=mix(rgb,cloud_fog_colour(u_clear.rgb),max(weight,dissolve));dissolve=0.;")
+    < renderer.index('"  if (dissolve > 0.0 && dst_factor == 0.0) {'),
+    "a successfully drawn dynamic backdrop gives the last fog rows of true opaque world faces the directional sky "
+    "colour without revealing other geometry in the destination or changing the depth-only path",
 )
 thread = read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc")
 require(
@@ -341,13 +423,13 @@ require(
 )
 require("    disruptor_contract(smooth_fade)\n" in cmake, "this contract must remain registered")
 
-night_draw = read("src/game/render/night_sky_gl.inc").partition("static void night_draw(")[2]
+night_draw = read("src/game/render/night_sky_gl.inc").partition("static int night_draw(")[2]
 require(
     "const GLboolean depth_clamp = sky == NIGHT_TERRAIN && glIsEnabled(PSXGL_DEPTH_CLAMP);" in night_draw
     and night_draw.count("if (depth_clamp) glDisable(PSXGL_DEPTH_CLAMP);") == 1
     and night_draw.count("if (depth_clamp) glEnable(PSXGL_DEPTH_CLAMP);") == 1
     and night_draw.index("glDisable(PSXGL_DEPTH_CLAMP)")
-    < night_draw.index("glDrawArrays(GL_TRIANGLES, 0, night->solid_count)")
+    < night_draw.index("glDrawArrays(GL_TRIANGLES, 0, frame.solid_count)")
     < night_draw.index("glEnable(PSXGL_DEPTH_CLAMP)"),
     "the Triton fog mesh must clip faces at the near plane and restore the guest renderer's depth clamp",
 )

@@ -92,7 +92,7 @@ rows = re.findall(ROW, options)
 keys = [key for _, key, _, _ in rows]
 constants = dict(re.findall(r"inline constexpr int (\w+) = (-?\d+);", read("src/game/settings/game_user_settings.h")))
 initial = {key: int(constants[value.split("::")[1]] if "::" in value else value) for _, key, _, value in rows}
-require(len(rows) == 90 and len(set(keys)) == 90, "the shared table must hold its 90 options, each key once")
+require(len(rows) == 94 and len(set(keys)) == 94, "the shared table must hold its 94 options, each key once")
 require(
     initial["disruptor.music_volume"] == initial["disruptor.sound_volume"] == 5,
     "the volumes start at their retail defaults",
@@ -106,12 +106,13 @@ require(initial["disruptor.hd_movies"] == 0, "the optional HD pack starts off")
 require(initial["disruptor.enhanced_skyboxes"] == 1, "the enhanced skyboxes stay on for existing and new profiles")
 require(initial["disruptor.mouse_wheel_switching"] == 1, "mouse wheel switching starts enabled")
 require(initial["disruptor.impact_indicator"] == 0, "the optional impact indicator starts off")
+require(initial["disruptor.camera_projection"] == 2, "Panini includes the real camera and correction at wide angles")
 bass_default = re.search(r"kDisruptorBassCutDefault = (\d+);", read("src/game/settings/game_user_settings.h"))
 require(
     bass_default is not None and initial["disruptor.bass_cut"] == int(bass_default.group(1)) == 1,
     "Bass starts at Reduced in the table the launcher and the menu show and in the cut a build applies at start",
 )
-placed = re.findall(r'^    \{"([\w.]+)", Page::\w+(?:, (?:"[\w -]+"|nullptr)(?:, [12])?)?\},$', table, re.MULTILINE)
+placed = re.findall(r'^    \{"([\w.]+)", Page::\w+(?:, (?:"[\w -]+"|nullptr)(?:, [123])?)?\},$', table, re.MULTILINE)
 require(
     sorted(placed) == sorted(keys)
     and not re.findall(ROW, table)
@@ -199,6 +200,7 @@ automatic_settings = {
     "disruptor.depth_sorted_world",
     "disruptor.high_precision_camera",
     "disruptor.smooth_fade",
+    "disruptor.camera_projection",
 }
 launcher_only = {"disruptor.hd_movies"}
 editable_keys = set(keys) - fixed_light_amounts - automatic_settings - launcher_only
@@ -232,8 +234,9 @@ require(
     "        PSXRecompV4::UserSettings us =\n            PSXRecompV4::load_user_settings(settings_path);\n"
     "#ifdef PSX_HAS_GAME_HOST\n        psx_game_settings_defaults(us);\n#endif\n        user_settings_has_renderer = us.has_renderer;\n"
     in main_cpp
-    and "    settings = disruptor::settings::with_defaults(settings);" in read("src/game/host.cpp")
-    and "    apply_saved_preferences(disruptor::settings::with_defaults(settings));"
+    and "    settings = disruptor::settings::with_defaults(settings, disruptor::settings::camera_replay_override());"
+    in read("src/game/host.cpp")
+    and "    apply_saved_preferences(disruptor::settings::with_defaults(settings, disruptor::settings::camera_replay_override()));"
     in read("src/game/ui/menu/preferences.cpp"),
     "the runtime and the menu must both run with the table's defaults where the file names none",
 )

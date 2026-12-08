@@ -39,22 +39,27 @@ inline void draw(ImDrawList* list, ImVec2 middle, int height, const Style& asked
     }
 }
 
+inline void draw_impact_ring(ImDrawList* list, ImVec2 at, float dot, const ImpactStyle& marker, float fade = 1.0f) {
+    const float ring = std::max(2.0f, dot * 1.15f), thickness = std::max(1.0f, dot * 0.45f);
+    const auto colour = fill(marker);
+    const int alpha = static_cast<int>(colour.a * fade);
+    list->AddCircle(at, ring, IM_COL32(0, 0, 0, alpha * 2 / 3), 0, thickness + 1.0f);
+    list->AddCircle(at, ring, IM_COL32(colour.r, colour.g, colour.b, alpha), 0, thickness);
+}
+
 inline void draw_impact(ImDrawList* list, ImVec2 middle, int width, int height,
-                        const Style& asked, const Impact& impact) {
+                        const Style& asked, const ImpactStyle& marker, const Impact& impact) {
     if (!impact.visible) return;
     const Style style = clamped(asked);
-    const float dot = radius(height, style.size), ring = std::max(2.0f, dot * 1.15f);
+    const float dot = radius(height, style.size), marker_dot = radius(height, marker.size);
+    const float ring = std::max(2.0f, marker_dot * 1.15f);
     const float extent = style.shape == static_cast<int>(Shape::plus) ? 4.0f * dot :
                          style.shape == static_cast<int>(Shape::ring) ? 2.5f * dot : dot;
     const ImVec2 offset(impact.x * height, impact.y * height);
     if (std::hypot(offset.x, offset.y) <= extent + ring + 1.0f) return;
     const ImVec2 at(middle.x + offset.x, middle.y + offset.y);
     if (at.x - ring < 0.0f || at.x + ring >= width || at.y - ring < 0.0f || at.y + ring >= height) return;
-    const auto colour = fill(style);
-    const int alpha = colour.a * 3 / 5;
-    const float thickness = std::max(1.0f, dot * 0.45f);
-    list->AddCircle(at, ring, IM_COL32(0, 0, 0, alpha * 2 / 3), 0, thickness + 1.0f);
-    list->AddCircle(at, ring, IM_COL32(colour.r, colour.g, colour.b, alpha), 0, thickness);
+    draw_impact_ring(list, at, marker_dot, marker);
 }
 
 }  // namespace disruptor::crosshair

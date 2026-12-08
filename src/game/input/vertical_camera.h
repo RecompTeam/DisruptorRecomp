@@ -18,6 +18,9 @@ void disruptor_vertical_camera_set_requested_pitch(double pitch_units);
 void disruptor_vertical_camera_recenter(void);
 void disruptor_field_of_view_set(int percent);
 int disruptor_field_of_view_get(void);
+void disruptor_camera_projection_set(int mode);
+int disruptor_camera_projection_get(void);
+int disruptor_camera_source_rows(int32_t *top, int32_t *bottom);
 /* Shots go where the view looks even when the game picked a target to raise them to. */
 void disruptor_vertical_camera_set_free_aim(int free_aim);
 

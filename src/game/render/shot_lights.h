@@ -23,6 +23,12 @@ struct Light {
     float hit;
 };
 
+struct Appearance {
+    uint32_t description = 0u, key = 0u;
+    uint32_t kind = kNoKind, stage = 0u;
+    float gain = 1.0f;
+};
+
 inline constexpr Light kLights[] = {
     {0x746B8DC4u, 10.0f, 4.0f}, /* the robot's bolt: kind 4 on mission 9 (capsule 1792805320) and at level byte 4 (1792808933) */
     {0x2CCAD423u, 8.0f, 1.0f}, /* the green enemy bolt in capsule 1795906032 */
@@ -43,19 +49,28 @@ uint32_t description_key(const Memory &memory, uint32_t description) {
 
 /* 0 for a direct hit on the player, 1 for what the picture gives. */
 template <class Memory>
-float gain(const Memory &memory, uint32_t record) {
-    if (!in_ram(record, kStageByte + 1u)) return 1.0f;
-    const uint32_t kind = memory.byte(record + kKindByte) & 0xFFu;
-    if (kind == kNoKind) return 1.0f;
-    const uint32_t description = memory.word(kKinds + 4u * kind);
-    if (!in_ram(description, kKeyFrom + kKeyBytes)) return 1.0f;
-    const uint32_t stage = memory.byte(record + kStageByte) & 0xFFu;
+Appearance appearance(const Memory &memory, uint32_t record) {
+    Appearance result;
+    if (!in_ram(record, kStageByte + 1u)) return result;
+    result.kind = memory.byte(record + kKindByte) & 0xFFu;
+    if (result.kind == kNoKind) return result;
+    result.description = memory.word(kKinds + 4u * result.kind);
+    if (!in_ram(result.description, kKeyFrom + kKeyBytes)) return result;
+    result.stage = memory.byte(record + kStageByte) & 0xFFu;
     /* Enemy shots only enter stage 1 on collision result 6. Result 5 also sets it for player shots hitting an actor. */
-    if (kind < kFirstPlayerKind && stage == kPlayerImpactStage) return 0.0f;
-    const uint32_t key = description_key(memory, description);
+    if (result.kind < kFirstPlayerKind && result.stage == kPlayerImpactStage) {
+        result.gain = 0.0f;
+        return result;
+    }
+    result.key = description_key(memory, result.description);
     for (const Light &light : kLights)
-        if (light.key == key) return stage == 0u ? light.flying : light.hit;
-    return 1.0f;
+        if (light.key == result.key) result.gain = result.stage == 0u ? light.flying : light.hit;
+    return result;
+}
+
+template <class Memory>
+float gain(const Memory &memory, uint32_t record) {
+    return appearance(memory, record).gain;
 }
 
 } // namespace disruptor::shot_lights

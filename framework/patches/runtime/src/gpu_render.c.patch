@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu_render.c b/runtime/src/gpu_render.c
-index e1fbe0f34a0755a07c6afc740dbae278042a517e..3b3021165b86e3574b6a4ac753e3c1339058ee19 100644
+index e1fbe0f34a0755a07c6afc740dbae278042a517e..e3b27747d37192adae747b0e15db3630250833e9 100644
 --- a/runtime/src/gpu_render.c
 +++ b/runtime/src/gpu_render.c
 @@ -11,6 +11,7 @@
@@ -109,8 +109,8 @@ index e1fbe0f34a0755a07c6afc740dbae278042a517e..3b3021165b86e3574b6a4ac753e3c133
      if (g_b->wide_clear_margins)
          g_b->wide_clear_margins(base_x, y, h, color, sides);
  }
-+void gr_wide_copy_frame(int src_base_x, int src_y, int dst_base_x, int dst_y, int h) {
-+    if (g_b->wide_copy_frame) g_b->wide_copy_frame(src_base_x, src_y, dst_base_x, dst_y, h);
++int gr_wide_copy_frame(int src_base_x, int src_y, int dst_base_x, int dst_y, int h) {
++    return g_b->wide_copy_frame ? g_b->wide_copy_frame(src_base_x, src_y, dst_base_x, dst_y, h) : 0;
 +}
 +void gr_wide_copy_rows(int base_x, int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
 +    if (g_b->wide_copy_rows) g_b->wide_copy_rows(base_x, src_x, src_y, dst_x, dst_y, w, h);

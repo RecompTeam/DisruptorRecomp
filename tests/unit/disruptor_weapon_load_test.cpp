@@ -77,6 +77,29 @@ int main() {
     put_word(0x80071714u, 0x8006014Cu);
     require(!disruptor::unarmed(), "a player record present is judged by its hands, not by this rule");
 
+    mission_six_start();
+    put_byte(0x80071324u, 2u);
+    require(!disruptor::unarmed(), "an unrelated mission's transient load does not admit a weaponless camera");
+    put_byte(0x80071354u, 6u);
+    put_byte(0x80071518u, 6u);
+    require(disruptor::unarmed(), "Mars's actual psionic load keeps the weaponless world camera active");
+    put_byte(0x80071324u, 3u);
+    require(disruptor::unarmed(), "Mars's psionic list opening preserves its camera");
+    put_word(0x800770FCu, 1u);
+    require(!disruptor::unarmed(), "Mars no longer uses the weaponless rule after a weapon pickup");
+    mission_six_start();
+    put_byte(0x80071324u, 2u);
+    put_byte(0x80071354u, 11u);
+    put_byte(0x80071518u, 12u);
+    require(disruptor::unarmed(), "Dream's actual psionic load keeps the weaponless world camera active");
+    put_byte(0x80071324u, 3u);
+    require(disruptor::unarmed(), "Dream keeps the same camera during the one-frame psionic list opening");
+    put_byte(0x80071518u, 11u);
+    require(!disruptor::unarmed(), "a mismatched loaded level does not admit a Dream load");
+    put_byte(0x80071518u, 12u);
+    put_word(0x800770FCu, 1u);
+    require(!disruptor::unarmed(), "owning a physical weapon still rejects the weaponless rule in Dream");
+
     std::puts("weapon_load: ok");
     return 0;
 }

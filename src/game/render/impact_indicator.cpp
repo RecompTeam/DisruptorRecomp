@@ -5,6 +5,7 @@
 #include "game/render/impact_geometry.h"
 #include "game_host.h"
 #include "gte_pose.h"
+#include "gpu.h"
 #include "mod_plugins.h"
 
 #include <algorithm>
@@ -35,7 +36,10 @@ struct Frame {
     GteCameraPose camera{};
     bool seen = false, hit = false;
     int top = -1, bottom = -1;
+    int32_t lift_height = 0;
     double nearest = 0.0, yaw = 0.0;
+    int projection = PSX_CAMERA_LEGACY;
+    double half_width = 160.0;
 };
 
 struct DrawBand {
@@ -158,6 +162,8 @@ void begin_pose(uint32_t sequence, int top) {
     Frame& frame = g_frames[sequence & 7u];
     frame = {};
     frame.sequence = sequence;
+    frame.projection = gpu_geometry_correction_enabled() ? disruptor_camera_projection_get() : PSX_CAMERA_LEGACY;
+    frame.half_width = std::max(320, ws_nw_present_width()) * 0.5;
     if (top >= 0 && top <= 512 - 240) { frame.top = top; frame.bottom = top + 239; }
     const auto ray = sequence && frame.top >= 0 ? weapon_ray() : std::nullopt;
     if (ray) { frame.ray = *ray; frame.nearest = ray->reach; }
@@ -165,6 +171,15 @@ void begin_pose(uint32_t sequence, int top) {
     psx_game_impact_active = std::any_of(g_frames.begin(), g_frames.end(), [](const Frame& candidate) {
         return candidate.sequence && g_latest - candidate.sequence <= kPoseAge && candidate.ray.reach > 0.0;
     });
+}
+
+void lift_camera_shift(uint32_t sequence, int32_t height_delta) {
+    if (!g_enabled || !sequence) return;
+    Frame& frame = g_frames[sequence & 7u];
+    if (frame.sequence != sequence || frame.seen || frame.ray.reach <= 0.0) return;
+    // The lift's drawn camera and the predicted shot must share the same half step.
+    frame.ray.origin[1] -= 8.0 * (static_cast<double>(height_delta) - frame.lift_height);
+    frame.lift_height = height_delta;
 }
 
 crosshair::Impact shown(int display_y) {
@@ -177,7 +192,7 @@ crosshair::Impact shown(int display_y) {
         if (!best || frame.draw_order > best->draw_order) best = &frame;
     }
     if (!best || g_latest - best->sequence > kPoseAge || !best->seen || !best->hit) return {};
-    const auto offset = project(point(best->ray, best->nearest), best->camera, best->yaw);
+    const auto offset = project(point(best->ray, best->nearest), best->camera, best->yaw, best->projection, best->half_width);
     if (!offset) return {};
     return {static_cast<float>(offset->x), static_cast<float>(offset->y), true};
 }

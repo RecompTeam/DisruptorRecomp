@@ -51,6 +51,26 @@ void test_the_lists_match_the_settings_names() {
            "the drawn shapes and colours are as many as settings.toml names");
 }
 
+void test_the_impact_style_is_an_independent_part_of_the_snapshot() {
+    const Style centre{2, kLargest, 4, kOpaque};
+    const ImpactStyle marker{kSmallest, 2, kImpactFaintest};
+    const auto word = packed(centre, {.125f, -.25f, true}, marker);
+    const auto moved = with_impact(word, {-.125f, .25f, true});
+    const auto restored = unpacked(moved);
+    const auto secondary = unpacked_impact_style(moved);
+    const auto position = unpacked_impact(moved);
+    expect(restored.shape == centre.shape && restored.size == centre.size && restored.colour == centre.colour &&
+               restored.opacity == centre.opacity && secondary.size == marker.size && secondary.colour == marker.colour &&
+               secondary.opacity == marker.opacity && position.visible && position.x == -.125f && position.y == .25f,
+           "moving the impact position preserves both independently configured styles in the atomic word");
+    expect(with_impact(0, {.125f, .25f, true}) == 0 && !unpacked_impact(with_impact(word, {})).visible,
+           "an inactive crosshair stays inactive and removing an impact clears only its position");
+    expect(fill(ImpactStyle{}).a == fill(Style{}).a * 3 / 5 &&
+               ImpactStyle{}.size == PSXRecompV4::kDisruptorImpactSizeDefault &&
+               ImpactStyle{}.opacity == PSXRecompV4::kDisruptorImpactOpacityDefault,
+           "the new defaults preserve the old default marker appearance");
+}
+
 }  // namespace
 
 int main() {
@@ -58,6 +78,7 @@ int main() {
     test_the_colour_and_its_rim();
     test_a_hand_edited_style_falls_back();
     test_the_lists_match_the_settings_names();
+    test_the_impact_style_is_an_independent_part_of_the_snapshot();
     if (g_failures) return 1;
     std::cout << "Disruptor crosshair tests passed\n";
     return 0;

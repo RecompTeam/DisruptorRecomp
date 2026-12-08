@@ -83,6 +83,9 @@ extern "C" int disruptor_mouse_vertical_look_enabled(void) { return 1; }
 extern "C" int disruptor_mouse_auto_aim(void) { return auto_aim; }
 extern "C" int disruptor_vertical_camera_input_allowed(void) { return 1; }
 extern "C" double disruptor_vertical_camera_requested_slope(void) { return slope; }
+extern "C" int disruptor_camera_projection_get(void) { return PSX_CAMERA_LEGACY; }
+extern "C" int ws_nw_present_width(void) { return 320; }
+extern "C" int gpu_geometry_correction_enabled(void) { return 1; }
 extern "C" void gpu_get_display_info(GpuDisplayInfo* info) { *info = display; }
 extern "C" int gte_pose_get(uint32_t sequence, GteCameraPose* pose) {
     if (sequence != camera.sequence) return 0;
@@ -302,6 +305,30 @@ int main() {
         psx_game_impact_begin_band(0);
         expect(!shown(0).visible, "switching to any other direct band ends the preceding association, even outside the frame");
     }
+
+    reset();
+    seed();
+    camera.sequence = 1;
+    begin_pose(1, 0);
+    wall(1, 2048);
+    const auto stationary = shown(0);
+    camera.sequence = 2;
+    camera.offset[1] -= 32;
+    begin_pose(2, 0);
+    lift_camera_shift(42, 100);
+    lift_camera_shift(2, 4);
+    lift_camera_shift(2, 4);
+    wall(2, 2048);
+    const auto lifted = shown(0);
+    expect(stationary.visible && lifted.visible && std::abs(stationary.x - lifted.x) < .0001 &&
+           std::abs(stationary.y - lifted.y) < .0001,
+           "a lift's presentation half step moves the predicted shot with the camera exactly once");
+    camera.sequence = 3;
+    camera.offset[1] += 32;
+    begin_pose(3, 0);
+    wall(3, 2048);
+    expect(shown(0).visible && std::abs(shown(0).y - stationary.y) < .0001,
+           "the unshifted next pose never inherits a lift's previous correction");
 
     set_enabled(false);
     reads = 0;

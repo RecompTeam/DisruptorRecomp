@@ -213,7 +213,7 @@ require(
     in underlay,
     "a departed face with a held corner must go under the current world only: its depth there is not the face's",
 )
-prepare = body(mesh, "static inline int gpu_temporal_mesh_prepare_scene(")
+prepare = body(mesh, "static inline int gpu_temporal_mesh_prepare_scene_with_pose(")
 require(
     "            start.w[vertex] = 0.0f;\n"
     "            if (prev[triangle].depth[vertex] == 0.0f) { to.w[vertex] = 0.0f; continue; }\n"

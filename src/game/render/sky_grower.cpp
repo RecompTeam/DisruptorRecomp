@@ -101,8 +101,15 @@ void disruptor::sky_grower::look(const sky::Cells &cells, uint32_t clut_x, uint3
                 g_revision = revision;
                 const disruptor::sky_look::Look look = disruptor::sky_look::look(picture.hash);
                 gpu_sky_look(look.size_per_mille, static_cast<int>(look.sampling));
-                gpu_sky_extension(0, 0, 0, nullptr);
                 const int32_t rows = disruptor::sky_look::grown_rows(look, extension::kRows);
+                if (picture.hash == disruptor::sky_art::kJupiterPanoramaHash) {
+                    /* The foreground and gas atmosphere must become visible together. */
+                    if (auto art = disruptor::sky_art::find(picture, rows)) {
+                        gpu_sky_extension(art->width, art->rows, art->band, art->indices.data());
+                        return;
+                    }
+                }
+                gpu_sky_extension(0, 0, 0, nullptr);
                 g_grower.ask({revision, std::move(picture), palette, rows});
             }
         }

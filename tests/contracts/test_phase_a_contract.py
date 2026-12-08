@@ -126,17 +126,66 @@ def main() -> int:
         "horizon changes must keep the tilt's fraction and flush through yaw state",
     )
     presentation_update = function_body(gpu, "geometry_camera_presentation_update")
+    presentation_apply = function_body(gpu, "geometry_camera_presentation_apply")
     require(
         "s_geometry_camera_projection_center_y" in presentation_update
-        and "gr_set_presentation_yaw" in presentation_update
-        and "draw_offset_y" not in presentation_update,
-        "yaw must share the display-relative effective projection horizon",
+        and "psx_camera_frame_request(&s_geometry_camera_frame, pose)" in presentation_update
+        and "s_geometry_camera_frame.draw.centre_y" in presentation_apply
+        and "gr_set_presentation_yaw" in presentation_apply
+        and "draw_offset_y" not in presentation_apply
+        and "psx_camera_frame_select(&s_geometry_camera_frame, base, (int)draw_area_top)"
+        in function_body(gpu, "geometry_camera_wide_target")
+        and "psx_camera_frame_store(&s_geometry_camera_frame, (int)dst_x, (int)dst_y, s_geometry_camera_frame.next);"
+        in function_body(gpu, "gp0_exec_fill_rect"),
+        "all linked lists composing one framebuffer band use the camera captured at its full clear",
+    )
+    require(
+        "psx_camera_is_frame_band((int)dst_y, (int)height)" in function_body(gpu, "gp0_exec_fill_rect")
+        and "psx_camera_is_frame_band(y, h)" in function_body(gl, "glb_wide_clear_view"),
+        "both sides register the full-height mirror clear even if the guest filled a narrower rectangle",
+    )
+    clear = function_body(gl, "glb_wide_clear_view")
+    require(
+        clear.index("wide_view_forget_base(base_x, y, h);")
+        < clear.index("if (!s_raster_ok || s_ws_ablate == 1) return;")
+        and clear.index("const int cleared = !full_band || wide_transfer_succeeded();")
+        < clear.index("psx_camera_present_store(s_wide_view[surface]")
+        and "!psx_camera_present_contains(wide_view_pose(fbo, disp_y), disp_y, disp_h)" in gl,
+        "the render thread publishes a camera only after the mirror clear succeeds, or presents canonical pixels instead",
+    )
+    require(
+        "psx_camera_frame_forget(&s_geometry_camera_frame, (int)dst_x, (int)dst_y, (int)height);"
+        in function_body(gpu, "gp0_exec_fill_rect")
+        and "psx_camera_present_forget(s_wide_view[i], y, h);" in function_body(gl, "wide_view_forget_base")
+        and "psx_camera_present_note_projection(s_wide_view[i], sy, sh, s_off_y);"
+        in function_body(gl, "wide_depth_begin"),
+        "whole-surface clears retire every overwritten band and the drawing origin must remain consistent for depth",
+    )
+    capture = function_body(
+        gl[gl.index("static int interp_capture(GLuint fbo, int x, int y, int w, int h,") :], "interp_capture"
+    )
+    require(
+        "if (!psx_camera_present_covers(view, y, h)) return 0;" in function_body(gl, "ssao_present")
+        and "const int known_view = psx_camera_present_covers(view, y, h);" in capture
+        and "source_path == GL_PRES_WIDE && s_interp_blend_mode == 2 && !known_view" in capture
+        and "s_geometry_correction && known_view;" in capture,
+        "unknown or incomplete camera bindings must fall back without depth-based shading or temporal geometry",
+    )
+    bbox = function_body(gpu, "draw_area_out_bbox")
+    require(
+        "psx_camera_source_rows(bounds,center_y,focal_y" in presentation_apply
+        and "s_geometry_camera_present_factor" in presentation_apply
+        and "if(!outside || s_geometry_camera_present_factor>=1.0)return outside;" in bbox
+        and "geometry_diag_presentation_live()" in bbox
+        and "gte_precision_load_word(addr,word" in bbox
+        and "psx_ws_prim_is_tagged()" in bbox,
+        "only a proven world polygon outside the old draw area can enter the rotated source frustum",
     )
     uniforms = function_body(gl, "geometry_visual_uniforms")
     require(
         "s_off_y + s_yaw_center_y_relative" in uniforms, "each flushed GL batch must use its active framebuffer horizon"
     )
-    yaw_backend = function_body(gl, "glb_set_presentation_yaw")
+    yaw_backend = function_body(gl, "glb_set_presentation_view")
     require(
         "full_turn <= 0.0" in yaw_backend and "s_yaw_cos = 1.0f" in yaw_backend,
         "invalid yaw periods must produce an identity, not NaN",
@@ -145,6 +194,13 @@ def main() -> int:
     require(
         "gr_set_draw_offset(draw_offset_x, draw_offset_y)" in snapshot,
         "savestate restore must resynchronize the renderer's Y horizon",
+    )
+    require(
+        "psx_camera_frame_reset(&s_geometry_camera_frame);" in snapshot
+        and "gl_renderer_invalidate_camera_bands();" in snapshot
+        and "gl_renderer_invalidate_camera_bands();" in function_body(gpu, "geometry_camera_wide_configure")
+        and "memset(s_wide_view, 0, sizeof s_wide_view);" in function_body(gl, "gl_renderer_invalidate_camera_bands"),
+        "snapshot loads and lens surface changes invalidate both sets of frame bindings",
     )
     reset = function_body(gpu, "gpu_reset_state")
     require(

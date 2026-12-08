@@ -24,6 +24,7 @@ typedef struct GpuTemporalTriangle {
     int sprite; /* a CPU-projected billboard: one depth, no model */
     /* Nonzero: x and y are numerators over this weight. Zero: a plain screen position. */
     float w[3];
+    uint32_t near_shared; /* on a from triangle: signed-w corners also owned by the ordinary mesh */
     uint64_t model_material;
 } GpuTemporalTriangle;
 

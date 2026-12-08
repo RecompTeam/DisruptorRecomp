@@ -48,6 +48,10 @@ gpu = read("psxrecomp/runtime/src/gpu.c")
 ddgi = read("psxrecomp/runtime/src/gpu_ddgi.c.inc")
 scene = read("psxrecomp/runtime/src/gpu_ddgi_scene.c.inc")
 presenter = read("psxrecomp/runtime/src/gpu_gl_ddgi.c.inc")
+renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
+thread = read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc")
+temporal = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
+blast_shader = read("src/game/render/blast_animation_glsl.h")
 
 require(
     "    disruptor_unit_test(disruptor_shot_lights tests/unit/disruptor_shot_lights_test.cpp" in cmake
@@ -60,17 +64,59 @@ require(
     and "inline constexpr uint32_t kNoKind = 255u;" in rules
     and "inline constexpr uint32_t kStageByte = 29u;" in rules
     and "constexpr uint8_t kShotRecordGpr = 19u;" in depth
-    and "disruptor::shot_lights::gain(CpuMemory{*cpu}, cpu->gpr[kShotRecordGpr])" in depth
-    and "if (gain != 1.0f) gpu_temporal_light_sprite(packet, gain);" in depth,
+    and "const auto shot = disruptor::shot_lights::appearance(memory, record);" in depth
+    and "if (shot.gain != 1.0f) gpu_temporal_light_sprite(packet, shot.gain);" in depth
+    and (
+        "gpu_temporal_blast_sprite(packet, "
+        "{visual->phase.next, visual->phase.previous, visual->phase.fade_ticks, tick}, visual->light);"
+    )
+    in depth,
     "the effect funnel's packet reads the shot's kind and description where the draw holds them",
 )
 require(
     "if (t && t->stamp == (uint32_t)s_frame_count && gain >= 0.0f) t->light = gain;" in gpu
     and "    t->light = 1.0f;\n" in gpu
     and "card->light = tag->light;" in ddgi
+    and "if (!turned && tag->effect)" in ddgi
+    and "if (blast->animation.next) card->light *= blast->light;" in ddgi
     and "if (card->light <= 0.0f || (card->flags & 12)" in scene
     and "* area * card->light;" in scene,
     "the gain goes with the sprite's tag to its card and into its lamp's power, which sets the reach too",
+)
+require(
+    "temporal_blast_slot(t)->animation.next = 0;" in gpu
+    and "*temporal_blast_slot(t) = (TemporalBlast){animation, light};" in gpu
+    and "s_blast_draw = temporal_blast_slot(noted)->animation;" in gpu
+    and "s_blast_draw.next += mirrored;" in gpu
+    and "s_blast_draw.previous += mirrored;" in gpu
+    and "if (s_blast_draw.next) s_blast_draw.next = 0;" in gpu
+    and "s_rthx_blast = (GpuBlastAnimation){0};" in thread
+    and "(GpuBlastAnimation){(uint32_t)v[11], (uint32_t)v[12], (uint32_t)v[13], (uint32_t)v[14]}" in thread
+    and "(GpuBlastAnimation){(uint32_t)v[13], (uint32_t)v[14], (uint32_t)v[15], (uint32_t)v[16]}" in thread
+    and "v_material_animation = u_visual > 0.5 ? a_material_animation : vec2(0.0);" in renderer,
+    "only the marked sprite carries the phase through mirrored sampling and the render thread, never into guest VRAM",
+)
+require(
+    "if (blast.next) temporal_note_blast_tick(blast.tick);" in renderer
+    and "return elapsed <= 2u ? (int)elapsed : 0;" in temporal
+    and "p_glUniform1f(s_temp_uBlastBefore,(1.0f-alpha)*blast_ticks)" in temporal
+    and "p_glUniform1f(s_temp_uBlastBefore,-alpha*blast_ticks)" in temporal
+    and "float elapsed=float(2*(hold-counter)+((next>>23)&1))-before;" in blast_shader
+    and "rgb=mix(current,other,amount)*fade; stp=1;" in blast_shader,
+    "native and intermediate pictures use the same game timer, including the previous art at a frame boundary",
+)
+require(
+    "#define GPU_EFFECT_DRAIN_FILTER 0x800000u" in read("psxrecomp/runtime/include/gpu.h")
+    and "animation.previous > 0xffffffu" in gpu
+    and "const bool drain = disruptor::drain_animation::known(shot.key);" in depth
+    and "visual->phase.previous | GPU_EFFECT_DRAIN_FILTER" in depth
+    and "g_drain_animation = {};" in depth
+    and "bool drain=(previous&8388608)!=0;" in blast_shader
+    and "if(!smooth_sampling && (g_filter&15)==0)" in blast_shader
+    and "if(!drain && amount==0. && fade==1.)return -1;" in blast_shader
+    and "blast_emission(uv,location,false,drain,valid)" in blast_shader
+    and "drain-energy.png" not in cmake,
+    "Drain resamples only its own original art and uses the same mirrored frame locations and lighting as Blast",
 )
 require(
     "    ddgi_scene_dynamic_lamps(list, &camera, eye, scene);\n    ddgi_scene_muzzles(list, eye, scene);" in scene

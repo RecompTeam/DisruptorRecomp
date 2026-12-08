@@ -20,6 +20,7 @@
 #include "game/render/far_rendering.h"
 
 #include "game/guest.h"
+#include "game/render/blast_wave.h"
 #include "game/render/ice_winding.h"
 #include "game/render/marked_corners.h"
 #include "game/render/misplaced_riser.h"
@@ -33,6 +34,9 @@
 #include "func_override.h"
 #include "game/session/weapon_load.h"
 #include "gpu.h"
+#include "gte_precision.h"
+#include "gpu_near_face.h"
+#include "game/input/vertical_camera.h"
 #include "gpu_ws_tag_match.h"
 #include "lockstep.h"
 #include "mod_plugins.h"
@@ -56,6 +60,7 @@
 /* render_arena.cpp: the renderer's two fades take the distances drawn with. */
 extern "C" void disruptor_render_arena_publish_fades(void);
 extern "C" int disruptor_render_arena_relocated(void);
+extern "C" uint32_t disruptor_render_arena_visible_list(void);
 extern "C" int gl_renderer_smooth_fade(void);
 
 namespace {
@@ -66,6 +71,8 @@ constexpr uint8_t kConsole02Sector = 0xE5u;
 constexpr uint32_t kDrawSector = 0x80046134u;  /* $a1: the span's left at +12, its right at +16, words */
 constexpr uint32_t kRendererRestore = 0x8004279Cu;
 constexpr uint32_t kRendererRestoreOpcode = 0x8FBF016Cu;
+constexpr uint32_t kLightGuard = 0x80046370u;
+constexpr uint32_t kLightGuardOpcode = 0x21EEFD00u;
 constexpr uint32_t kSharedSides = 0x80046C18u;  /* at the sides a face's corners share, t0..t3 the corner records */
 constexpr uint32_t kSharedSidesOpcode = 0x3021003Fu;
 constexpr uint32_t kSpanLeft = 0x1F80004Cu;
@@ -76,6 +83,14 @@ constexpr uint32_t kQuarterCorner0Uv = 0x80047AD0u;  /* a quarter's last texture
 constexpr uint32_t kQuarterCorner1Uv = 0x80047B90u;
 constexpr uint32_t kQuarterCorner3Uv = 0x80047D18u;
 constexpr uint32_t kQuarterUvOpcode = 0xAF290030u;
+constexpr uint32_t kQuarterSidesOpcode = 0x3108003Fu;
+struct QuarterSideSite { uint32_t pc; std::array<uint32_t, 4> offsets; };
+constexpr QuarterSideSite kQuarterSideSites[] = {
+    {0x80047A50u, {0x80u, 0xA0u, 0xC0u, 0xB8u}},
+    {0x80047B10u, {0xA0u, 0x88u, 0xA8u, 0xC0u}},
+    {0x80047BD0u, {0xC0u, 0xA8u, 0x90u, 0xB0u}},
+    {0x80047C94u, {0xB8u, 0xC0u, 0xB0u, 0x98u}},
+};
 
 constexpr uint32_t kFarDistance = 0x800715ECu;
 constexpr uint32_t kFadeStart = 0x800715E0u;
@@ -104,6 +119,8 @@ constexpr uint32_t kAfterVisibleLoop = 0x800411D8u;
 constexpr uint32_t kAfterVisibleLoopOpcode = 0x8F8301D4u;
 constexpr uint32_t kVisibleSpanBase = 0x80079D18u;
 constexpr uint32_t kVisibleSpanStride = 8u;
+constexpr uint32_t kRetailVisibleRooms = 48u; /* 0x80079E98 is the next guest table. */
+constexpr uint32_t kExtendedVisibleRooms = disruptor::sector_reach::kNoSector;
 constexpr uint32_t kVisibleEnd = 0x800717CCu; /* $gp + 0x680 */
 constexpr uint32_t kRoomObjects = 0x8003B78Cu;     /* the visible loop's first call after a room's mesh */
 
@@ -333,15 +350,23 @@ SessionDiagnostics g_diagnostics;
 disruptor::sector_reach::Walk g_walk;
 disruptor::portal_reach::Spans g_spans;
 disruptor::portal_reach::Sight g_sight;
+disruptor::portal_reach::PresentationSight g_projected_sight;
+uint32_t g_visible_span_base = kVisibleSpanBase;
+bool g_visible_reference_complete = false;
+bool g_bounded_visible_walk = false;
 /* The faces of the room being drawn that only the wider walk admits: a room the game's own walk does not list, or a face
  * its own span drops. Set and read on the emulation thread, at a room's mesh and at each face. */
 struct FaceRule {
     bool active = false, whole = false;
     int32_t left = 0, right = 0;
     uint32_t triton_arch = 0u;
+    disruptor::portal_reach::Span band = disruptor::portal_reach::kWholeFace;
+    bool inner = false;
+    bool projected_guard = false;
 };
 FaceRule g_face_rule;
 uint32_t g_admitted_from = 0u;
+bool g_admitted_projected = false;
 disruptor::portal_reach::Span g_admitted_band = disruptor::portal_reach::kWholeFace;
 disruptor::portal_reach::Objects g_objects;
 disruptor::portal_reach::Beside g_beside;
@@ -503,6 +528,7 @@ void repair_mesh_words(CPUState *cpu, uint32_t mesh, const std::array<MeshWordRe
 
 constexpr uint32_t kTrainingAlcoveMesh = 0x1034FFu;
 constexpr uint32_t kTrainingOppositeAlcoveMesh = 0x23400u;
+constexpr uint32_t kIoRailingMesh = 0x1480Au;
 
 void repair_training_alcove(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest, uint32_t header) {
     if (guest.byte(0x80071354u) != 1u || guest.byte(0x80071518u) != 1u) return;
@@ -643,11 +669,48 @@ void repair_fortress_door_jamb(CPUState *cpu, uint32_t mesh, const disruptor::Gu
     cpu->write_word(mesh + face + 4u, original_flags | disruptor::quad_visibility::kTwoSided);
 }
 
+void repair_io_railing(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
+    constexpr uint32_t top = 0xF80u, bottom = 0xF88u, material_mask = 1023u << 2;
+    constexpr uint32_t original_top = 0x368B242Cu, original_bottom = 0x48D2342Cu;
+    constexpr uint32_t top_material = 232u, bottom_material = 234u, wrong_material = 267u;
+    if (!valid_main_ram_pointer(mesh, bottom + 7u) ||
+        (cpu->read_word(mesh + top) != original_top && cpu->read_word(mesh + bottom) != original_bottom) ||
+        guest.byte(0x80071354u) != 8u || guest.byte(0x80071518u) != 9u) return;
+    const uint32_t room = guest.word(disruptor::sector_reach::kSectors + 4u * 77u);
+    const uint32_t textures = guest.word(0x8007162Cu);
+    if ((room & 3u) || (textures & 3u) || !valid_main_ram_pointer(room, 35u) ||
+        guest.word(room + 16u) != mesh || guest.word(room + 24u) != 10240u ||
+        guest.word(room + 28u) != 7096u || guest.word(room + 32u) != 5760u ||
+        cpu->read_word(mesh + 4u) != 0x30u ||
+        cpu->read_word(mesh + 0x260u) != 0xEE4FFu || cpu->read_word(mesh + 0x264u) != 0x1A8u ||
+        cpu->read_word(mesh + 0xF70u) != 0x519493A4u || cpu->read_word(mesh + 0xF74u) != 0x48D47200u ||
+        cpu->read_word(mesh + 0xF78u) != 0x4A8DA39Cu || cpu->read_word(mesh + 0xF7Cu) != 0x52546200u ||
+        cpu->read_word(mesh + top + 4u) != 0x47949200u || cpu->read_word(mesh + bottom + 4u) != 0x47949100u ||
+        guest.word(0x800717B4u) <= wrong_material || !valid_main_ram_pointer(textures, 8u * wrong_material + 7u) ||
+        guest.word(textures + 8u * top_material) != 0x48146020u ||
+        guest.word(textures + 8u * top_material + 4u) != 0x0098603Fu ||
+        guest.word(textures + 8u * bottom_material) != 0x4814C000u ||
+        guest.word(textures + 8u * bottom_material + 4u) != 0x0098C01Fu ||
+        guest.word(textures + 8u * wrong_material) != 0x51148060u ||
+        guest.word(textures + 8u * wrong_material + 4u) != 0x0096807Fu) return;
+
+    // The corner uses the railing's plain upper trim and lower panel instead of a metal brace.
+    constexpr std::array<MeshWordRepair, 2> panels{{
+        {top, original_top, (original_top & ~material_mask) | (top_material << 2)},
+        {bottom, original_bottom, (original_bottom & ~material_mask) | (bottom_material << 2)},
+    }};
+    repair_mesh_words(cpu, mesh, panels);
+}
+
 void repair_sector_mesh(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
     if ((mesh & 3u) || !valid_main_ram_pointer(mesh, 3u)) return;
     const uint32_t header = cpu->read_word(mesh);
     if (header == kTrainingAlcoveMesh || header == kTrainingOppositeAlcoveMesh) {
         if (!comparator_active() && !psx_netplay_active()) repair_training_alcove(cpu, mesh, guest, header);
+        return;
+    }
+    if (header == kIoRailingMesh) {
+        if (!comparator_active() && !psx_netplay_active()) repair_io_railing(cpu, mesh, guest);
         return;
     }
     if ((header != kFortressCeilingOuterMesh && header != kFortressCeilingInnerMesh &&
@@ -968,32 +1031,118 @@ void face_portal(const CPUState *cpu) {
 }
 
 bool valid_visible_end(uint32_t end) {
-    return valid_main_ram_pointer(end, 0u) && end >= kVisibleSpanBase && (end - kVisibleSpanBase) % kVisibleSpanStride == 0u;
+    const uint32_t capacity = g_visible_span_base == kVisibleSpanBase ? kRetailVisibleRooms : kExtendedVisibleRooms;
+    return end >= g_visible_span_base && end - g_visible_span_base <= capacity * kVisibleSpanStride &&
+        (end - g_visible_span_base) % kVisibleSpanStride == 0u;
+}
+
+/* Caller owns g_mutex. The expanded list is renderer scratch, not the list gameplay reads. */
+void restore_relocated_visible_list(bool compact) {
+    g_bounded_visible_walk = false;
+    if (g_visible_span_base == kVisibleSpanBase) return;
+    const uint32_t base = g_visible_span_base;
+    uint32_t end = psx_mod_read_word(kVisibleEnd);
+    if (valid_visible_end(end)) {
+        if (compact && g_visible_reference_complete && g_sight.judged())
+            end = disruptor::portal_reach::keep(base, end, kVisibleSpanStride, g_sight,
+                [](uint32_t address) { return psx_mod_read_word(address); },
+                [](uint32_t address, uint32_t word) { psx_mod_write_word(address, word); });
+        const uint32_t bytes = std::min(end - base, kRetailVisibleRooms * kVisibleSpanStride);
+        for (uint32_t offset = 0; offset < bytes; offset += 4u)
+            psx_mod_write_word(kVisibleSpanBase + offset, psx_mod_read_word(base + offset));
+        psx_mod_write_word(kVisibleEnd, kVisibleSpanBase + bytes);
+    } else if (end < kVisibleSpanBase || end > kVisibleSpanBase + kRetailVisibleRooms * kVisibleSpanStride ||
+               (end - kVisibleSpanBase) % kVisibleSpanStride != 0u) {
+        psx_mod_write_word(kVisibleEnd, kVisibleSpanBase);
+    }
+    g_visible_span_base = kVisibleSpanBase;
+    g_visible_reference_complete = false;
+}
+
+bool visible_room_fits(uint32_t room, const disruptor::portal_reach::Visit &visit) {
+    const uint32_t end = psx_mod_read_word(kVisibleEnd);
+    if (!valid_visible_end(end)) return false;
+    const uint32_t capacity = g_visible_span_base == kVisibleSpanBase ? kRetailVisibleRooms : kExtendedVisibleRooms;
+    const uint32_t remaining = capacity - (end - g_visible_span_base) / kVisibleSpanStride;
+    if (remaining >= 3u) return true;
+    if (room >= disruptor::portal_reach::kMostRooms || room == disruptor::sector_reach::kNoSector) return false;
+    uint32_t needed = psx_mod_read_byte(disruptor::portal_reach::kListedAt + room) == 0xFFu ? 1u : 0u;
+    for (const uint32_t companion : visit.companions)
+        if (companion != disruptor::sector_reach::kNoSector &&
+            psx_mod_read_byte(disruptor::portal_reach::kListedAt + companion) == 0xFFu) ++needed;
+    return needed <= remaining;
+}
+
+bool relocate_visible_instruction(CPUState *cpu, uint32_t pc, uint32_t instruction) {
+    if (!cpu) return false;
+    if (pc == 0x80040FD4u && instruction == 0x24429D18u) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!comparator_active() && !psx_netplay_active() && cpu->gpr[2] == kVisibleSpanBase) {
+            const uint32_t storage = disruptor_render_arena_visible_list();
+            if (storage != 0u) {
+                g_visible_span_base = storage;
+                g_visible_reference_complete = false;
+                cpu->gpr[2] = storage;
+                g_frame.extended = true;
+            } else {
+                g_bounded_visible_walk = true;
+                g_frame.reach = false;
+            }
+        }
+        return true;
+    }
+    /* The three already-listed paths write a span through $at plus the retail base displacement. */
+    if ((pc == 0x8003A498u || pc == 0x8003A7A4u || pc == 0x8003A858u) && instruction == 0x00230821u) {
+        if (g_visible_span_base != kVisibleSpanBase) {
+            const uint32_t address = cpu->gpr[1] - 25320u;
+            if (address >= kVisibleSpanBase && address - kVisibleSpanBase < 256u * kVisibleSpanStride &&
+                (address - kVisibleSpanBase) % kVisibleSpanStride == 0u)
+                cpu->gpr[1] += g_visible_span_base - kVisibleSpanBase;
+        }
+        return true;
+    }
+    unsigned reg = 0;
+    if ((pc == 0x8003A6C8u || pc == 0x8003A7BCu || pc == 0x8003A870u) && instruction == 0x24639D18u) reg = 3u;
+    else if (pc == 0x80041100u && instruction == 0x26319D18u) reg = 17u;
+    else if (pc == 0x800240CCu && instruction == 0x24A59D18u) reg = 5u;
+    else if (pc == 0x8002DAE8u && instruction == 0x25299D18u) reg = 9u;
+    if (!reg) return false;
+    if (cpu->gpr[reg] == kVisibleSpanBase) cpu->gpr[reg] = g_visible_span_base;
+    return true;
 }
 
 void widen_walk(CPUState *cpu) {
     if (cpu->gpr[19] == 0u) gpu_geometry_camera_portal_projection(1);
     std::lock_guard<std::mutex> lock(g_mutex);
     relist_room();
-    if (!g_frame.active || !g_frame.reach || !disruptor_render_arena_relocated()) return;
-    using disruptor::portal_reach::Wedge;
-    const Wedge wedge{{static_cast<int32_t>(cpu->gpr[4]), static_cast<int32_t>(cpu->gpr[5])},
-                      {static_cast<int32_t>(cpu->gpr[6]), static_cast<int32_t>(cpu->gpr[7])}};
+    const bool bounded = g_bounded_visible_walk || g_visible_span_base != kVisibleSpanBase;
+    const bool widen = g_frame.active && g_frame.reach && disruptor_render_arena_relocated();
+    if (!bounded && !widen) return;
     const uint32_t portal = psx_mod_read_word(cpu->gpr[29] + disruptor::sector_reach::kPortalOnStack);
     const uint32_t room = disruptor::portal_reach::ram_word(portal)
                               ? psx_mod_read_byte(portal + disruptor::sector_reach::kPortalSector)
                               : disruptor::portal_reach::kMostRooms;
-    const disruptor::portal_reach::View view = disruptor::portal_reach::view_at(disruptor::Guest{});
     const disruptor::portal_reach::Visit visit =
         room < disruptor::portal_reach::kMostRooms && room != disruptor::sector_reach::kNoSector
             ? disruptor::portal_reach::visit_at(disruptor::Guest{}, room)
             : disruptor::portal_reach::Visit{};
+    if (bounded && !visible_room_fits(room, visit)) {
+        cpu->gpr[19] = disruptor::sector_reach::kDepthCap;
+        return;
+    }
+    if (!widen) return;
+    using disruptor::portal_reach::Wedge;
+    const Wedge wedge{{static_cast<int32_t>(cpu->gpr[4]), static_cast<int32_t>(cpu->gpr[5])},
+                      {static_cast<int32_t>(cpu->gpr[6]), static_cast<int32_t>(cpu->gpr[7])}};
+    const disruptor::portal_reach::View view = disruptor::portal_reach::view_at(disruptor::Guest{});
     const auto project = [](int32_t x) { return psx_ws_project_x(x); };
     const Wedge wider = disruptor::portal_reach::widened(wedge, disruptor::portal_reach::kWedgeSlack);
     const Wedge visibility = cpu->gpr[19] == 0u ? disruptor::portal_reach::viewport_wedge(wedge, wider, view, project) : wedge;
     const bool entered = g_sight.enter(
         cpu->gpr[19], room, visibility, visit, [&view, &project](const Wedge &own) { return disruptor::portal_reach::listed(own, view, project); },
         [&view, &project](const Wedge &own) { return disruptor::portal_reach::measured(own, view, project); });
+    if (disruptor_camera_source_rows(nullptr, nullptr))
+        g_projected_sight.enter(cpu->gpr[19], room, wedge, disruptor::portal_reach::presentation_visit_at(disruptor::Guest{}, room));
     g_frame.extended = true;
     if (!entered && !visit.loaded) {
         cpu->gpr[19] = disruptor::sector_reach::kDepthCap;
@@ -1025,24 +1174,26 @@ void open_spans(CPUState *cpu) {
     if (!g_frame.active || !g_frame.reach || !g_frame.visible_spans_valid || !disruptor_render_arena_relocated()) return;
     const auto read = [](uint32_t address) { return psx_mod_read_word(address); };
     const auto write = [](uint32_t address, uint32_t word) { psx_mod_write_word(address, word); };
-    g_spans.open(kVisibleSpanBase, cpu->gpr[2], kVisibleSpanStride, read, write);
+    const uint32_t base = g_visible_span_base;
+    const uint32_t capacity = base == kVisibleSpanBase ? kRetailVisibleRooms : kExtendedVisibleRooms;
+    g_spans.open(base, cpu->gpr[2], kVisibleSpanStride, read, write);
     if (g_sight.judged() && valid_visible_end(cpu->gpr[2])) {
         const disruptor::Guest guest;
         const uint32_t camera_room = guest.byte(kPlayerSectorAddress);
         const uint32_t end = g_beside.add(
-            kVisibleSpanBase, cpu->gpr[2], kVisibleSpanStride, static_cast<int32_t>(psx_mod_read_word(disruptor::sector_reach::kCamera)),
+            base, cpu->gpr[2], kVisibleSpanStride, static_cast<int32_t>(psx_mod_read_word(disruptor::sector_reach::kCamera)),
             static_cast<int32_t>(psx_mod_read_word(disruptor::sector_reach::kCamera + 4u)),
             disruptor::portal_reach::view_at(guest), camera_room, guest, write,
             [](uint32_t address, uint32_t byte) { psx_mod_write_byte(address, static_cast<uint8_t>(byte)); },
-            rooftops_facades(guest, camera_room));
+            rooftops_facades(guest, camera_room), capacity);
         if (end != cpu->gpr[2]) {
             psx_mod_write_word(kVisibleEnd, end);
             cpu->gpr[2] = end;
         }
     }
-    const uint32_t last = std::min(cpu->gpr[2], kVisibleSpanBase + disruptor::portal_reach::kMostRooms * kVisibleSpanStride);
+    const uint32_t last = std::min(cpu->gpr[2], base + capacity * kVisibleSpanStride);
     if (g_sight.judged())
-        for (uint32_t entry = kVisibleSpanBase; entry < last; entry += kVisibleSpanStride) {
+        for (uint32_t entry = base; entry < last; entry += kVisibleSpanStride) {
             const uint32_t room = psx_mod_read_byte(entry + disruptor::portal_reach::kRoomByte);
             if (g_sight.seen(room) || g_beside.camera_side(room)) continue;
             g_objects.hide(room, read, write);
@@ -1060,17 +1211,21 @@ void open_spans(CPUState *cpu) {
 /* The packets from `g_admitted_from` to `end` hold a face only the wider walk admits, outside `g_admitted_band`. */
 void close_admitted(uint32_t end) {
     if (g_admitted_from != 0u && end > g_admitted_from) {
-        if (g_admitted_band.left > g_admitted_band.right)
+        if (g_admitted_projected)
+            gpu_supplemental_projected_packets(g_admitted_from, end);
+        else if (g_admitted_band.left > g_admitted_band.right)
             gpu_supplemental_packets(g_admitted_from, end);
         else
             gpu_supplemental_band(g_admitted_from, end, g_admitted_band.left, g_admitted_band.right);
     }
     g_admitted_from = 0u;
+    g_admitted_projected = false;
 }
 
 bool visible_entry(uint32_t entry) {
     const uint32_t end = psx_mod_read_word(kVisibleEnd);
-    return valid_visible_end(end) && entry >= kVisibleSpanBase && entry < end && (entry - kVisibleSpanBase) % kVisibleSpanStride == 0u;
+    return valid_visible_end(end) && entry >= g_visible_span_base && entry < end &&
+        (entry - g_visible_span_base) % kVisibleSpanStride == 0u;
 }
 
 struct PassageGate {
@@ -1177,11 +1332,31 @@ void note_room(const CPUState *cpu) {
     const uint32_t mesh = cpu->gpr[4];
     if (disruptor::portal_reach::prison_road_slope(room, mesh, cpu->read_word)) return;
     const disruptor::portal_reach::Span span = g_sight.span(room);
-    g_face_rule = {true, !g_sight.seen(room), static_cast<int32_t>(turn_guarded_left(static_cast<uint32_t>(span.left))),
-                   static_cast<int32_t>(turn_guarded_right(static_cast<uint32_t>(span.right)))};
+    const auto source = disruptor::portal_reach::source_span(span, gpu_geometry_camera_visibility_factor());
+    g_face_rule = {true, !g_sight.seen(room), source.comparison.left, source.comparison.right, 0u, source.band, source.inner};
+    g_face_rule.projected_guard = g_face_rule.whole && g_projected_sight.proven(room);
     if (!g_face_rule.whole && room == 152u && psx_mod_read_byte(0x80071354u) == 5u &&
         disruptor::portal_reach::triton_arch_mesh(mesh, cpu->read_word))
         g_face_rule.triton_arch = mesh;
+}
+
+bool projected_guard_face(const CPUState *cpu, const std::array<uint32_t, 4> &screen) {
+    int32_t top = 0, bottom = 240;
+    if (!disruptor_camera_source_rows(&top, &bottom)) return false;
+    const uint32_t marked = (cpu->gpr[12] | cpu->gpr[13] | cpu->gpr[14] | cpu->gpr[15]) &
+        (disruptor::marked_corners::kMarked | disruptor::marked_corners::kNear);
+    if (!marked && std::all_of(screen.begin(), screen.end(), [](uint32_t packed) {
+            const int y = static_cast<int16_t>(packed >> 16);
+            return y > 0 && y < 240;
+        })) return false;
+    GtePrecisionView view[4]{};
+    GtePacketCorner provenance[4]{};
+    constexpr int emitted[4] = {0, 1, 3, 2};
+    for (int i = 0; i < 4; ++i) {
+        const int corner = emitted[i];
+        gte_precision_packet_corner(cpu->gpr[8 + corner] + 4u, screen[corner], nullptr, nullptr, nullptr, &view[i], &provenance[i]);
+    }
+    return psx_projected_world_polygon(view, provenance, 4) && psx_projected_world_rows(view, 4, top, bottom);
 }
 
 /* After the drop test of a face: $t9 is where its packets begin, $at what its corners share, t0..t3 its corner records. */
@@ -1198,8 +1373,10 @@ void note_face(const CPUState *cpu) {
     if (g_face_rule.whole || disruptor::portal_reach::beside_span(screen, g_face_rule.left, g_face_rule.right)) {
         g_admitted_from = packet;
         g_admitted_band = disruptor::portal_reach::kWholeFace;
-    } else if (disruptor::portal_reach::room_band(g_face_rule.left, g_face_rule.right, g_admitted_band)) {
+        g_admitted_projected = g_face_rule.projected_guard && projected_guard_face(cpu, screen);
+    } else if (g_face_rule.inner) {
         if (console_wall) return;
+        g_admitted_band = g_face_rule.band;
         g_admitted_from = packet;
     }
 }
@@ -1210,14 +1387,22 @@ void keep_game_rooms() {
     g_face_rule = FaceRule{};
     std::lock_guard<std::mutex> lock(g_mutex);
     show_objects();
-    if (!g_frame.active || !g_frame.reach || !g_frame.visible_spans_valid || !g_sight.judged()) return;
+    const bool relocated = g_visible_span_base != kVisibleSpanBase;
+    const bool compact = g_sight.judged() && (relocated ? g_visible_reference_complete :
+        (g_frame.active && g_frame.reach && g_frame.visible_spans_valid));
+    if (!compact && !relocated) {
+        g_bounded_visible_walk = false;
+        return;
+    }
     close_spans();
     const uint32_t end = psx_mod_read_word(kVisibleEnd);
-    if (!valid_visible_end(end)) return;
-    const uint32_t kept = disruptor::portal_reach::keep(
-        kVisibleSpanBase, end, kVisibleSpanStride, g_sight, [](uint32_t address) { return psx_mod_read_word(address); },
-        [](uint32_t address, uint32_t word) { psx_mod_write_word(address, word); });
-    if (kept != end) psx_mod_write_word(kVisibleEnd, kept);
+    if (compact && valid_visible_end(end)) {
+        const uint32_t kept = disruptor::portal_reach::keep(
+            g_visible_span_base, end, kVisibleSpanStride, g_sight, [](uint32_t address) { return psx_mod_read_word(address); },
+            [](uint32_t address, uint32_t word) { psx_mod_write_word(address, word); });
+        if (kept != end) psx_mod_write_word(kVisibleEnd, kept);
+    }
+    restore_relocated_visible_list(false);
 }
 
 /* Caller owns g_mutex.  The renderer dissolves the world's edge only under its smooth fade, so only then are the meshes kept past it.
@@ -1523,7 +1708,7 @@ void observe_renderer_boundary(const CPUState *cpu, uint32_t pc) {
         if (in_order && valid_end) {
             g_frame.visible_spans_valid = true;
             g_frame.submitted_spans =
-                (end - kVisibleSpanBase) / kVisibleSpanStride;
+                (end - g_visible_span_base) / kVisibleSpanStride;
         } else {
             g_frame.visible_spans_valid = false;
             if (!valid_end) ++g_diagnostics.invalid_globals;
@@ -1634,6 +1819,7 @@ void abandon_active_frame(bool missed_epilogue) {
     close_spans();
     show_objects();
     relist_room();
+    /* The guest's list and its capacity guard survive until a renderer boundary. */
     g_fog.active = false;
     clear_pending_decision(false);
     if (!g_frame.active) return;
@@ -1646,6 +1832,7 @@ void finish_active_frame() {
     close_spans();
     show_objects();
     relist_room();
+    restore_relocated_visible_list(true);
     if (!g_frame.active) {
         clear_pending_decision(false);
         return;
@@ -1877,11 +2064,35 @@ void keep_marked_faces_on_screen(CPUState *cpu) {
     using namespace disruptor::marked_corners;
     if (!cpu || !cpu->read_word || cpu->gpr[1] == 0u) return;
     const std::array<uint32_t, 4> words = {cpu->gpr[12], cpu->gpr[13], cpu->gpr[14], cpu->gpr[15]};
-    if (((words[0] | words[1] | words[2] | words[3]) & kMarked) == 0u) return;
+    int32_t top=0,bottom=240;
+    const bool projected=disruptor_camera_source_rows(&top,&bottom)!=0;
+    if (!projected && ((words[0] | words[1] | words[2] | words[3]) & kMarked) == 0u) return;
     const std::array<uint32_t, 4> screen = {cpu->read_word(cpu->gpr[8] + 4u), cpu->read_word(cpu->gpr[9] + 4u),
                                             cpu->read_word(cpu->gpr[10] + 4u), cpu->read_word(cpu->gpr[11] + 4u)};
-    cpu->gpr[1] = shared_sides(words, screen, static_cast<int32_t>(cpu->read_word(kSpanLeft)),
-                               static_cast<int32_t>(cpu->read_word(kSpanRight)));
+    const int32_t left=static_cast<int32_t>(cpu->read_word(kSpanLeft)),right=static_cast<int32_t>(cpu->read_word(kSpanRight));
+    if(projected) {
+        const auto source=disruptor::portal_reach::source_span({left,right},gpu_geometry_camera_visibility_factor());
+        cpu->gpr[1]=shared_source_sides(words,screen,source.comparison.left,source.comparison.right,top,bottom);
+    }else cpu->gpr[1]=shared_sides(words,screen,left,right);
+}
+
+void keep_split_quarter_on_screen(CPUState *cpu, const QuarterSideSite &site) {
+    using namespace disruptor::marked_corners;
+    if (!cpu || !cpu->read_word || !cpu->gpr[8] || cpu->gpr[5] != 0x1F800000u ||
+        !gpu_geometry_correction_enabled() || !disruptor_render_arena_relocated() || psx_netplay_active() || comparator_active())
+        return;
+    int32_t top = 0, bottom = 240;
+    if (!disruptor_camera_source_rows(&top, &bottom)) return;
+    std::array<uint32_t, 4> words{}, screen{};
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t address = cpu->gpr[5] + site.offsets[i];
+        words[i] = cpu->read_word(address);
+        screen[i] = cpu->read_word(address + 4u);
+    }
+    const auto source = disruptor::portal_reach::source_span(
+        {static_cast<int32_t>(cpu->read_word(kSpanLeft)), static_cast<int32_t>(cpu->read_word(kSpanRight))},
+        gpu_geometry_camera_visibility_factor());
+    cpu->gpr[8] = shared_source_sides(words, screen, source.comparison.left, source.comparison.right, top, bottom);
 }
 
 void keep_visible_quad_on_screen(CPUState *cpu) {
@@ -1890,11 +2101,47 @@ void keep_visible_quad_on_screen(CPUState *cpu) {
         (cpu->gpr[7] & disruptor::quad_visibility::kTwoSided))
         return;
     cpu->gpr[7] = disruptor::ice_winding::culling_flags(cpu->gpr[6], cpu->gpr[7], cpu->read_word(0x1F800054u), cpu->read_word);
-    for (int corner = 0; corner < 4; ++corner)
-        if (cpu->gpr[12 + corner] & (disruptor::marked_corners::kMarked | disruptor::marked_corners::kNear)) return;
+    const bool guarded = ((cpu->gpr[12] | cpu->gpr[13] | cpu->gpr[14] | cpu->gpr[15]) &
+                          (disruptor::marked_corners::kMarked | disruptor::marked_corners::kNear)) != 0u;
+    if (guarded && !disruptor_camera_source_rows(nullptr, nullptr)) return;
     const std::array<uint32_t, 4> screen = {cpu->read_word(cpu->gpr[8] + 4u), cpu->read_word(cpu->gpr[9] + 4u),
                                            cpu->read_word(cpu->gpr[10] + 4u), cpu->read_word(cpu->gpr[11] + 4u)};
-    cpu->gpr[7] = disruptor::quad_visibility::culling_flags(screen, cpu->gpr[7]);
+    using namespace disruptor::quad_visibility;
+    if (!retail_rejects(screen, cpu->gpr[7])) return;
+    if (!guarded) {
+        const EmittedWinding winding = emitted_winding(screen, cpu->gpr[7]);
+        if (winding == EmittedWinding::front) {
+            cpu->gpr[7] ^= kReverseWinding;
+            return;
+        }
+        if (winding == EmittedWinding::back) return;
+    }
+    std::array<ProjectedCorner, 4> corners;
+    GtePrecisionView first{};
+    uint32_t pose = 0;
+    for (int index = 0; index < 4; ++index) {
+        GtePrecisionView view{};
+        GtePacketCorner provenance{};
+        int32_t exact_x = 0, exact_y = 0;
+        const auto result = gte_precision_packet_corner(cpu->gpr[8 + index] + 4u, screen[index], &exact_x, &exact_y,
+                                                       nullptr, &view, &provenance);
+        if (!provenance.viewed || !provenance.pose || !view.focal ||
+            !std::isfinite(view.hx) || !std::isfinite(view.hy)) return;
+        if (index == 0) {
+            first = view;
+            pose = provenance.pose;
+        } else if (provenance.pose != pose || view.focal != first.focal ||
+                   view.centre_x != first.centre_x || view.centre_y != first.centre_y) return;
+        if (guarded) {
+            corners[index] = {view.hx, view.hy, static_cast<double>(view.w)};
+        } else {
+            if (result != GTE_PRECISION_LOOKUP_ACCEPTED || !provenance.exact || provenance.clamped || view.w <= 0 ||
+                (exact_x >> 16) != static_cast<int16_t>(screen[index]) ||
+                (exact_y >> 16) != static_cast<int16_t>(screen[index] >> 16)) return;
+            corners[index] = {exact_x / 65536.0, exact_y / 65536.0, 1.0};
+        }
+    }
+    if (projected_front(corners, cpu->gpr[7])) cpu->gpr[7] ^= kReverseWinding;
 }
 
 /* a1 at the middle point, corners packed in t0..t3, the camera in at, v0, v1. */
@@ -2134,6 +2381,7 @@ extern "C" int disruptor_far_rendering_get_diagnostics(
 extern "C" void disruptor_far_rendering_reset_session(void) {
     std::lock_guard<std::mutex> lock(g_mutex);
     abandon_active_frame(false);
+    restore_relocated_visible_list(true);
     g_fog = FrameFog{};
     g_fog_exponent = 1;
     clear_packet_fractions_locked();
@@ -2155,10 +2403,15 @@ extern "C" void disruptor_far_rendering_abandon_metrics(void) {
     g_beside.forget();
     g_objects.forget();
     g_sight.clear();
+    g_projected_sight.clear();
     g_unlisted = Unlisted{};
     g_unlisted_mesh_count = 0u;
     g_face_rule = FaceRule{};
     g_admitted_from = 0u;
+    g_admitted_projected = false;
+    g_visible_span_base = kVisibleSpanBase;
+    g_visible_reference_complete = false;
+    g_bounded_visible_walk = false;
 }
 
 extern "C" void disruptor_far_rendering_state_saving(void) {
@@ -2167,6 +2420,7 @@ extern "C" void disruptor_far_rendering_state_saving(void) {
     close_spans();
     show_objects();
     relist_room();
+    restore_relocated_visible_list(true);
 }
 
 extern "C" int disruptor_far_rendering_portal_reach(void) { return portal_reach_enabled() ? 1 : 0; }
@@ -2231,7 +2485,7 @@ extern "C" int disruptor_far_rendering_list_fade_rows(uint32_t packet, int32_t f
 
 extern "C" int disruptor_far_rendering_save_deferred(void) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return g_frame.active && g_frame.extended ? 1 : 0;
+    return g_bounded_visible_walk || g_visible_span_base != kVisibleSpanBase || (g_frame.active && g_frame.extended) ? 1 : 0;
 }
 
 static void begin_renderer_frame(CPUState *cpu);
@@ -2357,6 +2611,7 @@ static void begin_renderer_frame(CPUState *cpu) {
          * still retire a pre-existing override if its epilogue was missed. */
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_frame.active) abandon_active_frame(true);
+        restore_relocated_visible_list(true);
         g_fog.active = false;
         clear_packet_fractions_locked();
         return;
@@ -2382,6 +2637,7 @@ static void begin_renderer_frame(CPUState *cpu) {
                 DISRUPTOR_FAR_RENDERING_DEPTH_FADE_RETAIL)
             ++g_diagnostics.rejected_entries;
         force_retail_for_netplay();
+        restore_relocated_visible_list(true);
         return;
     }
 
@@ -2389,8 +2645,10 @@ static void begin_renderer_frame(CPUState *cpu) {
         ++g_diagnostics.nested_entries;
         ++g_diagnostics.rejected_entries;
         abandon_active_frame(true);
+        restore_relocated_visible_list(true);
         return;
     }
+    restore_relocated_visible_list(true);
 
     if (!plausible_live_gameplay()) {
         if (g_preset != DISRUPTOR_FAR_RENDERING_RETAIL ||
@@ -2454,12 +2712,21 @@ static void begin_renderer_frame(CPUState *cpu) {
     g_frame.extended = g_written.active;
     g_frame.reach = portal_reach_enabled();
     g_sight.clear();
+    g_projected_sight.clear();
     set_frame_fog(source_fade, effective_far, effective_fade);
 }
 
 extern "C" void disruptor_far_rendering_instruction_hook(
         CPUState *cpu, uint32_t pc, uint32_t instruction, int phase) {
     if (phase != DISRUPTOR_FAR_RENDERING_AFTER_INSTRUCTION) return;
+
+    if (pc == kLightGuard && instruction == kLightGuardOpcode) {
+        if (cpu && static_cast<int32_t>(cpu->gpr[14]) >= 0 &&
+            disruptor_camera_source_rows(nullptr, nullptr) && !psx_netplay_active() && !comparator_active())
+            disruptor::marked_corners::clamp_projected_light_lookup(static_cast<int32_t>(cpu->gpr[13]),
+                                                                     cpu->gpr[15], cpu->gpr[14]);
+        return;
+    }
 
     if (pc == kSharedSides && instruction == kSharedSidesOpcode) {
         keep_marked_faces_on_screen(cpu);
@@ -2473,12 +2740,30 @@ extern "C" void disruptor_far_rendering_instruction_hook(
         return;
     }
 
+    if (instruction == kQuarterSidesOpcode)
+        for (const auto &site : kQuarterSideSites)
+            if (site.pc == pc) {
+                keep_split_quarter_on_screen(cpu, site);
+                return;
+            }
+
     if (instruction == kQuarterUvOpcode &&
         (pc == kQuarterCorner0Uv || pc == kQuarterCorner1Uv || pc == kQuarterCorner3Uv)) {
         using disruptor::near_split::Quarter;
         meet_quarters_on_texel_16(cpu, pc == kQuarterCorner0Uv   ? Quarter::corner0
                                        : pc == kQuarterCorner1Uv ? Quarter::corner1
                                                                  : Quarter::corner3);
+        return;
+    }
+
+    /* Keep the explosion's flash, sprites and knockback. Only the packed mesh-coordinate wave is unsuitable for the corrected view. */
+    if ((pc == 0x800462B0u && instruction == 0x8FDE0000u) ||
+        (pc == 0x80046B80u && instruction == 0x8FFF0000u) ||
+        (pc == 0x800479FCu && instruction == 0x8D6B0000u)) {
+        const unsigned mode_register = pc == 0x800462B0u ? 30u : pc == 0x80046B80u ? 31u : 11u;
+        if (cpu && cpu->gpr[mode_register] == disruptor::blast_wave::kMode && gpu_geometry_correction_enabled() &&
+            !psx_netplay_active() && !comparator_active())
+            cpu->gpr[mode_register] = disruptor::blast_wave::mesh_mode(cpu->gpr[mode_register], true);
         return;
     }
 
@@ -2493,6 +2778,7 @@ extern "C" void disruptor_far_rendering_instruction_hook(
         } else {
             finish_active_frame();
         }
+        restore_relocated_visible_list(true);
         return;
     }
 
@@ -2503,12 +2789,15 @@ extern "C" void disruptor_far_rendering_instruction_hook(
         return;
     }
 
+    if (relocate_visible_instruction(cpu, pc, instruction)) return;
     observe_instruction(cpu, pc, instruction);
     if (pc == kTraversalDepthLoad && instruction == kTraversalDepthLoadOpcode) widen_walk(cpu);
     if (pc == kPortalFirstCandidate && instruction == kPortalFirstCandidateOpcode) face_portal(cpu);
     if (pc == kAfterTraversal && instruction == kAfterTraversalOpcode) {
         gpu_geometry_camera_portal_projection(0);
         std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_visible_span_base != kVisibleSpanBase)
+            g_visible_reference_complete = g_frame.active && g_sight.judged();
         relist_room();
     }
     if (pc == kBeforeVisibleLoop && instruction == kBeforeVisibleLoopOpcode) open_spans(cpu);

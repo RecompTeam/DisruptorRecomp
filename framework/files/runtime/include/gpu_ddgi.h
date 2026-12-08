@@ -93,6 +93,7 @@ typedef struct GpuDdgiStats {
 void gpu_ddgi_set_view(int enabled);
 int gpu_ddgi_view(void);
 void gpu_ddgi_set_capture(int enabled);
+void gpu_ddgi_set_hud_widget_page(int page_x, int page_y);
 /* The muzzle in the sprite's unmirrored picture, with u and v between 0 and 1. */
 void gpu_ddgi_muzzle_sprite(uint32_t primitive_addr, float u, float v, float power);
 void gpu_ddgi_contact_sprite(uint32_t primitive_addr, GpuDdgiContact contact, const float axis[2]);

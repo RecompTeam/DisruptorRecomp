@@ -49,7 +49,8 @@ require(
     "(want >= 0 && (placed || tilted || extended || rescaled) && (u_sky.x > 0.5 || rescaled) && v_depth == 1 &&"
     in vertex
     and "(u_sky_irregular == 0 || tilted || extended || rescaled)" in vertex
-    and '"  int want = int(abs(a_sky_column) + 0.5) - 1;\\n"' in vertex
+    and "float sky_column = world_lava ? 0.0 : a_sky_column;" in vertex
+    and '"  int want = int(abs(sky_column) + 0.5) - 1;\\n"' in vertex
     and '"  bool tilted = u_sky_frame.w != 0.0;\\n"' in vertex
     and '"  bool extended = u_sky_shape.w != 0 || u_sky_grown.y > 0 || u_sky_grown.z == 2;\\n"' in vertex
     and '"  bool rescaled = u_sky_focal_scale != 1.0;\\n"' in vertex
@@ -88,7 +89,7 @@ sample = between(renderer, '"bool sky_sample(out vec3 rgb, out int stp){\\n"', '
 band_weight = between(sample, '"  float given =', '"  if (given')
 require(
     '"  u = int(mod(float(u), float(period)));  /* % of a negative is undefined in GLSL */\\n"' in texel
-    and '"  if (u_sky_shape.w == 0 && u_sky_grown.x > 0 && v < (grown ? u_sky_grown.y : 0))\\n"' in texel
+    and '"  if (u_sky_shape.w != 1 && u_sky_grown.x > 0 && v < (grown ? u_sky_grown.y : 0))\\n"' in texel
     and "texelFetch(u_sky_ext, ivec2(u, max(u_sky_grown.x - u_sky_grown.y + v, 0)), 0).r" in texel
     and '"  v = clamp(v, 0, u_sky_shape.x * u_sky_shape.z - 1);\\n"' in texel
     and '"  return vram_at(v_clut.x + ((px >> ((u & 1) * 8)) & 0xFF), g_row);\\n"' in texel
@@ -136,7 +137,7 @@ require(
     and "s_sky_column, presentation_focal_scale())" in renderer
     and "const int any=sky_finds(&s->sky,corner[8],corner[9],corner[14],corner[15],corner[12]," in presenter
     and "s->sky_frame[3]+s_temp_sky_moved,corner[27],s->focal_scale);" in presenter
-    and "if (pano->irregular && shift == 0.0f && !pano->ext_rgba && pano->ext_band <= 0 && focal_scale == 1.0f)"
+    and "if (pano->irregular && shift == 0.0f && !pano->ext_kind && pano->ext_band <= 0 && focal_scale == 1.0f)"
     in renderer
     and "        if ((!pano->irregular || i % pano->columns == want) &&\n" in renderer
     and "sky_drawn(&s_sky) > 0;" not in renderer
@@ -161,7 +162,7 @@ require(
     "                 &s_tex_sky_generation, &s_sky, s_yaw_center_x, (float)s_off_y + s_yaw_center_y_relative, s_yaw_focal_x,\n"
     "                 s_yaw_center_y_relative - 120.0f, presentation_focal_scale());\n"
     in renderer
-    and "    p_glUniform4i(shape, pano->rows, pano->columns, pano->tall, pano->ext_rgba);\n" in renderer
+    and "    p_glUniform4i(shape, pano->rows, pano->columns, pano->tall, pano->ext_kind);\n" in renderer
     and "    p_glUniform1i(irregular, pano->irregular);\n" in renderer
     and "    s_sky.texels_a_radian = count ? (float)(period / 6.28318530717958647692) : 0.0f;\n" in renderer
     and "    return sky_mode_set() >= 0 ? sky_mode_set() : 1;  /* 2 turns the sky with the world: stretched 2.2x at the 16:9 edge, "
@@ -177,7 +178,16 @@ require(
 require(
     "                const disruptor::sky_look::Look look = disruptor::sky_look::look(picture.hash);\n"
     "                gpu_sky_look(look.size_per_mille, static_cast<int>(look.sampling));\n"
+    in read("src/game/render/sky_grower.cpp")
+    and "if (picture.hash == disruptor::sky_art::kJupiterPanoramaHash)" in read("src/game/render/sky_grower.cpp")
+    and "                        gpu_sky_extension(art->width, art->rows, art->band, art->indices.data());\n"
+    "                        return;\n"
+    "                    }\n"
+    "                }\n"
     "                gpu_sky_extension(0, 0, 0, nullptr);\n"
+    in read("src/game/render/sky_grower.cpp")
+    and "                gpu_sky_extension(0, 0, 0, nullptr);\n"
+    "                g_grower.ask({revision, std::move(picture), palette, rows});\n"
     in read("src/game/render/sky_grower.cpp")
     and "void gpu_sky_look(int size_per_mille, int smooth) { gr_set_sky_look(size_per_mille, smooth); }\n" in gpu
     and "    if (rth_record_mode()) RTH_REC(RTH_SKY_LOOK, 0, size_per_mille, smooth);\n" in thread
@@ -226,7 +236,8 @@ require(
     in grower
     and "            Grown grown{job.revision, art ? std::move(*art) : extension::grow(job.picture, job.palette, job.rows, job.revision)};\n"
     in grower
-    and "                gpu_sky_extension(0, 0, 0, nullptr);\n                const int32_t rows = disruptor::sky_look::grown_rows(look, extension::kRows);\n"
+    and "                const int32_t rows = disruptor::sky_look::grown_rows(look, extension::kRows);\n" in grower
+    and "                gpu_sky_extension(0, 0, 0, nullptr);\n"
     "                g_grower.ask({revision, std::move(picture), palette, rows});\n"
     in grower
     and "    if (std::optional<Grown> grown = g_grower.take(); grown && grown->revision == g_revision && grown->made.rows > 0)\n"
@@ -262,9 +273,10 @@ night = read("src/game/render/night_sky_gl.inc")
 smoke_prepare = between(night, "static int night_prepare_smoke(", "static int night_smoke_elapsed(")
 require(
     "    if (cells.rows == 0 || !enhanced()) return;\n" in grower
-    and "if (color == 0x18A4 && psx_game_enhanced_skyboxes())" in night
-    and "if (color == 0x49EF && psx_game_enhanced_skyboxes())" in night
-    and "if (enhanced && result.view >= 0 && result.camera[3] == -1)" in night
+    and "const int enhanced = psx_game_enhanced_skyboxes();" in night
+    and "if (color == 0x18A4 && enhanced)" in night
+    and "if (color == 0x49EF && enhanced)" in night
+    and "if (enhanced)\n        result.atmosphere = psx_game_sky_atmosphere_view" in night
     and "if (!enhanced && result.smoke_tick < 0) result.view = -1;" in night
     and "const int wants_sky = psx_game_enhanced_skyboxes() && (!night->loaded || night->ready);" in night
     and "const int draw_sky = wants_sky && night_prepare(night, sky);" in night
@@ -272,14 +284,145 @@ require(
     and "factory_smoke_program()" in smoke_prepare
     and "night_pixels(" not in smoke_prepare
     and "glTexImage2D(" not in smoke_prepare
-    and "night->outdoor_exposure = draw_sky && night->count ? fmaxf(outside, basin) : 0.0f;" in night,
+    and "night->outdoor_exposure = 0;" in night
+    and "night->outdoor_exposure = fmaxf(outside, basin);" in night,
     "Original skips growth, replacement artwork and the special terrain fog while retaining independent factory smoke",
+)
+clouds = read("src/game/render/dynamic_sky_gl.inc")
+cloud_shader = read("src/game/render/dynamic_sky_glsl.h")
+require(
+    "const int enhanced = psx_game_enhanced_skyboxes();" in night
+    and "chemical_lightning" not in night
+    and "factory_flash" not in renderer
+    and "float share=smoothstep(camera.z-0.015,camera.z+0.27,elev);" in night
+    and "sky.atmosphere_tick = (uint32_t)v[14];" in thread
+    and "sky.atmosphere, sky.atmosphere_yaw, atmosphere_bits" in thread
+    and "s->night_view = sky_view;" in presenter
+    and "return draw_sky && sky == SKY_CHEMICAL && night->clouds.enabled;" in night
+    and night.index("prior = *cloud_prior_view(&current,&prior);") < night.index("const float horizon = prior.horizon")
+    and clouds.index("prior = cloud_prior_view(current,prior);") < clouds.index("const float horizon = prior->horizon")
+    and "cloud_store_band(surface,y,sky_view,atmospheric_fog);" in renderer
+    and "cloud_store_band(surface,dst_y,s_cloud_bands[source_surface]" in renderer
+    and "s_cloud_fog_bands[source_surface][src_y >= PSX_CAMERA_FRAME_ROWS]" in renderer
+    and "cloud_fog_uniform(s_tex_prog,&s_cloud_tiles_game,fog && s_cloud_tiles_game.enabled);" in clouds
+    and "psx_camera_present_find(s_wide_view[surface],s_area_y1)" in clouds
+    and "pose->projection_top >= 0 && pose->projection_top == s_off_y" in clouds
+    and "g_wide_w,fog ? pose->top : pose->projection_top,s_scale,pose->fx,pose->fy,fog" in clouds
+    and "if (projection_changed) cloud_bands_changed();" in renderer
+    and "if (!depth && !s_cloud_has_bands) return;" in renderer
+    and "if(u_visual>0.5 && u_cloud_motion.y>0. && u_sky_fog==0 && u_fade_at.w<0.5)" in sample
+    and "camera_ray(vec2(pixel.x,pixel.y-120.)" in cloud_shader
+    and "if(u_cloud_haze.w==3.)return jupiter_streams(ray);" in cloud_shader
+    and "if(u_cloud_haze.w==4.)return triton_nitrogen_haze(ray);" in cloud_shader
+    and "vec3 centre=normalize(u_cloud_light.xyz);" in cloud_shader
+    and "vec2 point=vec2(dot(ray,right),dot(ray,north))/.06104854;" in cloud_shader
+    and "vec2 high=wind*cloud_plane(ray,.065,u_cloud_motion.w)*vec2(.82,2.15)+vec2(-3.,1.)*phase;" in cloud_shader
+    and "vec2 low=wind*cloud_plane(ray,.018,u_cloud_motion.z)*vec2(.86,2.7)+vec2(-7.,2.)*phase;" in cloud_shader
+    and "if(u_cloud_haze.w==5.)return antarctic_wind(ray);" in cloud_shader
+    and "vec2 high=wind*cloud_plane(ray,.055,u_cloud_motion.w)*vec2(.80,2.35)+vec2(-6.,2.)*phase;" in cloud_shader
+    and "float ice_haze=smoothstep(.02,.09,up)*(1.-smoothstep(.19,.39,up));" in cloud_shader
+    and "if(u_cloud_haze.w==3.)return palette_share;" in cloud_shader
+    and "if(u_cloud_haze.w==3. && u_sky_shape.w!=2) return true;" in sample
+    and "vec4 towers=jupiter_tower_sample(at);" in sample
+    and "atmosphere=towers.rgb+atmosphere*(1.-towers.a);" in sample
+    and "if (u_sky_shape.w == 1 && at.y < float(u_sky_grown.y))" in sample
+    and "cloud_scene_uniforms(s_temp_tex_prog,&s_cloud_tiles_between,&s_cloud_between,&s->night_view," in presenter
+    and "cloud_fog_uniform(s_temp_tex_prog,&s_cloud_tiles_between,atmospheric_fog && s_cloud_tiles_between.enabled);"
+    in presenter,
+    "the new atmosphere is presentation-only, uses a captured game clock and frame's camera in both contexts, "
+    "and follows the same validated band as the copied or retained picture",
+)
+require(
+    "profile->medium == SKY_ATMOSPHERE_ORBIT_EARTH" in clouds
+    and "orbit ? sky_orbit_phase(" in clouds
+    and "field->attempted && field->orbit == orbit" in clouds
+    and "field->orbit ? GL_CLAMP_TO_EDGE : GL_REPEAT" in clouds
+    and "float along=distance*dot(ray,centre)" in cloud_shader
+    and "orbit_map(cloud_normal)+vec2(cloud_phase,0.)" in cloud_shader
+    and "albedo*=1.-orbit_cloud_shadow(normal,sun,map_uv,cloud_phase,incidence,lod)" in cloud_shader
+    and "if(incidence<=.02)return 0.;" in cloud_shader
+    and "float venus=orbit_distant_light(" in cloud_shader
+    and "float jupiter=orbit_distant_light(" in cloud_shader
+    and sample.index("cloud_panorama_palette(v_clut.x,g_row)){rgb=u_semipass>=3?vec3(0.):orbit_earth(")
+    < sample.index("if(!sky_sample_at(at,rgb,stp))")
+    and "u_cloud_haze.w==6. && u_sky_fog==0" in sample,
+    "Orbiting Habitat replaces only tagged sky tiles with a spherical planet using the captured camera and clock",
+)
+require(
+    "if(u_cloud_haze.w==7.)return dream_storm(ray);" in cloud_shader
+    and "SKY_ATMOSPHERE_DREAM_STORM ? sky_dream_phase(" in clouds
+    and "3.*bend-5.*phase" in cloud_shader
+    and "3.15*radius+4.*phase" in cloud_shader
+    and "ribbon*(.28+.52*pulse)" in cloud_shader
+    and "colour=ray.y>=0.?dream_vortex(ray,phase,footprint):dream_abyss(ray,phase,footprint);" in cloud_shader
+    and "horizon=1.-smoothstep(0.,.31,abs(ray.y))" in cloud_shader
+    and "return mix(colour,glow,horizon);" in cloud_shader
+    and sample.index("cloud_panorama_palette(v_clut.x,g_row)){rgb=u_semipass>=3?vec3(0.):dream_storm(")
+    < sample.index("if(!sky_sample_at(at,rgb,stp))"),
+    "Dream fills both hemispheres of the tagged sky with a continuous moving storm without adding scene lighting",
+)
+require(
+    "if(u_cloud_haze.w==8.)return moonlit_mountains(ray);" in cloud_shader
+    and "if(u_cloud_light.w>0.)sky=moonlit_disk(sky,ray,footprint);" in cloud_shader
+    and "vec3 centre=normalize(u_cloud_light.xyz);" in cloud_shader
+    and "vec2(-4.,1.)*phase" in cloud_shader
+    and "vec2(-9.,3.)*phase" in cloud_shader
+    and "vec3 colour=col5(sky_texel(at.x,at.y,false));" in renderer
+    and "return vec2(clear,distant*(1.-clear));" in renderer
+    and "moonlit_ridge_texel(cell+ivec2(1,1)),f.x),f.y)" in renderer
+    and "return ridge*(1.-smoothstep(46.,72.,row));" in cloud_shader
+    and "u_cloud_haze.w==8. && u_sky_grown.z==1" in sample
+    and "cloud_panorama_palette(v_clut.x,g_row) && g_row==int(u_cloud_palette.y)" in sample
+    and sample.index("rgb=u_semipass>=3?vec3(0.):moonlit_panorama(at)") < sample.index("if(!sky_sample_at(at,rgb,stp))"),
+    "Prison has moonlit cloud fronts and keeps both layers of the source skyline with a soft fade into the valley",
+)
+require(
+    "if(u_cloud_haze.w==9.)return fortress_storm(ray);" in cloud_shader
+    and "vec2(7.,-3.)*phase" in cloud_shader
+    and "vec2(-14.,5.)*phase" in cloud_shader
+    and "return peak>=14 || (peak>=5 && (green>red || blue>red));" in renderer
+    and "return clear?vec4(0.,0.,0.,1.):vec4(col5(raw),0.);" in renderer
+    and "fortress_ridge_texel(cell+ivec2(1,1)),f.x),f.y)" in renderer
+    and "u_cloud_haze.w==9. && u_sky_grown.z==1" in sample
+    and sample.index("rgb=u_semipass>=3?vec3(0.):fortress_panorama(at)") < sample.index("if(!sky_sample_at(at,rgb,stp))"),
+    "Fortress blends wind-driven green storm fronts into a muted horizon without replacing the original rock texture",
+)
+smoke = read("src/game/render/factory_smoke_gl.inc")
+require(
+    "camera_aux_triangle(buffer,&count,triangle,6,5" in smoke
+    and "factory_smoke_mesh(&night->aux" in night
+    and "night_window_mesh(night, eye, yaw, lens" in night
+    and "night_terrain_mesh(night, eye, yaw, lens" in night
+    and "triangle[i*9+5]=v->page==0xFFFFu?(float)(v->clut&1u):0.0f;" in night
+    and "camera_aux_triangle(&night->aux,&count,triangle,9,7" in night
+    and "texel=tile.y==65535?(supplied_mesh!=0?translucent_uv" in night
+    and "source_depth_scale=ray.z" in night
+    and "source_depth_scale/gl_FragCoord.w" in night,
+    "all additional sky geometry is clipped by the common Panini strips and its fog uses source depth",
+)
+require(
+    "if (night_terrain_needs_refresh(mesh, current.camera[3], wants_source))" in night
+    and "night_terrain_refresh(mesh, current.camera[3], psx_host_mono_ms()," in night
+    and "psx_game_night_geometry, night_upload_terrain, night, realloc);" in night
+    and "psx_camera_fog_exit_visible(atan((horizon-120.0)/focal_y)" in night,
+    "the actual renderer uses the retryable terrain cache and the true upper view keeps needed fog meshes",
+)
+terrain_prepare = between(night, "static int night_prepare_terrain_frame(", "static NightView night_view(")
+require(
+    "if (!night_terrain_source_ready(&night->terrain)) return 0;" in terrain_prepare
+    and "frame->window_count < 0 || (frame->window_count && !night_aux_bind" in terrain_prepare
+    and "frame->terrain_count < 0 || (frame->terrain_count && !night_aux_bind" in terrain_prepare
+    and "stride==3?&night->aux_window_vbo:&night->aux_vbo" in night
+    and "has_windows, needs_terrain, vram, &frame)) {\n                night->outdoor_exposure = fmaxf(outside, basin);"
+    in night,
+    "the replacement is committed only after the required meshes are ready in separate buffers",
 )
 
 require(
-    '"  if (u_visual > 0.5 && v_sky_on != 0 && a_sky_column < 0.0) {\\n"' in vertex
+    '"  if (u_visual > 0.5 && v_sky_on != 0 && sky_column < 0.0) {\\n"' in vertex
     and '"    float down = max(u_sky_frame.w, 0.0); p.y += down; v_sky.yw += vec2(down);\\n"' in vertex
-    and "vp[27] = s_sky_column < 0.0f && ys[i] == s_sprite_y ? -s_sky_column : s_sky_column;" in renderer
+    and "vp[27] = world_flow ? lava_uv[i][1] : (s_sky_column < 0.0f && ys[i] == s_sprite_y ? -s_sky_column : s_sky_column);"
+    in renderer
     and "floorf(fabsf(column) + 0.5f)" in renderer
     and "gr_set_sky_column(bottom_edge ? -column : column);" in gpu,
     "only the visual bottom edge of a fixed background follows the horizon, with matching panorama coordinates",

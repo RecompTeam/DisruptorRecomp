@@ -125,12 +125,19 @@ void gl_renderer_set_level_materials(int mission, uint32_t ticks) {
 static int level_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, const int us[3], const int vs[3]) {
     if (!s_level_material_mission || ((page >> 7) & 3) != 1 || clut_x != 320) return 0;
     const int fortress = s_level_material_mission == 13;
-    if (!fortress && clut_y >= 288 && clut_y < 312) return clut_y < 300 ? 1 : 2;
-    if (fortress ? clut_y < 228 || clut_y >= 240 : clut_y < 216 || clut_y >= 228) return 0;
+    const int dream = s_level_material_mission == 12;
+    const int mars = s_level_material_mission == 6;
+    const int io = s_level_material_mission == 9;
+    if (!dream && !fortress && !mars && !io && clut_y >= 288 && clut_y < 312) return clut_y < 300 ? 1 : 2;
+    const int first_row = io ? 204 : mars ? 264 : (dream || fortress ? 228 : 216);
+    if (clut_y < first_row || clut_y >= first_row + 12) return 0;
 
     const int u = us[0] & 224, v = vs[0] & 224;
     for (int i = 1; i < 3; ++i)
         if ((us[i] & 224) != u || (vs[i] & 224) != v) return 0;
+    if (dream) return psx_dream_lava_atlas_index(page, u, v) >= 0 ? 1 : 0;
+    if (mars) return psx_mars_river_atlas_index(page, u, v) >= 0 ? 1 : 0;
+    if (io) return psx_io_lava_atlas_index(page, u, v) >= 0 ? 1 : 0;
     if (fortress) return psx_fortress_pool_atlas_index(page, u, v) >= 0 ? 2 : 0;
     const int x = ((page & 15) * 64 + u / 2) & 1023;
     const int y = ((page & 16) * 16 + v) & 511;
@@ -259,8 +266,13 @@ static int level_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, const
     "  int packed_entry = int(texelFetch(u_fortress_water_patch, ivec2(across,stripe), 0).r);\n" \
     "  return packed_entry != 0 && (packed_entry & 255) == index ? packed_entry >> 8 : index;\n" \
     "}\n" \
+    "bool mars_river_palette(int row){ return row >= 264 && row < 276; }\n" \
+    "bool io_lava_palette(int row){ return row >= 204 && row < 216; }\n" \
+    "bool world_flow_palette(int row){ return io_lava_palette(row) || (row >= 228 && row < 240) || mars_river_palette(row); }\n" \
     "int water_clut_base(int family){\n" \
-    "  return family == 1 ? 288 : (v_clut.y < 240 ? 228 : 300);\n" \
+    "  if (family == 1 && io_lava_palette(v_clut.y)) return 204;\n" \
+    "  if (family == 1 && mars_river_palette(v_clut.y)) return 264;\n" \
+    "  return family == 1 && v_clut.y >= 240 ? 288 : (v_clut.y < 240 ? 228 : 300);\n" \
     "}\n" \
     "vec3 factory_water_texel(ivec2 pos, int side, int phase){\n" \
     "  pos = ivec2(mod(vec2(pos), float(32 * side)));\n" \
@@ -286,25 +298,152 @@ static int level_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, const
     "  if (side == 3) index = fortress_water_index(pos, phase, index);\n" \
     "  return col5(vram_at(v_clut.x + index, g_row));\n" \
     "}\n" \
-    "vec3 factory_water_sample(vec2 point, int side, int phase){\n" \
+    "vec2 water_sample_position(vec2 point, int side){\n" \
     "  vec2 at = point - 0.5;\n" \
     "  if (side != 3) {\n" \
     "    vec2 edge = mod(point + 16.0, 32.0) - 16.0;\n" \
     "    at = point - 0.65 * edge * (1.0 - smoothstep(vec2(0.0), vec2(3.0), abs(edge))) - 0.5;\n" \
     "  }\n" \
+    "  return at;\n" \
+    "}\n" \
+    "vec3 factory_water_sample(vec2 point, int side, int phase){\n" \
+    "  vec2 at = water_sample_position(point, side);\n" \
     "  ivec2 first = ivec2(floor(at)); vec2 weight = fract(at);\n" \
     "  vec3 top = mix(factory_water_texel(first, side, phase), factory_water_texel(first + ivec2(1, 0), side, phase), weight.x);\n" \
     "  vec3 bottom = mix(factory_water_texel(first + ivec2(0, 1), side, phase),\n" \
     "                    factory_water_texel(first + ivec2(1, 1), side, phase), weight.x);\n" \
     "  return mix(top, bottom, weight.y);\n" \
     "}\n" \
+    "int dream_lava_raw(ivec2 pos, int phase){\n" \
+    "  pos = pos & ivec2(63);\n" \
+    "  int tile = (pos.y / 32) * 2 + pos.x / 32;\n" \
+    "  int index = 2 + 23 * tile + phase;\n" \
+    "  ivec2 cell = ivec2(45 - index / 10, 15 - index % 10);\n" \
+    "  int word = vram_at(cell.x * 16 + (pos.x & 31) / 2, cell.y * 32 + (pos.y & 31));\n" \
+    "  return vram_at(v_clut.x + ((word >> ((pos.x & 1) * 8)) & 255), g_row);\n" \
+    "}\n" \
+    "bool dream_lava_sample(vec2 point, int phase, out vec3 color){\n" \
+    "  vec2 at = water_sample_position(point, 2);\n" \
+    "  ivec2 first = ivec2(floor(at)); vec2 weight = fract(at);\n" \
+    "  ivec4 colors = ivec4(dream_lava_raw(first, phase), dream_lava_raw(first + ivec2(1, 0), phase),\n" \
+    "                      dream_lava_raw(first + ivec2(0, 1), phase), dream_lava_raw(first + ivec2(1, 1), phase));\n" \
+    "  if (any(equal(colors, ivec4(0))) || ((colors.x | colors.y | colors.z | colors.w) & 0x8000) != 0) return false;\n" \
+    "  color = mix(mix(col5(colors.x), col5(colors.y), weight.x), mix(col5(colors.z), col5(colors.w), weight.x), weight.y);\n" \
+    "  return true;\n" \
+    "}\n" \
+    "bool dream_lava_color(vec2 point, float time, out vec3 color){\n" \
+    "  if (!dream_lava_sample(point + vec2(48.0, -288.0) * time, 0, color)) return false;\n" \
+    "  float detail = 0.20 * (1.0 - smoothstep(0.5, 1.8, g_lava_footprint));\n" \
+    "  if (detail > 0.0) {\n" \
+    "    vec2 ripple = mat2(2.0, 1.0, -1.0, 2.0) * point + vec2(-173.0, -391.0) * time;\n" \
+    "    vec3 fine;\n" \
+    "    if (!dream_lava_sample(ripple, 11, fine)) return false;\n" \
+    "    color = mix(color, fine, detail);\n" \
+    "  }\n" \
+    "  return true;\n" \
+    "}\n" \
+    "int mars_river_raw(ivec2 pos){\n" \
+    "  pos = pos & ivec2(63);\n" \
+    "  int index = 17 + 23 * ((pos.y / 32) * 2 + pos.x / 32);\n" \
+    "  ivec2 cell = ivec2(45 - index / 10, 15 - index % 10);\n" \
+    "  int word = vram_at(cell.x * 16 + (pos.x & 31) / 2, cell.y * 32 + (pos.y & 31));\n" \
+    "  return vram_at(v_clut.x + ((word >> ((pos.x & 1) * 8)) & 255), g_row);\n" \
+    "}\n" \
+    "bool mars_river_sample(vec2 point, out vec3 color){\n" \
+    "  vec2 at = point - 0.5;\n" \
+    "  ivec2 first = ivec2(floor(at)); vec2 weight = fract(at);\n" \
+    "  ivec4 colors = ivec4(mars_river_raw(first), mars_river_raw(first + ivec2(1, 0)),\n" \
+    "                      mars_river_raw(first + ivec2(0, 1)), mars_river_raw(first + ivec2(1, 1)));\n" \
+    "  if (any(equal(colors, ivec4(0))) || ((colors.x | colors.y | colors.z | colors.w) & 0x8000) != 0) return false;\n" \
+    "  color = mix(mix(col5(colors.x), col5(colors.y), weight.x), mix(col5(colors.z), col5(colors.w), weight.x), weight.y);\n" \
+    "  return true;\n" \
+    "}\n" \
+    "bool mars_river_color(vec2 point, float tick, out vec3 color){\n" \
+    "  float detail = 1.0 - smoothstep(1.0, 2.4, g_lava_footprint);\n" \
+    "  vec3 mean;\n" \
+    "  if (detail < 1.0) {\n" \
+    "    int average = vram_at(v_clut.x + 5, g_row);\n" \
+    "    if (average == 0 || (average & 0x8000) != 0) return false;\n" \
+    "    mean = col5(average);\n" \
+    "    if (detail <= 0.0) { color = mean; return true; }\n" \
+    "  }\n" \
+    "  vec2 drift = point * 1.25 + vec2(96.0, -160.0) * (tick / 1024.0);\n" \
+    "  vec2 bend = sin(6.2831853 * fract(vec2((drift.y + 0.5 * drift.x) / 64.0 + tick / 128.0,\n" \
+    "                                       (drift.x - 0.25 * drift.y) / 64.0 - tick / 256.0)));\n" \
+    "  if (!mars_river_sample(drift + bend * vec2(3.0, 2.25), color)) return false;\n" \
+    "  if (detail < 1.0) color = mix(mean, color, detail);\n" \
+    "  return true;\n" \
+    "}\n" \
+    "int io_lava_raw(ivec2 pos, int phase){\n" \
+    "  pos = ivec2(mod(vec2(pos), 96.0));\n" \
+    "  int index = 5 * ((pos.y / 32) * 3 + pos.x / 32) + phase;\n" \
+    "  int address = 26 + index + (index >= 4 ? 6 : 0) + (index >= 8 ? 3 : 0) +\n" \
+    "                (index >= 15 ? 3 : 0) + (index >= 22 ? 3 : 0) + (index >= 29 ? 3 : 0);\n" \
+    "  ivec2 cell = ivec2(63 - address / 10, 15 - address % 10);\n" \
+    "  int word = vram_at(cell.x * 16 + (pos.x & 31) / 2, cell.y * 32 + (pos.y & 31));\n" \
+    "  return vram_at(v_clut.x + ((word >> ((pos.x & 1) * 8)) & 255), g_row);\n" \
+    "}\n" \
+    "bool io_lava_sample(vec2 point, int phase, out vec3 color){\n" \
+    "  vec2 at = point - 0.5;\n" \
+    "  ivec2 first = ivec2(floor(at)); vec2 weight = fract(at);\n" \
+    "  ivec4 colors = ivec4(io_lava_raw(first, phase), io_lava_raw(first + ivec2(1, 0), phase),\n" \
+    "                      io_lava_raw(first + ivec2(0, 1), phase), io_lava_raw(first + ivec2(1, 1), phase));\n" \
+    "  if (any(equal(colors, ivec4(0))) || ((colors.x | colors.y | colors.z | colors.w) & 0x8000) != 0) return false;\n" \
+    "  color = mix(mix(col5(colors.x), col5(colors.y), weight.x), mix(col5(colors.z), col5(colors.w), weight.x), weight.y);\n" \
+    "  return true;\n" \
+    "}\n" \
+    "bool io_lava_color(vec2 point, float tick, out vec3 color){\n" \
+    "  float detail = 1.0 - smoothstep(0.9, 2.4, g_lava_footprint);\n" \
+    "  vec3 mean;\n" \
+    "  if (detail < 1.0) {\n" \
+    "    int average = vram_at(v_clut.x, g_row);\n" \
+    "    if (average == 0 || (average & 0x8000) != 0) return false;\n" \
+    "    mean = col5(average);\n" \
+    "    if (detail <= 0.0) { color = mean; return true; }\n" \
+    "  }\n" \
+    "  vec2 drift = point + vec2(48.0, -96.0) * (tick / 1024.0);\n" \
+    "  vec2 bend = sin(6.2831853 * fract(vec2((drift.y + 0.5 * drift.x) / 96.0 + tick / 256.0,\n" \
+    "                                       (drift.x - 0.25 * drift.y) / 96.0 - tick / 512.0)));\n" \
+    "  drift += bend * vec2(2.25, 1.6);\n" \
+    "  // A 64-tick visual cycle is close to the original 60 and wraps exactly with the retained clock.\n" \
+    "  float cycle = mod(tick, 64.0) * (5.0 / 64.0);\n" \
+    "  int phase = int(floor(cycle));\n" \
+    "  if (!io_lava_sample(drift, phase, color)) return false;\n" \
+    "  if (fract(cycle) > 0.0) {\n" \
+    "    vec3 following;\n" \
+    "    if (!io_lava_sample(drift, (phase + 1) % 5, following)) return false;\n" \
+    "    color = mix(color, following, fract(cycle));\n" \
+    "  }\n" \
+    "  if (detail < 1.0) color = mix(mean, color, detail);\n" \
+    "  return true;\n" \
+    "}\n" \
     "bool factory_water_color(vec2 uv, int family, out vec3 color){\n" \
     "  ivec2 origin = v_sampled.xy & ivec2(224);\n" \
     "  if (any(notEqual(origin, v_sampled.zw & ivec2(224)))) return false;\n" \
     "  ivec2 pixel = (ivec2(v_tpage.x * 2, v_tpage.y) + origin) & ivec2(2047, 511);\n" \
     "  int x = pixel.x / 32, y = pixel.y / 32;\n" \
+    "  if (family == 1 && io_lava_palette(v_clut.y)) {\n" \
+    "    int address = (63 - x) * 10 + 15 - y;\n" \
+    "    if (y < 6 || y >= 16 || address < 26 || address > 88 ||\n" \
+    "        (address >= 30 && address < 36) || (address >= 40 && address < 43) ||\n" \
+    "        (address >= 50 && address < 53) || (address >= 60 && address < 63) ||\n" \
+    "        (address >= 70 && address < 73)) return false;\n" \
+    "    float tick = u_factory_water_tick > 0.0 ? u_factory_water_tick - 1.0 : v_material_animation.y;\n" \
+    "    return io_lava_color(g_lava_point, tick, color);\n" \
+    "  }\n" \
+    "  if (family == 1 && mars_river_palette(v_clut.y)) {\n" \
+    "    int address = (45 - x) * 10 + 15 - y;\n" \
+    "    if (y < 6 || y >= 16 || address < 17 || address > 112 || (address >= 106 && address < 110)) return false;\n" \
+    "    float tick = u_factory_water_tick > 0.0 ? u_factory_water_tick - 1.0 : v_material_animation.y;\n" \
+    "    return mars_river_color(g_lava_point, tick, color);\n" \
+    "  }\n" \
     "  int side, tile, phase = 0;\n" \
-    "  if (family == 1) {\n" \
+    "  bool dream = family == 1 && v_clut.y < 240;\n" \
+    "  if (dream) {\n" \
+    "    int index = (45 - x) * 10 + 13 - y;\n" \
+    "    if (y < 6 || y >= 16 || index < 0 || index >= 92) return false;\n" \
+    "    side = 2; tile = index / 23;\n" \
+    "  } else if (family == 1) {\n" \
     "    side = 2;\n" \
     "    if (y >= 6 && y <= 14 && x >= 36 && x <= 43) tile = (42 + (x & 1) - x) / 2;\n" \
     "    else if (y == 15 && x >= 35 && x <= 42) tile = (42 - (x & 1) - x) / 2;\n" \
@@ -331,6 +470,7 @@ static int level_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, const
     "  if (family == 2) { color = factory_water_sample(point, side, phase); return true; }\n" \
     "  float tick = u_factory_water_tick > 0.0 ? u_factory_water_tick - 1.0 : v_material_animation.y;\n" \
     "  float time = tick / 1024.0;\n" \
+    "  if (dream) return dream_lava_color(g_lava_point, time, color);\n" \
     "  vec3 broad = factory_water_sample(point + vec2(0.0, -790.0) * time, side, 0);\n" \
     "  float footprint = max(length(g_dx), length(g_dy));\n" \
     "  float detail = 0.19 * (1.0 - smoothstep(0.6, 2.0, footprint));\n" \

@@ -35,7 +35,8 @@ bool row_shown(std::string_view key);
 std::vector<int> interpolation_rate_choices(int top, int retained);
 enum class ControlsTab { mouse, gamepad, keys };
 inline constexpr const char* kControlsTabs[] = {"Mouse", "Gamepad", "Keybindings"};
-ControlsTab controls_tab_of(std::string_view group);
+// Section titles may be shared by tabs; their first option keys are unique.
+ControlsTab controls_tab_of(std::string_view section_key);
 std::span<const wchar_t* const> page_labels();
 
 // Bytes that are not UTF-8 come out as U+FFFD, a lone surrogate going back the same way.

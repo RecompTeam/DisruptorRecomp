@@ -13,13 +13,15 @@ extern "C" {
 #define PSX_SUPPLEMENTAL_RANGES 8192u
 #define PSX_SUPPLEMENTAL_STRICT_SPAN 3
 #define PSX_SUPPLEMENTAL_FAR (1 << 20) /* a band's side with no edge, past any column */
+#define PSX_SUPPLEMENTAL_PROJECTED_GUARD 4
 
-static inline int psx_supplemental_span_kind(int near_face, int32_t least, int32_t most, int32_t left, int32_t right) {
-    return near_face || (least < left && most > right) ? PSX_SUPPLEMENTAL_STRICT_SPAN : 2;
+static inline int psx_supplemental_span_kind(int near_face, int projected_near, int two_edges) {
+    return (near_face && !projected_near) || two_edges ? PSX_SUPPLEMENTAL_STRICT_SPAN : 2;
 }
 
-static inline int psx_supplemental_draw_kind(int kind, int zbuffer_oracle) {
-    if (kind == PSX_SUPPLEMENTAL_STRICT_SPAN) return zbuffer_oracle ? 0 : 1;
+static inline int psx_supplemental_draw_kind(int kind, int zbuffer_oracle, int near_face, int world_depth) {
+    if (kind == PSX_SUPPLEMENTAL_PROJECTED_GUARD) return !zbuffer_oracle && world_depth ? 0 : 1;
+    if (kind == PSX_SUPPLEMENTAL_STRICT_SPAN || (kind == 2 && near_face && !world_depth)) return zbuffer_oracle ? 0 : 1;
     return kind == 2 ? 0 : kind;
 }
 
@@ -28,6 +30,12 @@ typedef struct {
     uint32_t start, end;
     int32_t left, right;
 } PsxSupplementalRange;
+
+static inline int psx_supplemental_whole_kind(const PsxSupplementalRange *range) {
+    if (!range || range->left <= range->right) return 0;
+    return range->left == PSX_SUPPLEMENTAL_FAR + 1 && range->right == -PSX_SUPPLEMENTAL_FAR
+        ? PSX_SUPPLEMENTAL_PROJECTED_GUARD : 1;
+}
 
 typedef struct {
     PsxSupplementalRange ranges[2][PSX_SUPPLEMENTAL_RANGES];
@@ -70,6 +78,11 @@ static inline void psx_supplemental_band(PsxSupplemental *s, uint32_t start, uin
 
 static inline void psx_supplemental_add(PsxSupplemental *s, uint32_t start, uint32_t end) {
     psx_supplemental_band(s, start, end, PSX_SUPPLEMENTAL_FAR, -PSX_SUPPLEMENTAL_FAR);
+}
+
+/* A proven presentation guard face still falls back to whole-room policy without world depth. */
+static inline void psx_supplemental_add_projected(PsxSupplemental *s, uint32_t start, uint32_t end) {
+    psx_supplemental_band(s, start, end, PSX_SUPPLEMENTAL_FAR + 1, -PSX_SUPPLEMENTAL_FAR);
 }
 
 static inline const PsxSupplementalRange *psx_supplemental_find(const PsxSupplemental *s, uint32_t address) {

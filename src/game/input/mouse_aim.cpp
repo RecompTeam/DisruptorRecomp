@@ -1090,10 +1090,11 @@ void mouse_aim_frame() {
     const double shown = g_mouse.shown_yaw_fraction;
     g_mouse.shown_yaw_fraction = g_mouse.fractional_yaw;
     const bool stick_turns = pad_in_focus && g_mouse.sticks.layout != disruptor::sticks::Layout::classic;
-    set_residual(
-        g_mouse.high_precision_camera && ((g_mouse.captured && mouse_turn && g_mouse.mouse_aim_enabled) || stick_turns)
-            ? shown
-            : 0.0);
+    // Selection lists suspend steering, not the view of the world behind them.
+    const bool list_keeps_view = live && g_mouse.gameplay_drawn && !demo && !front_end &&
+        (scene == disruptor::weapon_list::kWeaponList || scene == disruptor::weapon_list::kPsionicList);
+    const bool mouse_yaw = g_mouse.captured && g_mouse.mouse_aim_enabled && (mouse_turn || list_keeps_view);
+    set_residual(g_mouse.high_precision_camera && (mouse_yaw || stick_turns) ? shown : 0.0);
 
     if (g_mouse.log && g_mouse.frame % 60u == 0u) {
         uint64_t geometry_world = 0;

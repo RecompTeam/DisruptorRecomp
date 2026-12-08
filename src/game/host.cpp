@@ -4,6 +4,8 @@
 #include "config_loader.h"
 #include "game/achievements/game_client.h"
 #include "game/audio/bass_cut.h"
+#include "game/frame/stock_frames.h"
+#include "game/frame/frame_rate.h"
 #include "game/language/language.h"
 #include "game/input/baton_choice.h"
 #include "game/input/gamepad.h"
@@ -15,6 +17,7 @@
 #include "game/render/far_rendering.h"
 #include "game/render/archive_terminal.h"
 #include "game/render/ddgi_level.h"
+#include "game/render/dynamic_sky.h"
 #include "game/render/movie_smoothing.h"
 #include "game/movies/runtime.h"
 #include "game/session/capsule.h"
@@ -29,7 +32,9 @@
 #include "game/settings/user_folder.h"
 #include "game/render/precision_routes.h"
 #include "game/render/sky_grower.h"
+#include "game/render/sky_panorama.h"
 #include "game/render/impact_indicator.h"
+#include "game/input/vertical_camera.h"
 #include "gpu.h"
 #include "host_ui.h"
 #include "host_osd.h"
@@ -75,8 +80,33 @@ static constexpr std::string_view drain_audio_pipeline = "198cbc4ad18127a860cb9d
 static constexpr std::string_view native_list_pipeline = "7e9a7be88aee74e4245c168bd42c1f8004de20f206f8b97c2483c7318c68c9e0";
 // The impact preview only reads existing pose/primitive data and adds no snapshot state.
 static constexpr std::string_view impact_preview_pipeline = "65f2e26b88525aa57bb4b39d9dea36818b6ccc1bf06b41cf7c72aeb21d3d5b19";
+static constexpr std::string_view camera_projection_pipeline = "7798a48c49341d3469479778f3abe008d17dfd832664d6fe9858c9b4bff9f37c";
+// Framebuffer camera bindings are derived presentation state, not snapshot fields.
+static constexpr std::string_view camera_frame_pipeline = "17f48bd640a7a3d39f9b9edb6fbb0697e09dca2c88d5add8ef41c35c119df265";
+// The projected light-table guard changes only the mesh emission path.
+static constexpr std::string_view projected_light_pipeline = "e3346e688e9307fb46ad88806b6b96b27add2f1b6ead576eea469c6dfa9014e3";
+// The actor role uses existing tag padding. Lava alignment is transient presentation data.
+static constexpr std::string_view actor_material_pipeline = "bb97d6b6cea33e4c5b34f710c09fb492c0e85c817b003d1912d92fe79f0b02c3";
+// Projected size recovery only changes the independent presentation mesh.
+static constexpr std::string_view projected_size_pipeline = "04c0b6435a6adf7c64658a05d75ea4bd465cd5ba3a3783e811156516188e6941";
+// The projected portal guard and full-view recovery are transient renderer metadata.
+static constexpr std::string_view projected_visibility_pipeline = "72d60dc098b3165ef702d4e3480d1735256dd7d79b9e53389aa5bd8b464f31d3";
+static constexpr std::string_view relocated_visibility_pipeline = "f3f18815cbbb3bb62325357ccb7e60f41f899c5997027946abaad567048afd3d";
+static constexpr std::string_view projected_backdrop_pipeline = "b8140436afcc1355485c0730dd6304943b95e4eeef99be759b6762f4c0133a63";
+static constexpr std::string_view blast_animation_pipeline = "453c2984727138dba33e1e8e8ab171f379b187f0f82cef733e127aca04cafa27";
+static constexpr std::string_view drain_animation_pipeline = "c0ad41773e7b5023e200a7c1c2eba7b18776ff996d8b3bed8d71ec62057f17f7";
+static constexpr std::string_view drain_source_animation_pipeline = "4bfc9bccf6ce5013c922611840b5615f8247845aa28432f818ba644b604eb590";
+// Blast's three renderer-local wave-mode loads do not change the serialized machine layout.
+static constexpr std::string_view blast_wave_pipeline = "3f803c09fcf9adbc62275cebe59a155d94767a9a39862c636c90035070b3e9cf";
+// The menu light mask is transient GPU presentation data, not part of a saved machine.
+static constexpr std::string_view menu_light_pipeline = "e08dec15f44edce4ef7cf16b7907406cc3e6b7f647a1095428812eec5cc17e0b";
 static bool frame_state_layout(std::string_view id) {
-    return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline;
+    return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline ||
+        id == camera_projection_pipeline || id == camera_frame_pipeline || id == projected_light_pipeline ||
+        id == actor_material_pipeline || id == projected_size_pipeline || id == projected_visibility_pipeline ||
+        id == relocated_visibility_pipeline || id == projected_backdrop_pipeline || id == blast_animation_pipeline ||
+        id == drain_animation_pipeline || id == drain_source_animation_pipeline || id == blast_wave_pipeline ||
+        id == menu_light_pipeline;
 }
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {
@@ -132,12 +162,13 @@ void apply_second_keys(const PSXRecompV4::UserSettings &settings) {
 }  // namespace
 
 void psx_game_settings_defaults(PSXRecompV4::UserSettings &settings) {
-    settings = disruptor::settings::with_defaults(settings);
+    settings = disruptor::settings::with_defaults(settings, disruptor::settings::camera_replay_override());
 }
 
 bool psx_game_settings_loaded(const PSXRecompV4::UserSettings &settings) {
     disruptor_diagnostics_configure(settings.has_detailed_logging && settings.detailed_logging);
     disruptor::sky_grower::configure(settings.enhanced_skyboxes);
+    disruptor_camera_projection_set(disruptor::settings::camera_projection_for(settings, disruptor::settings::camera_replay_override()));
     disruptor_mouse_wheel_switching_set_enabled(settings.mouse_wheel_switching);
     disruptor::impact_indicator::set_enabled(settings.impact_indicator);
     disruptor::movies::enable(settings.has_hd_movies && settings.hd_movies);
@@ -277,6 +308,35 @@ int psx_game_rooftops_sky_view(int top, int32_t camera[4]) {
     return (direction & ~255) | disruptor_draw_camera(top, direction & 255, nullptr, nullptr);
 }
 
+int psx_game_draw_heading(int top) {
+    return disruptor_draw_camera(top, -1, nullptr, nullptr);
+}
+
+int psx_game_sky_atmosphere_view(int top, int *yaw, uint32_t *tick, int *clut_x, int *clut_y) {
+    if (!psx_mod_game_started() || psx_mod_read_byte(0x800715FCu) == 0x18u) return 0;
+    const uint8_t mission = psx_mod_read_byte(0x80071354u);
+    const uint8_t level = psx_mod_read_byte(0x80071518u);
+    if (mission < 1u || mission > 13u || psx_mod_read_byte(0x80056D24u + mission) != level) return 0;
+    const uint8_t scene = psx_mod_read_byte(disruptor::menu_rows::kPauseState);
+    if (scene != 0u && scene != disruptor::menu_rows::kPaused &&
+        scene != disruptor::weapon_list::kWeaponList && scene != disruptor::weapon_list::kPsionicList) return 0;
+    const SkyAtmosphereProfile *profile = sky_atmosphere_profile(level);
+    if (!profile) return 0;
+    *clut_x = *clut_y = -1;
+    if (profile->tiled) {
+        const uint32_t descriptor = psx_mod_read_word(disruptor::sky_panorama::kDescriptorPointer);
+        if (!disruptor::sky_panorama::in_ram(descriptor)) return 0;
+        const uint32_t column = psx_mod_read_word(descriptor + 1280u), row = psx_mod_read_word(descriptor + 1284u);
+        if (column > 1024u - 256u || row > 511u) return 0;
+        *clut_x = static_cast<int>(column);
+        *clut_y = static_cast<int>(row);
+    }
+    int64_t draw_tick = psx_mod_read_word(disruptor::stock_frames::kTicks);
+    *yaw = disruptor_draw_camera(top, psx_mod_read_byte(0x80077624u), nullptr, &draw_tick);
+    *tick = static_cast<uint32_t>(draw_tick);
+    return level;
+}
+
 int psx_game_night_sky_view(int top, int32_t camera[4], int *balcony) {
     if (!sky_level_visible(5u)) return -1;
     const int direction = sky_direction();
@@ -296,9 +356,14 @@ int psx_game_fast_boot_forced(void) {
     return forced && forced[0] && forced[0] != '0';
 }
 
+int psx_game_native_frame_cadence(void) {
+    return !disruptor_capsule_replaying_as_shown() && disruptor_frame_rate_native_ready();
+}
+
 int psx_game_states_configured(void) { return disruptor_language_settle(); }
 
 void psx_game_state_loaded(void) {
+    disruptor_frame_rate_reset_native_cadence();
     disruptor::movies::clear();
     disruptor::retail_options::state_loaded();
     disruptor::sticks::set_movement({});

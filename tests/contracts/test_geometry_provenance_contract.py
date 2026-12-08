@@ -539,8 +539,10 @@ def main() -> int:
     )
     require(
         "!native_wide && !visual_only" in sync_target_code
-        and "gr_wide_configure" in sync_target_code
-        and re.search(r"if \(!native_wide\) \{\s*gr_wide_configure\(\(int\)ws_disp_w\(\), 0\);", sync_target_code)
+        and "gr_wide_configure(width, offset);" in function_body(source, "geometry_camera_wide_configure")
+        and re.search(
+            r"if \(!native_wide\) \{\s*geometry_camera_wide_configure\(\(int\)ws_disp_w\(\), 0\);", sync_target_code
+        )
         is not None,
         "visual-only correction must use the same-width, zero-offset mirror",
     )

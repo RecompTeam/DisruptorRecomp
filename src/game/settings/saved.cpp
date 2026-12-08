@@ -150,6 +150,32 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
             s.impact_indicator = toml::find<bool>(d, "impact_indicator");
             s.has_impact_indicator = true;
         });
+        if (d.contains("impact_size")) try_get([&]{
+            const int size = toml::find<int>(d, "impact_size");
+            if (size >= 50 && size <= 300) { s.impact_size = size; s.has_impact_size = true; }
+        });
+        if (d.contains("impact_colour")) try_get([&]{
+            const std::string colour = toml::find<std::string>(d, "impact_colour");
+            for (int index = 0; index < kDisruptorCrosshairColourCount; ++index) {
+                if (colour == kDisruptorCrosshairColours[index]) {
+                    s.impact_colour = index;
+                    s.has_impact_colour = true;
+                }
+            }
+        });
+        if (d.contains("impact_opacity")) try_get([&]{
+            const int opacity = toml::find<int>(d, "impact_opacity");
+            if (opacity >= 10 && opacity <= 100) { s.impact_opacity = opacity; s.has_impact_opacity = true; }
+        });
+        // A legacy enabled marker inherited the centre style and used 60% of its alpha.
+        if (s.has_impact_indicator && s.impact_indicator && !s.has_impact_size && !s.has_impact_colour && !s.has_impact_opacity &&
+            !d.contains("impact_size") &&
+            !d.contains("impact_colour") && !d.contains("impact_opacity")) {
+            s.impact_size = s.crosshair_size;
+            s.impact_colour = s.crosshair_colour;
+            s.impact_opacity = static_cast<int>(std::lround(0.6 * s.crosshair_opacity));
+            s.has_impact_size = s.has_impact_colour = s.has_impact_opacity = true;
+        }
         if (d.contains("separate_vertical_speed")) try_get([&]{
             s.separate_vertical_speed = toml::find<bool>(d, "separate_vertical_speed");
             s.has_separate_vertical_speed = true;
@@ -396,6 +422,13 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
                 s.has_field_of_view = true;
             }
         });
+        if (d.contains("camera_projection")) try_get([&]{
+            const int value = toml::find<int>(d, "camera_projection");
+            if (value >= 0 && value <= 2) {
+                s.camera_projection = value;
+                s.has_camera_projection = true;
+            }
+        });
         if (d.contains("dynamic_shadows")) try_get([&]{
             s.dynamic_shadows = toml::find<bool>(d, "dynamic_shadows");
             s.has_dynamic_shadows = true;
@@ -588,9 +621,10 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
         s.has_horizontal_sensitivity || s.has_invert_horizontal ||
         s.has_vertical_look || s.has_vertical_sensitivity ||
         s.has_invert_vertical || s.has_auto_aim || s.has_crosshair || s.has_crosshair_shape || s.has_crosshair_size ||
-        s.has_crosshair_colour || s.has_crosshair_opacity || s.has_impact_indicator || s.has_separate_vertical_speed ||
+        s.has_crosshair_colour || s.has_crosshair_opacity || s.has_impact_indicator || s.has_impact_size ||
+        s.has_impact_colour || s.has_impact_opacity || s.has_separate_vertical_speed ||
         s.has_stick_layout || s.has_look_speed || s.has_look_deadzone || s.has_invert_look || s.has_analog_movement || s.has_vibration ||
-        s.has_field_of_view || s.has_probe_lighting || s.has_probe_strength ||
+        s.has_field_of_view || s.has_camera_projection || s.has_probe_lighting || s.has_probe_strength ||
         s.has_dynamic_shadows || s.has_shadow_strength || s.has_shadow_fill || s.has_shadow_underneath ||
         s.has_shot_lights || s.has_shot_light_strength || s.has_sun_lighting || s.has_sun_turn ||
         s.has_sun_raise || !s.sky_light_offsets.empty() ||
@@ -668,6 +702,12 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
             f << "crosshair_opacity = " << s.crosshair_opacity << "\n";
         if (s.has_impact_indicator)
             f << "impact_indicator = " << (s.impact_indicator ? "true" : "false") << "\n";
+        if (s.has_impact_size && s.impact_size >= 50 && s.impact_size <= 300)
+            f << "impact_size = " << s.impact_size << "\n";
+        if (s.has_impact_colour && s.impact_colour >= 0 && s.impact_colour < kDisruptorCrosshairColourCount)
+            f << "impact_colour = " << quoted(kDisruptorCrosshairColours[s.impact_colour]) << "\n";
+        if (s.has_impact_opacity && s.impact_opacity >= 10 && s.impact_opacity <= 100)
+            f << "impact_opacity = " << s.impact_opacity << "\n";
         if (s.has_separate_vertical_speed)
             f << "separate_vertical_speed = " << (s.separate_vertical_speed ? "true" : "false") << "\n";
         if (s.has_stick_layout && s.stick_layout >= 0 && s.stick_layout < kDisruptorStickLayoutCount)
@@ -767,6 +807,8 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
         if (s.has_field_of_view && s.field_of_view >= PSXRecompV4::kDisruptorFovMinimum &&
             s.field_of_view <= PSXRecompV4::kDisruptorFovMaximum)
             f << "field_of_view = " << s.field_of_view << "\n";
+        if (s.has_camera_projection && s.camera_projection >= 0 && s.camera_projection <= 2)
+            f << "camera_projection = " << s.camera_projection << "\n";
         if (s.has_probe_lighting)
             f << "probe_lighting = " << (s.probe_lighting ? "true" : "false") << "\n";
         if (s.has_probe_strength && s.probe_strength >= 0 && s.probe_strength <= 200)

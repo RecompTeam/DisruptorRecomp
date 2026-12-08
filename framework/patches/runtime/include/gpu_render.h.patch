@@ -1,5 +1,5 @@
 diff --git a/runtime/include/gpu_render.h b/runtime/include/gpu_render.h
-index b609ad9a2a7f8fe338b005d875b2f08771b09a03..aadd7cf52b45fbea138bd858fb2471ef5fd5fa54 100644
+index b609ad9a2a7f8fe338b005d875b2f08771b09a03..9ed7c5d3a62b273befd9b8df6d203ef80a79a116 100644
 --- a/runtime/include/gpu_render.h
 +++ b/runtime/include/gpu_render.h
 @@ -45,6 +45,49 @@
@@ -56,8 +56,8 @@ index b609ad9a2a7f8fe338b005d875b2f08771b09a03..aadd7cf52b45fbea138bd858fb2471ef
  void gr_wide_clear(int base_x, int y, int h, uint16_t color);
  /* sides: bit 0 = left synthetic margin, bit 1 = right. */
  void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides);
-+/* The game copied a whole frame buffer onto another: the wide picture of its rows follows, margins included. */
-+void gr_wide_copy_frame(int src_base_x, int src_y, int dst_base_x, int dst_y, int h);
++/* Whole-frame copies confirm the mirror transfer and, for a 240-row view, its camera binding. */
++int gr_wide_copy_frame(int src_base_x, int src_y, int dst_base_x, int dst_y, int h);
 +/* The game moved rows inside the world's frame at base_x: the wide picture's rows move with them. */
 +void gr_wide_copy_rows(int base_x, int src_x, int src_y, int dst_x, int dst_y, int w, int h);
  /* Draws a 15-bit framebuffer copy into the current wide surface only, sampling
@@ -94,7 +94,7 @@ index b609ad9a2a7f8fe338b005d875b2f08771b09a03..aadd7cf52b45fbea138bd858fb2471ef
      void (*wide_disable_target)(void);
      void (*wide_clear)(int base_x, int y, int h, uint16_t color);
      void (*wide_clear_margins)(int base_x, int y, int h, uint16_t color, int sides);
-+    void (*wide_copy_frame)(int src_base_x, int src_y, int dst_base_x, int dst_y, int h);
++    int (*wide_copy_frame)(int src_base_x, int src_y, int dst_base_x, int dst_y, int h);
 +    void (*wide_copy_rows)(int base_x, int src_x, int src_y, int dst_x, int dst_y, int w, int h);
      int  (*render_wide_display)(uint32_t *out, int pitch, int base_x,
                                  int disp_y, int disp_h);

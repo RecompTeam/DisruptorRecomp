@@ -28,6 +28,7 @@ int g_gte_writes = 0;
 int g_projection_writes = 0;
 double g_projection_center = 120.0;
 double g_projection_focal_scale = 1.0;
+double g_visibility_scale = 1.0;
 std::vector<std::uint32_t> g_guest_writes;
 int g_failures = 0;
 
@@ -156,7 +157,9 @@ void gpu_geometry_camera_projection_center_y_set(double center_y) {
 
 double gpu_geometry_camera_projection_center_y_get(void) { return g_projection_center; }
 void gpu_geometry_camera_projection_focal_scale_set(double scale) { g_projection_focal_scale = scale; }
-void gpu_geometry_camera_projection_end(void) {}
+void gpu_geometry_camera_visibility_scale_set(double scale) { g_visibility_scale = scale; }
+void gpu_geometry_camera_projection_changed(void) {}
+void gpu_geometry_camera_projection_end(void) { g_visibility_scale = 1.0; }
 int gpu_geometry_correction_enabled(void) { return 1; }
 int gpu_sprite_placement_available(void) { return 1; }
 
@@ -457,6 +460,26 @@ void test_cull_widening() {
         DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
     expect(cpu.gpr[2] == 0u,
            "padded primitive plane uses its verified $s4 depth");
+}
+
+void test_rotated_view_visibility() {
+    reset_state();
+    seed_live_game();
+    CPUState cpu{};
+    cpu.gte_ctrl[26] = 160u;
+    disruptor_camera_projection_set(PSX_CAMERA_PANINI);
+    disruptor_field_of_view_set(125);
+    activate(&cpu,22.0);
+    expect(g_visibility_scale < 0.31 && g_visibility_scale > 0.29,"pitch widens source azimuth to include the new upper corners");
+    cpu.gpr[16]=100u;
+    cpu.gpr[5]=static_cast<uint32_t>(-330);
+    cpu.gpr[2]=1u;
+    disruptor_vertical_camera_instruction_hook(&cpu,0x8003B90Cu,0x0202102Au,DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(cpu.gpr[2]==0u,"a high wall in the turned frustum survives the original vertical rejection");
+    disruptor_vertical_camera_instruction_hook(&cpu,kRendererRestore,kRendererRestoreOpcode,DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(g_visibility_scale==1.0 && !g_visibility_active,"the visibility envelope is not retained outside world submission");
+    disruptor_field_of_view_set(100);
+    disruptor_vertical_camera_recenter();
 }
 
 void seed_projectile(std::int16_t x, std::int16_t z, std::int16_t y) {
@@ -866,6 +889,7 @@ int main() {
     test_field_of_view_behind_mission_menus();
     test_field_of_view_in_demo();
     test_cull_widening();
+    test_rotated_view_visibility();
     test_projectile_alignment();
     test_target_and_drain();
     test_live_frames_count_drawn_play();

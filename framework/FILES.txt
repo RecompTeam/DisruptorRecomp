@@ -44,8 +44,11 @@ runtime/include/gpu_vk_renderer.h
 +runtime/include/gpu_texture_row.h
 +runtime/include/gpu_turn_clip.h
 +runtime/include/gpu_turned_perspective.h
++runtime/include/gpu_view_projection.h
++runtime/include/gpu_view_clip.h
 runtime/include/gpu_vram_dirty.h
 +runtime/include/gpu_world_depth.h
++runtime/include/gpu_depth_coverage.h
 +runtime/include/gpu_world_texel.h
 +runtime/include/gpu_ws_frame_kind.h
 +runtime/include/gpu_ws_hud_scale.h
@@ -104,6 +107,7 @@ runtime/src/gpu_gl_renderer.c
 +runtime/src/gpu_gl_swap_recovery.c.inc
 runtime/src/gpu_vk_renderer.c
 +runtime/src/gpu_gl_temporal.c.inc
++runtime/src/gpu_gl_view_projection.c.inc
 runtime/src/gpu_render.c
 runtime/src/gpu_vram_dirty.c
 runtime/src/gte.cpp

@@ -1794,6 +1794,8 @@ void View::crosshair_preview() {
     const bool on = session_.editable() && file.applies(*find_option("disruptor.crosshair_shape"));
     const disruptor::crosshair::Style style{value("disruptor.crosshair_shape"), value("disruptor.crosshair_size"),
                                             value("disruptor.crosshair_colour"), value("disruptor.crosshair_opacity")};
+    const disruptor::crosshair::ImpactStyle marker{value("disruptor.impact_size"), value("disruptor.impact_colour"),
+                                                  value("disruptor.impact_opacity")};
     int height = 1080;
     if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay())) height = mode->h;
     ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
@@ -1808,6 +1810,10 @@ void View::crosshair_preview() {
                                   shade(126, 128, 138), shade(126, 128, 138));
     draw->AddRect(at, ImVec2(at.x + size.x, at.y + size.y), colour(kBorder));
     disruptor::crosshair::draw(draw, ImVec2(at.x + size.x * 0.5f, at.y + size.y * 0.5f), height, style, fade);
+    if (value("disruptor.impact_indicator")) {
+        const ImVec2 impact(at.x + size.x * 0.77f, at.y + size.y * 0.74f);
+        disruptor::crosshair::draw_impact_ring(draw, impact, disruptor::crosshair::radius(height, marker.size), marker, fade);
+    }
     ImGui::Dummy(size);
 }
 
@@ -2874,7 +2880,7 @@ void View::rows() {
         if (option.kind == Kind::choice && !placement.group &&
             std::min(static_cast<int>(option.choices.size()), file.highest(option) + 1) < 2)
             continue;
-        if (tabbed && placement.group) tab = static_cast<int>(controls_tab_of(placement.group));
+        if (tabbed && placement.group) tab = static_cast<int>(controls_tab_of(placement.key));
         if (tabbed && tab != controls_tab_) continue;
         ImGui::PushID(option.key);
         // Rows 22 px apart with a line between them, a child row 20 px under the row it needs.
@@ -2896,7 +2902,7 @@ void View::rows() {
         if (std::string_view(option.key) == "disruptor.psionic_keys_use" && file.shown(*find_option("disruptor.number_keys")) == 1)
             pick_section();
         if (std::string_view(option.key) == "disruptor.achievements_sound") unlock_sound_row();
-        if (std::string_view(option.key) == "disruptor.crosshair_opacity") crosshair_preview();
+        if (std::string_view(option.key) == "disruptor.impact_opacity") crosshair_preview();
         ImRect row(start.x, start.y - 4.0f * scale_, start.x + width, ImGui::GetCursorScreenPos().y);
         if (row.Overlaps(card)) {
             const bool whole = card.Contains(row);

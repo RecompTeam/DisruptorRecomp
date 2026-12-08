@@ -467,13 +467,14 @@ uint32_t current_flags(void *) {
 
 namespace {
 disruptor::crosshair::Style g_crosshair_style{.size = PSXRecompV4::kDisruptorCrosshairSizeDefault};
+disruptor::crosshair::ImpactStyle g_impact_style;
 std::atomic<std::uint64_t> g_crosshair_taken{0};  /* the crosshair as the game's thread last answered the flags for it */
 std::atomic<std::uint64_t> g_crosshair_drawn{0};
 thread_local std::uint64_t g_crosshair_presented = 0;
 thread_local bool g_crosshair_presenting = false;
 
 void take_crosshair() {
-    g_crosshair_taken.store(disruptor::crosshair::packed(g_crosshair_style), std::memory_order_release);
+    g_crosshair_taken.store(disruptor::crosshair::packed(g_crosshair_style, {}, g_impact_style), std::memory_order_release);
 }
 
 std::uint64_t present_crosshair(int display_y) {
@@ -481,7 +482,7 @@ std::uint64_t present_crosshair(int display_y) {
     const std::uint64_t base = g_crosshair_taken.load(std::memory_order_acquire);
     if (!base || !impact_indicator::enabled()) return base;
     const auto impact = impact_indicator::shown(display_y);
-    return disruptor::crosshair::packed(disruptor::crosshair::unpacked(base), impact);
+    return disruptor::crosshair::with_impact(base, impact);
 }
 
 /* The crosshair alone, taken on the game's thread: the render thread draws it and nothing that thread may be changing. */
@@ -505,8 +506,8 @@ extern "C" std::uint64_t psx_game_crosshair_scale_snapshot(std::uint64_t snapsho
                                                             int picture_height, int drawable_height) {
     const auto impact = disruptor::crosshair::unpacked_impact(snapshot);
     if (!impact.visible) return snapshot;
-    return disruptor::crosshair::packed(disruptor::crosshair::unpacked(snapshot),
-                                        disruptor::crosshair::in_drawable(impact, picture_width, picture_height, drawable_height));
+    return disruptor::crosshair::with_impact(snapshot,
+                                             disruptor::crosshair::in_drawable(impact, picture_width, picture_height, drawable_height));
 }
 
 extern "C" void psx_game_crosshair_use_snapshot(std::uint64_t snapshot, int active) {
@@ -525,6 +526,13 @@ int crosshair_shape() { return g_crosshair_style.shape; }
 int crosshair_size() { return g_crosshair_style.size; }
 int crosshair_colour() { return g_crosshair_style.colour; }
 int crosshair_opacity() { return g_crosshair_style.opacity; }
+
+void set_impact_style(int size, int colour, int opacity) {
+    g_impact_style = disruptor::crosshair::clamped(disruptor::crosshair::ImpactStyle{size, colour, opacity});
+}
+int impact_size() { return g_impact_style.size; }
+int impact_colour() { return g_impact_style.colour; }
+int impact_opacity() { return g_impact_style.opacity; }
 
 void draw_arrow_at(float x, float y, int width, int height) {
     namespace pointer = disruptor::menu_pointer;
@@ -554,7 +562,7 @@ void draw_impact_marker(ImDrawList *draw, ImVec2 middle, int width, int height,
                         const disruptor::crosshair::Style &style, std::uint64_t snapshot) {
     const auto impact = disruptor::crosshair::unpacked_impact(snapshot);
     if (!impact.visible) return;
-    disruptor::crosshair::draw_impact(draw, middle, width, height, style, impact);
+    disruptor::crosshair::draw_impact(draw, middle, width, height, style, disruptor::crosshair::unpacked_impact_style(snapshot), impact);
 }
 
 /* The fixed centre and optional estimate of the visible impact. */

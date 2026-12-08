@@ -1670,6 +1670,47 @@ void test_high_precision_camera_residual() {
                  "release restores the exact retail presentation camera");
 }
 
+void test_selection_lists_hold_camera_yaw() {
+    reset_state();
+    g_mouse.enabled = g_mouse.mouse_aim_enabled = g_mouse.high_precision_camera = g_mouse.configured = true;
+    g_mouse.vertical_look_enabled = true;
+    g_mouse.horizontal_sensitivity = 0.08;
+    g_mouse.log = std::tmpfile();
+    psx_write_byte(kTestYawAddress, 100u);
+    mouse_aim_frame();
+    g_relative_x = -5.0f;
+    mouse_aim_frame();
+    mouse_aim_frame();
+    expect_close(g_camera_yaw_residual, 0.4, "the Dream recording's stationary camera has a fractional yaw");
+
+    for (const uint8_t scene : {disruptor::weapon_list::kWeaponList, disruptor::weapon_list::kPsionicList}) {
+        psx_write_byte(kSceneModeAddress, scene);
+        for (int frame = 0; frame < 3; ++frame) {
+            g_relative_x = g_relative_y = 25.0f;
+            mouse_aim_frame();
+            expect_close(g_camera_yaw_residual, 0.4, "a selection list preserves the stationary view");
+            expect(psx_read_byte(kTestYawAddress) == 100u, "a selection list consumes no yaw input");
+            expect_close(g_mouse.vertical_pitch, 0.0, "a selection list consumes no mouse pitch input");
+        }
+        psx_write_byte(kSceneModeAddress, 0u);
+        mouse_aim_frame();
+        expect_close(g_camera_yaw_residual, 0.4, "closing a selection list does not shift the picture");
+        expect(psx_read_byte(kTestYawAddress) == 100u, "discarded menu motion cannot turn the returning camera");
+    }
+
+    psx_write_byte(kSceneModeAddress, disruptor::weapon_list::kPsionicList);
+    g_vertical_input_allowed = 0;
+    mouse_aim_frame();
+    expect_close(g_camera_yaw_residual, 0.0, "a list without a live player keeps the retail camera");
+    g_vertical_input_allowed = 1;
+    g_front_end = 1;
+    mouse_aim_frame();
+    expect_close(g_camera_yaw_residual, 0.0, "the front end cannot retain the game's yaw remainder");
+    g_front_end = 0;
+    mouse_aim_frame();
+    expect_close(g_camera_yaw_residual, 0.0, "a stale list cannot restore the view before gameplay is drawn");
+}
+
 void expect_pressed(std::uint16_t mask, const char *message) {
     expect((g_pad_buttons & mask) == 0, message);
 }
@@ -2497,6 +2538,7 @@ int main(int argc, char **argv) {
         test_capture_release_and_frame_motion();
         test_focus_and_the_players_choice();
         test_high_precision_camera_residual();
+        test_selection_lists_hold_camera_yaw();
         test_modern_keyboard_mapping_and_merge();
         test_direct_weapon_mapping();
         test_mouse_wheel_modifier_order();

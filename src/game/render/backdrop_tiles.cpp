@@ -20,6 +20,8 @@
 #include "game/render/sky_grower.h"
 #include "game/render/sky_panorama.h"
 #include "gpu.h"
+#include "lockstep.h"
+#include "psx_netplay.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -87,8 +89,11 @@ int32_t opened(int32_t edge, bool right_edge, int32_t margin) {
 }
 
 uint32_t widened(uint32_t edge, bool right_edge) {
+    int32_t expanded = opened(static_cast<int32_t>(edge), right_edge, g_margin);
+    if (!g_ls_mode && !g_ls_replay_active && !psx_netplay_active())
+        expanded = gpu_ws_backdrop_projection_edge(expanded, right_edge ? 1 : 0);
     return static_cast<uint32_t>(
-        gpu_ws_widen_x(opened(static_cast<int32_t>(edge), right_edge, g_margin), right_edge ? 1 : 0));
+        gpu_ws_widen_x(expanded, right_edge ? 1 : 0));
 }
 
 }  // namespace
@@ -101,7 +106,7 @@ extern "C" void disruptor_backdrop_tiles_instruction_hook(
         case kReloadLeftEdge:
             if (instruction != kLoadLeftEdgeWord) return;
             g_own_left = static_cast<int32_t>(cpu->gpr[kEdgeRegister]);
-            /* a fogged opening is far, where walls dissolve over whatever lies behind them: only clear sky reaches past */
+            /* Only clear openings get extra margin beyond the projected span, where far walls can dissolve. */
             if (address == kLoadLeftEdge)
                 g_margin = cpu->read_word && cpu->read_word(cpu->gpr[kStackRegister] + kFadeStepSlot) == 0u ? kSkyMargin : 0;
             cpu->gpr[kEdgeRegister] = widened(cpu->gpr[kEdgeRegister], false);

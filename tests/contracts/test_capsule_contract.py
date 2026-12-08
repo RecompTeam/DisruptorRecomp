@@ -332,7 +332,7 @@ require(
     and "static void shown_capture(int kind, float alpha) {\n    int ww = 0, wh = 0;\n    gl_visible_size(&ww, &wh);\n"
     "    const int sequence = shown_log_picture(kind, alpha, ww, wh, 0, 0);\n"
     in renderer
-    and "    shown_snap(sequence);\n    shown_count(kind);\n" in renderer
+    and "    shown_snap(sequence);\n    shown_count(kind == 1 && alpha < 1.0f);\n" in renderer
     and "static void shown_keep(GLuint source, int x, int y, int ww, int wh, int kind, float alpha, int script, int logged) {\n"
     "    if (s_shown_left <= 0) return;\n"
     in renderer
@@ -408,7 +408,7 @@ require(
     and "    s_interp_cur_cycle = cycle;\n    s_interp_captures++;\n}\n" in renderer
     and "        picture->cycle = cycle;" in renderer
     and "    s_interp_shown_cycle = s_interp_picture[image].cycle;" in renderer
-    and "        if (log_session) shown_log_picture(1, shown, ww, wh, before_swap, log_session);" in renderer
+    and "        if (log_session) shown_log_picture(1, shown, ww, wh, receipt.before_swap, log_session);" in renderer
     and "const int script = kind ? s_script_index : interp_direct_script_index();" in renderer
     and "s_shown_meta[s_shown_count].script = script;" in renderer
     and "    const uint64_t cycle = rth_replaying() ? s_rthx_cycle : psx_get_cycle_count();\n" in renderer
@@ -416,7 +416,7 @@ require(
     and "        if (rth_rec_call(RTH_PRESENT_VRAM, v, 13)) {\n"
     "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
     in renderer
-    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, 15)) {\n"
+    and "        if (rth_rec_call(RTH_PRESENT_WIDE, v, sizeof(v) / sizeof(v[0]))) {\n"
     "            s_static_fog_origin_queued = 0;\n            return;\n        }\n"
     in renderer
     and "        s_rthx_cycle = (uint64_t)(uint32_t)v[9] | (uint64_t)(uint32_t)v[10] << 32;\n" in temporal_thread
@@ -433,10 +433,13 @@ require(
     and "    double a = scripted >= 0.0f ? (double)scripted : (double)(now - s_interp_start) / (double)s_interp_duration;\n"
     in renderer
     and renderer.index("    s_script_index = scripted_match ? (int)s_script.pictures[s_script.next].sequence : -1;\n")
-    < renderer.index("    if (!optional) shown_capture(1, shown);\n")
+    < renderer.index("    if (!defer_log) {\n")
+    < renderer.index("        shown_capture(1, shown);\n")
     < renderer.index(
         "        if (scripted_match) psx_shown_script_presented(&s_script);\n        else psx_shown_script_missed(&s_script);\n"
     )
+    and "const int paced = scripted < 0.0f && period && s_interp_blend_mode == 2;" in renderer
+    and "const int defer_log = paced && (optional || (!dump_pending && !shown_snapshot_pending(1)));" in renderer
     and "    SDL_LockMutex(s_interp_mutex);\n    if (submitted) interp_script_wait();\n"
     "    if (submitted && job->generation == s_temp_generation) {\n"
     in renderer

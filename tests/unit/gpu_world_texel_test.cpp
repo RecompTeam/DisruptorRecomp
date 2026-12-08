@@ -1,5 +1,6 @@
 #include "gpu_uv.h"
 #include "gpu_world_texel.h"
+#include "gpu_depth_coverage.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -151,7 +152,56 @@ void the_last_texel_of_a_page_carries_its_mark() {
 
 }  // namespace
 
+static void test_depth_coverage_proof() {
+    static PsxDepthCoverage coverage{};
+    static uint16_t raw[PSX_COVERAGE_WORDS_W * PSX_COVERAGE_WORDS_H]{};
+    psx_depth_coverage_reset(&coverage);
+    const int stride=PSX_COVERAGE_WORDS_W;
+    for(int y=64;y<80;++y)for(int x=64;x<80;++x)raw[y*stride+x]=0x0707u;
+    raw[200*stride+512+7]=0x1234u;
+    raw[201*stride+512+7]=0x4567u;
+    psx_depth_coverage_upload(&coverage,raw,stride,512,200,256,2);
+    psx_depth_coverage_upload(&coverage,raw,stride,64,64,8,16);
+    PsxCoverageKey key{64,64,512,200,0,0,15,15,1,2,1};
+    expect(!psx_depth_coverage_test(&coverage,&key),"unknown texture tile cannot prove coverage");
+    psx_depth_coverage_upload(&coverage,raw,stride,72,64,8,16);
+    expect(psx_depth_coverage_test(&coverage,&key),"all sampled indices resolve to opaque words in both rows");
+    raw[201*stride+512+7]=0;
+    psx_depth_coverage_upload(&coverage,raw,stride,519,201,1,1);
+    expect(!psx_depth_coverage_test(&coverage,&key),"one transparent fade row invalidates the cached proof");
+    raw[201*stride+512+7]=0x8000u;
+    psx_depth_coverage_upload(&coverage,raw,stride,519,201,1,1);
+    expect(!psx_depth_coverage_test(&coverage,&key),"an STP texel is not covered by the opaque part of a blended command");
+    key.non_stp=0;
+    expect(psx_depth_coverage_test(&coverage,&key),"STP is covered by an entirely opaque command");
+    psx_depth_coverage_invalidate(&coverage,64,64,1,1);
+    expect(!psx_depth_coverage_test(&coverage,&key),"a GPU-written texture tile loses its proof");
+    psx_depth_coverage_upload(&coverage,raw,stride,64,64,16,16);
+    expect(psx_depth_coverage_test(&coverage,&key),"a later complete raw upload restores proof");
+    psx_depth_coverage_invalidate(&coverage,0,0,32,32);
+    expect(psx_depth_coverage_test(&coverage,&key),"unrelated framebuffer writes do not invalidate a material");
+    for(int y=200;y<202;++y)for(int x=512;x<768;++x)raw[y*stride+x]=0x3210u;
+    psx_depth_coverage_upload(&coverage,raw,stride,512,200,256,2);
+    psx_depth_coverage_invalidate(&coverage,64,64,16,16);
+    key.non_stp=1;
+    expect(psx_depth_coverage_test(&coverage,&key),"a completely opaque palette proves even unknown packed indices");
+
+    psx_depth_coverage_reset(&coverage);
+    for(int y=64;y<80;++y)for(int x=64;x<80;++x)raw[y*stride+x]=0x7777u;
+    raw[210*stride+512+7]=0x0101u;
+    psx_depth_coverage_upload(&coverage,raw,stride,64,64,16,16);
+    psx_depth_coverage_upload(&coverage,raw,stride,512,210,16,1);
+    PsxCoverageKey packed4{64,64,512,210,0,0,63,15,0,1,1};
+    expect(psx_depth_coverage_test(&coverage,&packed4),"a complete 4-bit index mask proves its actual palette entries");
+    PsxCoverageKey direct{64,64,0,0,0,0,15,15,2,1,1};
+    expect(psx_depth_coverage_test(&coverage,&direct),"direct-color opaque tile is covered without a CLUT");
+    raw[64*stride+64]=0;
+    psx_depth_coverage_upload(&coverage,raw,stride,64,64,1,1);
+    expect(!psx_depth_coverage_test(&coverage,&direct),"a direct-color transparent word invalidates the proof");
+}
+
 int main() {
+    test_depth_coverage_proof();
     const int left = psx_fortress_pool_shift(8, 31, 0, -5120, 0);
     const int right = psx_fortress_pool_shift(4, 0, 0, -5120, 0);
     expect(left == 3 && right == 0, "adjacent water repeats align the same shared world corner");
@@ -159,6 +209,152 @@ int main() {
            "world alignment is independent of the source phase");
     expect(psx_fortress_pool_shift(4, 0, 0, -5000, 0) == -1,
            "vertices that do not lie on the water grid are rejected");
+
+    const auto lava_cell = [](int column, int row, int offset) {
+        const uint16_t page = static_cast<uint16_t>(128 + column / 4 + (row >= 8 ? 16 : 0));
+        return psx_dream_lava_atlas_index(page, (column % 4) * 32 + offset, (row % 8) * 32 + offset);
+    };
+    for (int index = 0; index < 92; ++index) {
+        const int address = index + 2, column = 45 - address / 10, row = 15 - address % 10;
+        expect(lava_cell(column, row, 0) == index && lava_cell(column, row, 31) == index,
+               "every Dream animation cell retains its tile and phase across the full tile");
+    }
+    expect(lava_cell(45, 14, 0) == -1 && lava_cell(36, 11, 0) == -1 && lava_cell(43, 5, 0) == -1,
+           "Dream excludes the neighbouring atlas cells and the non-lava descriptor after its 92 frames");
+    uint32_t descriptors[8]{};
+    for (int phase = 0; phase < 23; ++phase) {
+        for (int tile = 0; tile < 4; ++tile) {
+            const int address = tile * 23 + phase + 2, column = 45 - address / 10, row = 15 - address % 10;
+            const uint32_t page = 128u + column / 4 + (row >= 8 ? 16u : 0u);
+            const uint32_t uv = (column % 4) * 32 + (row % 8) * 32 * 256;
+            descriptors[tile * 2] = ((228u * 64u + 20u) << 16) | uv;
+            descriptors[tile * 2 + 1] = (page << 16) | (uv + 31u);
+        }
+        expect(psx_dream_lava_layout(descriptors), "all 23 coherent descriptor groups identify Dream's lava");
+    }
+    descriptors[0] ^= 64u << 16;
+    expect(!psx_dream_lava_layout(descriptors), "an unexpected palette keeps the original material");
+    descriptors[0] ^= 64u << 16;
+    descriptors[2] += 32u << 8;
+    descriptors[3] += 32u << 8;
+    expect(!psx_dream_lava_layout(descriptors), "an incoherent animation phase cannot enable the material");
+
+    for (int phase = 0; phase < 23; ++phase) {
+        for (int tile = 0; tile < 4; ++tile) {
+            int address = 17 + 23 * tile + phase;
+            if (address >= 106) address += 4;
+            const int column = 45 - address / 10, row = 15 - address % 10;
+            const uint32_t page = 128u + column / 4 + (row >= 8 ? 16u : 0u);
+            const uint32_t uv = (column % 4) * 32 + (row % 8) * 32 * 256;
+            expect(psx_mars_river_atlas_index(static_cast<uint16_t>(page), uv & 255u, uv >> 8) == 23 * tile + phase,
+                   "every Mars atlas cell identifies its exact tile and phase");
+            descriptors[tile * 2] = ((264u * 64u + 20u) << 16) | uv;
+            descriptors[tile * 2 + 1] = (page << 16) | (uv + 31u);
+        }
+        expect(psx_mars_river_layout(descriptors) && !psx_dream_lava_layout(descriptors),
+               "all 23 coherent Mars descriptor groups are distinct from Dream");
+    }
+    for (int address = 106; address < 110; ++address) {
+        const int column = 45 - address / 10, row = 15 - address % 10;
+        const uint16_t page = static_cast<uint16_t>(128 + column / 4 + (row >= 8 ? 16 : 0));
+        expect(psx_mars_river_atlas_index(page, (column % 4) * 32, (row % 8) * 32) == -1,
+               "the four reserved atlas cells are not part of the river");
+    }
+    descriptors[0] ^= 64u << 16;
+    expect(!psx_mars_river_layout(descriptors), "the exact Mars palette is required");
+    descriptors[0] ^= 64u << 16;
+    descriptors[2] += 32u << 8;
+    descriptors[3] += 32u << 8;
+    expect(!psx_mars_river_layout(descriptors), "an unexpected Mars animation phase leaves the original material");
+
+    constexpr int io_cells[] = {
+        26,27,28,29,36,37,38,39,43,44,45,46,47,48,49,53,54,55,56,57,58,59,63,
+        64,65,66,67,68,69,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88};
+    uint32_t io_descriptors[18]{};
+    for (int phase = 0; phase < 5; ++phase) {
+        for (int tile = 0; tile < 9; ++tile) {
+            const int address = io_cells[5 * tile + phase], column = 63 - address / 10, row = 15 - address % 10;
+            const uint32_t page = 128u + column / 4 + (row >= 8 ? 16u : 0u);
+            const uint32_t uv = (column % 4) * 32 + (row % 8) * 32 * 256;
+            expect(psx_io_lava_atlas_index(static_cast<uint16_t>(page), uv & 255u, uv >> 8) == 5 * tile + phase &&
+                       psx_io_lava_atlas_index(static_cast<uint16_t>(page), (uv & 255u) + 31, (uv >> 8) + 31) == 5 * tile + phase,
+                   "each real Io cell identifies its exact tile and animation phase");
+            io_descriptors[tile * 2] = ((204u * 64u + 20u) << 16) | uv;
+            io_descriptors[tile * 2 + 1] = (page << 16) | (uv + 31u);
+        }
+        expect(psx_io_lava_layout(io_descriptors), "all five coherent nine-tile groups identify Io's lava");
+    }
+    for (int address : {25,30,35,40,42,50,52,60,62,70,72,89}) {
+        const int column = 63 - address / 10, row = 15 - address % 10;
+        const uint16_t page = static_cast<uint16_t>(128 + column / 4 + (row >= 8 ? 16 : 0));
+        expect(psx_io_lava_atlas_index(page, (column % 4) * 32, (row % 8) * 32) == -1,
+               "other atlas images between Io's phases are not lava");
+    }
+    io_descriptors[0] ^= 64u << 16;
+    expect(!psx_io_lava_layout(io_descriptors), "Io requires its original fade palette");
+    io_descriptors[0] ^= 64u << 16;
+    io_descriptors[2] -= 32u << 8;
+    io_descriptors[3] -= 32u << 8;
+    expect(!psx_io_lava_layout(io_descriptors), "a mixed or invalid phase retains the original lava");
+
+    const auto identity = [](int16_t x, int16_t y, int16_t z) {
+        return UINT64_C(0x8000000000000000) | static_cast<uint16_t>(x) |
+               (static_cast<uint64_t>(static_cast<uint16_t>(y)) << 16) |
+               (static_cast<uint64_t>(static_cast<uint16_t>(z)) << 32);
+    };
+    const int32_t first_origin[3] = {-40000, -16000, 70000};
+    const int32_t moved_origin[3] = {-39936, -15968, 69920};
+    float first_point[2]{}, moved_point[2]{};
+    expect(psx_dream_lava_point(identity(512, 128, 1024), first_origin, first_point) &&
+               psx_dream_lava_point(identity(448, 96, 1104), moved_origin, moved_point) &&
+               first_point[0] == moved_point[0] && first_point[1] == moved_point[1],
+           "a shared vertex keeps its material coordinates when the camera origin changes");
+    const int32_t zero_origin[3]{};
+    expect(psx_dream_lava_point(identity(512, 64, 1024), zero_origin, first_point) &&
+               first_point[0] == 34.0f && first_point[1] == 68.0f &&
+               !psx_dream_lava_point(0u, zero_origin, moved_point),
+           "the oblique projection keeps elevation continuous and requires a proven world identity");
+    expect(psx_mars_river_point(identity(512, 128, 1024), first_origin, first_point) &&
+               psx_mars_river_point(identity(448, 96, 1104), moved_origin, moved_point) &&
+               first_point[0] == moved_point[0] && first_point[1] == moved_point[1],
+           "Mars flow remains fixed to the same world location as the camera moves");
+    expect(psx_mars_river_point(identity(512, 64, 1024), zero_origin, first_point) &&
+               psx_mars_river_point(identity(512, 512, 1024), zero_origin, moved_point) &&
+               first_point[0] == 32.0f && first_point[1] == 64.0f &&
+               first_point[0] == moved_point[0] && first_point[1] == moved_point[1] &&
+               !psx_mars_river_point(0u, zero_origin, moved_point),
+           "the horizontal river uses one texel per sixteen world units independently of elevation");
+    expect(psx_io_lava_point(identity(512, 128, 1024), first_origin, first_point) &&
+               psx_io_lava_point(identity(448, 96, 1104), moved_origin, moved_point) &&
+               first_point[0] == moved_point[0] && first_point[1] == moved_point[1],
+           "Io's material remains fixed to the same world coordinates as the camera moves");
+    const uint64_t io_tile[] = {identity(0, 288, 0), identity(512, 288, 0), identity(0, 288, 512)};
+    const uint64_t io_rotated[] = {identity(0, 288, 0), identity(496, 288, 128), identity(624, 288, -368)};
+    const uint64_t io_wrapped[] = {identity(-12974, 288, -2120), identity(2914, 288, -1992),
+                                   identity(-12846, 288, -1624)};
+    const uint64_t io_subdivided[] = {identity(-4966, 288, -1808), identity(2970, 288, -1744),
+                                      identity(-4910, 288, -1560)};
+    const uint64_t io_unknown[] = {io_wrapped[0], io_wrapped[1], 0};
+    expect(!psx_io_lava_stretched(io_tile) && !psx_io_lava_stretched(io_rotated),
+           "normal and rotated 512-unit Io tiles keep their original visible geometry");
+    expect(psx_io_lava_stretched(io_wrapped) && psx_io_lava_stretched(io_subdivided) &&
+           !psx_io_lava_stretched(io_unknown),
+           "proven full and subdivided wrapped Io tiles are rejected without guessing unknown identities");
+    const int spike_x[]={93,102,1023},spike_y[]={332,332,434};
+    const float distant_partial[]={3606.0f,3410.0f,0.0f},close_partial[]={700.0f,510.0f,0.0f};
+    expect(psx_io_lava_partial_spike(spike_x,spike_y,distant_partial,0,240,160,360,96,128) &&
+           !psx_io_lava_partial_spike(spike_x,spike_y,close_partial,0,240,160,360,96,128),
+           "the recorded far saturated spike is removed without discarding a close incomplete tile");
+    const int ordinary_x[]={93,102,120},ordinary_y[]={332,332,347};
+    expect(!psx_io_lava_partial_spike(ordinary_x,ordinary_y,distant_partial,0,240,160,360,96,128),
+           "an ordinary unsaturated partial polygon is left alone");
+    expect(!psx_io_lava_partial_spike(spike_x,spike_y,distant_partial,0,240,160,360,1000,1000),
+           "an unproven saturated spike with a very wide focal bound keeps the original projection");
+    const int32_t io_origin[3] = {-66590, -18320, 111374};
+    expect(psx_io_lava_point(identity(17438, 1552, 2290), io_origin, first_point) &&
+               first_point[0] == -3040.0f && first_point[1] == -7040.0f &&
+               !psx_io_lava_point(0u, io_origin, moved_point),
+           "the recorded lava corner maps to original tile seven rather than an arbitrary world phase");
 
     the_rule_flips_a_turning_face_and_the_mirror_does_not();
     every_way_the_rule_runs_is_taken_back();

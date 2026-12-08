@@ -232,6 +232,8 @@ static const char *DDGI_CLASSIFY_FS =
 
 /* What both the measure and the mix need: a screen pixel's world place, normal and the probes' light there. */
 #define DDGI_GLSL_APPLY                                                                                                               \
+    PSX_CAMERA_RAY_GLSL                                                                                                         \
+    "uniform vec4 u_view_lens;\n"                                                                                                    \
     "uniform sampler2D u_tex, u_depth, u_irr, u_dist, u_state;\n"                                                                   \
     "uniform vec4 u_ddgi;    /* strength, 1 for the light alone, spacing, the farthest */\n"                                         \
     "uniform vec4 u_proj;    /* focal x, focal y, centre x, centre y, in texels of the depth */\n"                                   \
@@ -245,7 +247,7 @@ static const char *DDGI_CLASSIFY_FS =
     "  float mark = texelFetch(u_tex, clamp(ivec2(uv*vec2(textureSize(u_tex, 0))), ivec2(0), textureSize(u_tex, 0) - 1), 0).a;\n"   \
     "  return ((mark > 0.4 && mark < 0.6) || (mark > 0.7 && mark < 0.8) || abs(mark - 0.95) < 0.02) ? 0.0 : cam(uv); }\n"          \
     "bool flat_picture(float mark){ return abs(mark - 0.75) < 0.02 || abs(mark - 0.95) < 0.02; }\n"                                  \
-    "vec3 at(vec2 uv, float d){ return vec3((uv/u_texel.xy - u_proj.zw)/u_proj.xy*d, d); }\n"                                        \
+    "vec3 at(vec2 uv, float d){ vec2 p=uv/u_texel.xy-u_proj.zw; return u_view_lens.w>0.5 ? camera_ray(p,u_proj.xy,u_view_lens.xyz)*d : vec3(p/u_proj.xy*d,d); }\n" \
     "vec3 edge(vec2 uv, vec2 step, vec3 p, float d){\n"                                                                              \
     "  float a = flat_surf(uv - step), b = flat_surf(uv + step);\n"                                                                  \
     "  if (a == 0.0 && b == 0.0) return vec3(0.0);\n"                                                                                \
@@ -366,8 +368,9 @@ static const char *DDGI_MIX_FS =
     "#version 330\n" DDGI_GLSL_COMMON DDGI_GLSL_APPLY
     "in vec2 v_uv; out vec4 frag;\n"
     "uniform sampler2D u_shade, u_lamps, u_lamp_geo, u_lamp_air;\n"
+    "uniform vec4 u_ao_grid, u_span, u_uv_rect; /* AO grid ratios and native-pixel UV step */\n"
+    SSAO_SCALE_MIX_GLSL
     "uniform vec4 u_sky_light;\n"
-    "uniform vec4 u_span, u_uv_rect;\n"
     "uniform vec4 u_lit;  /* lamps, lamps alone, air alone, air texture */\n"
     "uniform vec4 u_fog;  /* the game's fog as in the lamp pass */\n"
     PRESENT_UI_SAMPLE
@@ -425,8 +428,9 @@ static const char *DDGI_MIX_FS =
     "  return pow(max(pow(shaded, vec3(2.2))*a + added, vec3(0.0)), vec3(1.0/2.2)) + glow; }\n"
     "void main(){\n"
     "  bool over; vec4 seen = present_sample(u_tex, v_uv, over);\n"
+    "  bool reduced = u_span.z >= 0.5 && (u_ao_grid.x < 1.0 || u_ao_grid.y < 1.0);\n"
     "  vec4 here = vec4(1.0); ivec2 at_shade = ivec2(0), most = ivec2(0);\n"
-    "  if (u_span.z >= 0.5) {\n"
+    "  if (u_span.z >= 0.5 && !reduced) {\n"
     "  at_shade = ivec2((gl_FragCoord.xy - u_span.xy) / max(u_span.w, 1.0)); most = textureSize(u_shade, 0) - 1;\n"
     "  here = texelFetch(u_shade, clamp(at_shade, ivec2(0), most), 0);\n"
     "  if (u_span.z > 4.5) { frag = vec4(here.g == 0.0 ? vec3(0.0, 0.0, 0.25) : vec3(here.r), 1.0); return; }\n"
@@ -439,9 +443,11 @@ static const char *DDGI_MIX_FS =
     "  if (u_lit.y > 0.5) { frag = vec4(vec3(lamp.a*0.5) + pow(max(lamp.rgb + sky_air.rgb, vec3(0.0)), vec3(1.0/2.2)), 1.0); return; }\n"
     "  if (over && u_span.z < 1.5) { frag = seen; return; }\n"
     "  float f = u_lit.x > 0.5 ? fog_at(v_uv, cam(v_uv)) : 0.0;\n"
-    "  if (u_span.z < 0.5 || here.g == 0.0) {\n"
+    "  if (u_span.z < 0.5 || (!reduced && here.g == 0.0)) {\n"
     "    frag = vec4(u_span.z > 1.5 || u_ddgi.y > 0.5 ? vec3(0.0, 0.0, 0.25) : lamped(seen, vec3(1.0), lamp, f, sky_air), seen.a);\n"
     "    return; }\n"
+    "  if (reduced) { float lit = ao_scaled((gl_FragCoord.xy-u_span.xy)/max(u_span.w, 1.0), v_uv);\n"
+    "    frag = vec4(lamped(seen, vec3(lit), lamp, f, sky_air), seen.a); return; }\n"
     "  float lit = 0.0, count = 0.0;\n"
     "  for (int y = -2; y < 2; ++y) for (int x = -2; x < 2; ++x) {\n"
     "    vec4 near = texelFetch(u_shade, clamp(at_shade + ivec2(x, y), ivec2(0), most), 0);\n"
@@ -747,7 +753,7 @@ typedef struct {
 } DdgiUpdateUniforms;
 typedef struct {
     GLint tex, shade, depth, irr, dist, state, span, ddgi, proj, texel, back0, back1, back2, offset, origin, fade, uv_rect,
-        rect;
+        rect, view_lens;
 } DdgiApplyUniforms;
 typedef struct {
     GLint nodes, tris, vram, rect, size, eye, count, shadow, caster, lamp, level_nodes, level_tris, sun, sun_colour, level, fog,
@@ -778,7 +784,7 @@ typedef struct {
     GLuint mix_prog, lamp_prog;
     DdgiApplyUniforms mu, lu;
     DdgiLampUniforms la;
-    GLint mix_lamps, mix_lit, mix_fog, mix_geo, mix_air;
+    GLint mix_lamps, mix_lit, mix_fog, mix_geo, mix_air, mix_ao_grid;
     GLint mix_glow_ms, mix_glow_snapshot, mix_glow_source;
     GLint mix_sky_light;
     GLuint lamp_tex, lamp_fbo, cast_tex, mask_tex, geo_tex, air_tex;
@@ -800,12 +806,36 @@ static int s_ddgi_sun = 0, s_ddgi_sun_found = 0;
 static int s_ddgi_mission = -1, s_ddgi_mission_game = -1; /* the GL side's mission, the game thread's */
 static GpuDdgiSkyLight s_ddgi_sky_light;
 
-static DdgiSunOffset ddgi_current_sun_offset(void) {
-    const unsigned mission = (unsigned)s_ddgi_mission;
+static DdgiSunOffset ddgi_mission_sun_offset(int level, int fixed_direction) {
+    const unsigned mission = (unsigned)level;
     if (mission <= UINT8_MAX && s_ddgi_mission_sun_offsets[mission].set)
         return s_ddgi_mission_sun_offsets[mission];
-    return gl_renderer_ddgi_sky_light_fixed() ? (DdgiSunOffset){0} : s_ddgi_legacy_sun_offset;
+    return fixed_direction ? (DdgiSunOffset){0} : s_ddgi_legacy_sun_offset;
 }
+static DdgiSunOffset ddgi_current_sun_offset(void) {
+    return ddgi_mission_sun_offset(s_ddgi_mission, gl_renderer_ddgi_sky_light_fixed());
+}
+
+static void ddgi_sun_direction(const GpuDdgiSkyLight *profile, DdgiSunOffset offset, const float found[3], float dir[3]) {
+    const int has_direction = profile->light_scale > 0.f || profile->fixed_direction;
+    float el = has_direction ? profile->elevation * 0.017453293f : asinf(fminf(1.0f, fmaxf(-1.0f, -found[1])));
+    el += offset.raise * 0.017453293f;
+    const float az = has_direction ? (profile->azimuth + offset.turn) * 0.017453293f :
+                                     atan2f(found[0], found[2]) + offset.turn * 0.017453293f;
+    el = fminf(fmaxf(el, 0.017453293f), 1.5533430f);
+    dir[0] = cosf(el) * sinf(az);
+    dir[1] = -sinf(el);
+    dir[2] = cosf(el) * cosf(az);
+}
+
+#ifdef PSX_HAS_GAME_HOST
+static void ddgi_authored_sky_direction(int level, float light[4]) {
+    GpuDdgiSkyLight profile = {0};
+    if (!psx_game_ddgi_sky_light(level, &profile) || !(profile.fixed_direction || profile.light_scale > 0.f)) return;
+    ddgi_sun_direction(&profile, ddgi_mission_sun_offset(level, profile.fixed_direction), NULL, light);
+    light[3] = 1.f;
+}
+#endif
 static int ddgi_sun_active(void) {
     return s_ddgi_shadows && s_ddgi_sun && (s_ddgi_sun_found || s_ddgi_sky_light.light_scale > 0.0f);
 }
@@ -857,7 +887,7 @@ static DdgiApplyUniforms ddgi_apply_locations(GLuint m) {
                                ddgi_uniform(m, "u_proj"),  ddgi_uniform(m, "u_texel"),  ddgi_uniform(m, "u_back0"),
                                ddgi_uniform(m, "u_back1"), ddgi_uniform(m, "u_back2"),  ddgi_uniform(m, "u_offset"),
                                ddgi_uniform(m, "u_origin"), ddgi_uniform(m, "u_fade"),  ddgi_uniform(m, "u_uv_rect"),
-                               ddgi_uniform(m, "u_rect")};
+                               ddgi_uniform(m, "u_rect"), ddgi_uniform(m, "u_view_lens")};
 }
 
 static int ddgi_target(GLuint *tex, GLuint *fbo, GLenum internal, int w, int h, GLenum fmt, int linear) {
@@ -2245,21 +2275,11 @@ static void ddgi_update(float cy) {
         memset(now->sun_detail_stamp, 0, sizeof now->sun_detail_stamp);
         const GpuDdgiSkyLight *profile = &s_ddgi_sky_light;
         const int authored = profile->light_scale > 0.0f;
-        const int has_direction = authored || profile->fixed_direction;
         now->sun_look[0] = s_ddgi_sun_light * (authored ? profile->light_scale : 1.0f);
         now->sun_look[1] = s_ddgi_sun_shade * (authored ? profile->shade_scale : 1.0f);
         now->sun_look[2] = authored ? profile->spread : 1.0f;
         if (sun && (!authored || now->level >= 0)) {
-            const float *found = s_ddgi_fit_now.sun_dir;
-            const DdgiSunOffset offset = ddgi_current_sun_offset();
-            float el = has_direction ? profile->elevation * 0.017453293f : asinf(fminf(1.0f, fmaxf(-1.0f, -found[1])));
-            el += offset.raise * 0.017453293f;
-            const float az = has_direction ? (profile->azimuth + offset.turn) * 0.017453293f :
-                                       atan2f(found[0], found[2]) + offset.turn * 0.017453293f;
-            el = fminf(fmaxf(el, 0.017453293f), 1.5533430f);
-            now->sun[0] = cosf(el) * sinf(az);
-            now->sun[1] = -sinf(el);
-            now->sun[2] = cosf(el) * cosf(az);
+            ddgi_sun_direction(profile, ddgi_current_sun_offset(), s_ddgi_fit_now.sun_dir, now->sun);
             now->sun[3] = authored ? 1.0f : s_ddgi_fit_now.sun;
             if (authored) {
                 memcpy(now->sun_colour, profile->colour, sizeof profile->colour);
@@ -2328,9 +2348,11 @@ static void ddgi_update(float cy) {
 }
 
 static void ddgi_apply_set(const DdgiApplyUniforms *u, const DdgiFrame *f, float focal_x, float focal_y, float centre_x,
-                           float centre_y, int w, int h, int scale) {
+                           float centre_y, int w, int h, int scale, PsxCameraProjection lens) {
     /* centre_y is the middle, row 120 of 240: the vertical look moves the horizon off it. */
-    if (f->focal > 0.0f) centre_y += (f->centre_y - 120.0f) * focal_y / f->focal;
+    const int projected = view_lens_active(lens);
+    if (!projected && f->focal > 0.0f) centre_y += (f->centre_y - 120.0f) * focal_y / f->focal;
+    p_glUniform4f(u->view_lens,(float)lens.sine,(float)lens.cosine,(float)lens.compression,(float)projected);
     p_glUniform1i(u->tex, 0);
     p_glUniform1i(u->depth, 2);
     p_glUniform1i(u->irr, 3);
@@ -2375,6 +2397,7 @@ static DdgiContext *ddgi_context(int thread) {
     ctx->mu = ddgi_apply_locations(ctx->mix_prog);
     ctx->lu = ddgi_apply_locations(ctx->lamp_prog);
     ctx->mix_lamps = ddgi_uniform(ctx->mix_prog, "u_lamps");
+    ctx->mix_ao_grid = ddgi_uniform(ctx->mix_prog, "u_ao_grid");
     ctx->mix_lit = ddgi_uniform(ctx->mix_prog, "u_lit");
     ctx->mix_fog = ddgi_uniform(ctx->mix_prog, "u_fog");
     ctx->mix_geo = ddgi_uniform(ctx->mix_prog, "u_lamp_geo");
@@ -2401,7 +2424,8 @@ static DdgiContext *ddgi_context(int thread) {
 
 /* The casters' shadows and the dynamic lights' light at half the picture's size, before the mix's target is bound. */
 static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x, float focal_y, float centre_x, float centre_y,
-                           int w, int h, int scale, float u0, float v0, float u1, float v1, int shown_w, int shown_h) {
+                           int w, int h, int scale, float u0, float v0, float u1, float v1, int shown_w, int shown_h,
+                           PsxCameraProjection lens) {
     DdgiContext *ctx = s_ddgi_ready ? ddgi_context(thread) : NULL;
     if (ctx) ctx->lamp_ready = 0;
     if (!ctx || !ctx->frame.valid || !ddgi_wanted()) return;
@@ -2494,7 +2518,7 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     glBindTexture(GL_TEXTURE_2D, s_raw_tex);
     p_glActiveTexture(PSXGL_TEXTURE0);
     p_glUseProgram(ctx->lamp_prog);
-    ddgi_apply_set(&ctx->lu, f, focal_x, focal_y, centre_x, centre_y, w, h, scale);
+    ddgi_apply_set(&ctx->lu, f, focal_x, focal_y, centre_x, centre_y, w, h, scale, lens);
     p_glUniform1i(ctx->la.nodes, 7);
     p_glUniform1i(ctx->la.tris, 8);
     p_glUniform1i(ctx->la.vram, 9);
@@ -2665,7 +2689,7 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
 /* The shading's mix pass with the probes' and the lamps' light, when either has something to give. 0: the plain mix is used. */
 static int ddgi_mix_begin(int thread, GLuint color, GLuint depth, DdgiGlow glow, float focal_x, float focal_y, float centre_x, float centre_y, int w,
                           int h, int scale, float u0, float v0, float u1, float v1, float span_x, float span_y, float view,
-                          float grown) {
+                          float grown, PsxCameraProjection lens, float grid_x, float grid_y) {
     DdgiContext *ctx = s_ddgi_ready ? ddgi_context(thread) : NULL;
     if (!ctx || !ctx->frame.valid) return 0;
     if (!ctx->lamp_ready) return 0;
@@ -2685,8 +2709,9 @@ static int ddgi_mix_begin(int thread, GLuint color, GLuint depth, DdgiGlow glow,
     }
     p_glActiveTexture(PSXGL_TEXTURE0);
     p_glUseProgram(ctx->mix_prog);
-    ddgi_apply_set(&ctx->mu, &ctx->frame, focal_x, focal_y, centre_x, centre_y, w, h, scale);
+    ddgi_apply_set(&ctx->mu, &ctx->frame, focal_x, focal_y, centre_x, centre_y, w, h, scale, lens);
     p_glUniform1i(ctx->mu.shade, 1);
+    p_glUniform4f(ctx->mix_ao_grid, grid_x, grid_y, scale*(1.0f/w), scale*(1.0f/h));
     p_glUniform1i(ctx->mix_lamps, 7);
     p_glUniform1i(ctx->mix_geo, 8);
     p_glUniform1i(ctx->mix_air, 9);

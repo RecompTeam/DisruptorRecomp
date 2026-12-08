@@ -202,6 +202,22 @@ inline bool room_band(int32_t left, int32_t right, Span &band) {
     return past_left || past_right;
 }
 
+struct SourceSpan { Span comparison{}, band{}; bool inner = false; };
+
+/* The visibility walk compresses the source wedge for a tilted view. Polygon bounds are in the actual source projection. */
+inline SourceSpan source_span(Span measured, double visibility_factor) {
+    const double scale = std::isfinite(visibility_factor) && visibility_factor > 0.0 ? std::clamp(visibility_factor, 0.05, 1.0) : 1.0;
+    const auto left = [scale](int32_t x) { return static_cast<int32_t>(std::clamp(std::floor(160.0 + (x - 160.0) / scale),-double(kBandFar),double(kBandFar))); };
+    const auto right = [scale](int32_t x) { return static_cast<int32_t>(std::clamp(std::ceil(160.0 + (x - 160.0) / scale),-double(kBandFar),double(kBandFar))); };
+    SourceSpan result;
+    result.comparison = {left(static_cast<int32_t>(turn_guarded_left(static_cast<uint32_t>(measured.left)))),
+                         right(static_cast<int32_t>(turn_guarded_right(static_cast<uint32_t>(measured.right))))};
+    result.band = {measured.left > 0 ? left(measured.left) : -kBandFar,
+                   measured.right < static_cast<int32_t>(kFrameEdge) ? right(measured.right) : kBandFar};
+    result.inner = measured.left > 0 || measured.right < static_cast<int32_t>(kFrameEdge);
+    return result;
+}
+
 inline constexpr uint32_t kListedAt = 0x80076E64u; /* a byte a room: its entry in the visible list, 255 while unlisted */
 
 /* The cross of a portal's ends seen from the camera, as the walk takes it at 0x8003ABF4: 0 when the camera stands on its line. */
@@ -242,6 +258,46 @@ Visit visit_at(const Memory &memory, uint32_t room) {
     if (first == sector_reach::kNoSector) return visit;
     if (loaded(first)) visit.companions[0] = first;
     if (second != sector_reach::kNoSector && loaded(second)) visit.companions[1] = second;
+    return visit;
+}
+
+struct PresentationVisit {
+    bool open = false;
+    std::array<uint32_t, 2> companions{sector_reach::kNoSector, sector_reach::kNoSector};
+};
+
+constexpr bool ram_field(uint32_t address, uint32_t last_byte) {
+    return ram_word(address) && address <= 0x801FFFFFu - last_byte;
+}
+
+template <class Memory>
+bool presentation_open_sector(const Memory &memory, uint32_t sector) {
+    if (!ram_field(sector, kSectorCompanions + 1u)) return false;
+    const uint32_t door = memory.byte(sector + kSectorDoor);
+    if (door == sector_reach::kNoSector) return true;
+    const uint32_t objects = memory.word(kObjects);
+    if (!ram_field(objects, 4u * door + 3u)) return false;
+    const uint32_t object = memory.word(objects + 4u * door);
+    return ram_field(object, 5u) && (memory.byte(object + 1u) != 0u || memory.byte(object + 5u) != 0u);
+}
+
+/* Missing pointers must not turn the original walk's optimistic visibility into depth authority. */
+template <class Memory>
+PresentationVisit presentation_visit_at(const Memory &memory, uint32_t room) {
+    PresentationVisit visit;
+    if (room >= kMostRooms || room == sector_reach::kNoSector) return visit;
+    const uint32_t sector = memory.word(sector_reach::kSectors + 4u * room);
+    visit.open = presentation_open_sector(memory, sector);
+    if (!visit.open) return visit;
+    const uint32_t first = memory.byte(sector + kSectorCompanions), second = memory.byte(sector + kSectorCompanions + 1u);
+    if (first == sector_reach::kNoSector) return visit;
+    const std::array<uint32_t, 2> companions{first, second};
+    for (size_t i = 0; i < companions.size(); ++i) {
+        const uint32_t companion = companions[i];
+        if (companion != sector_reach::kNoSector &&
+            presentation_open_sector(memory, memory.word(sector_reach::kSectors + 4u * companion)))
+            visit.companions[i] = companion;
+    }
     return visit;
 }
 
@@ -333,6 +389,46 @@ private:
     uint32_t order_count_ = 0u;
     bool walked_ = false;
     bool blind_ = false;
+};
+
+/* The real widened walk already tested its wedge; only a loaded, open path is proof for presentation. */
+class PresentationSight {
+public:
+    void clear() {
+        open_.fill(false);
+        rooms_.reset();
+        begun_ = false;
+        last_depth_ = 0u;
+    }
+
+    void enter(uint32_t depth, uint32_t room, const Wedge &wedge, const PresentationVisit &visit) {
+        if (depth >= sector_reach::kDepthCap) return;
+        if (depth == 0u) {
+            clear();
+            begun_ = true;
+        }
+        if (depth <= last_depth_)
+            std::fill(open_.begin() + depth, open_.begin() + last_depth_ + 1u, false);
+        else
+            std::fill(open_.begin() + last_depth_ + 1u, open_.begin() + depth, false);
+        const bool path = begun_ && depth <= last_depth_ + 1u && (depth == 0u || open_[depth - 1u]) &&
+                          usable(wedge.left) && usable(wedge.right) && turn(wedge) < 0 && visit.open &&
+                          room < kMostRooms && room != sector_reach::kNoSector;
+        last_depth_ = depth;
+        open_[depth] = path;
+        if (!open_[depth]) return;
+        rooms_.set(room);
+        for (const uint32_t companion : visit.companions)
+            if (companion < kMostRooms && companion != sector_reach::kNoSector) rooms_.set(companion);
+    }
+
+    bool proven(uint32_t room) const { return room < kMostRooms && rooms_.test(room); }
+
+private:
+    std::array<bool, sector_reach::kDepthCap> open_{};
+    std::bitset<kMostRooms> rooms_{};
+    uint32_t last_depth_ = 0u;
+    bool begun_ = false;
 };
 
 /* The object lists of the rooms the game's walk does not reach, emptied while the visible loop draws. */
@@ -477,13 +573,15 @@ public:
     /* The list's new end. */
     template <class Memory, typename Write, typename WriteByte>
     uint32_t add(uint32_t first, uint32_t end, uint32_t stride, int32_t x, int32_t z, const View &view, uint32_t camera_room,
-                 const Memory &memory, Write write, WriteByte write_byte, std::span<const uint8_t> exterior = {}) {
+                 const Memory &memory, Write write, WriteByte write_byte, std::span<const uint8_t> exterior = {},
+                 uint32_t maximum_rooms = sector_reach::kNoSector) {
         forget();
-        if (stride == 0u || end < first || (end - first) % stride != 0u || (end - first) / stride > sector_reach::kNoSector)
+        maximum_rooms = std::min(maximum_rooms, sector_reach::kNoSector);
+        if (stride == 0u || end < first || (end - first) % stride != 0u || (end - first) / stride > maximum_rooms)
             return end;
         std::bitset<kMostRooms> listed;
         for (uint32_t entry = first; entry < end; entry += stride) listed.set(memory.byte(entry + kRoomByte) & 0xFFu);
-        const uint32_t limit = first + sector_reach::kNoSector * stride;
+        const uint32_t limit = first + maximum_rooms * stride;
         uint32_t at = end;
         const auto can_add = [&](uint32_t room) { return room != sector_reach::kNoSector && !listed.test(room) && at < limit; };
         const auto add_loaded = [&](uint32_t room) {

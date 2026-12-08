@@ -1,4 +1,5 @@
 #include "cpu_state.h"
+#include "gte_precision.h"
 #include "mod_plugins.h"
 
 #include <algorithm>
@@ -66,10 +67,12 @@ std::uint32_t g_sector_address = 0u;
 PSXModFunctionEntryCallback g_objects_callback = nullptr;
 std::uint32_t g_objects_address = 0u;
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_admitted;
+std::vector<std::pair<std::uint32_t, std::uint32_t>> g_projected_admitted;
 int g_admitted_frames = 0;
 
 void gpu_supplemental_frame(void) { ++g_admitted_frames; }
 void gpu_supplemental_packets(std::uint32_t start, std::uint32_t end) { g_admitted.emplace_back(start, end); }
+void gpu_supplemental_projected_packets(std::uint32_t start, std::uint32_t end) { g_projected_admitted.emplace_back(start, end); }
 struct Band {
     std::uint32_t start, end;
     std::int32_t left, right;
@@ -149,7 +152,16 @@ void psx_mod_write_word(std::uint32_t address, std::uint32_t value) {
 namespace {
 int g_smooth_fade = 0;
 int g_arena_relocated = 0;
+uint32_t g_visible_list_storage = 0u;
 bool g_portal_projection = false;
+bool g_projected_rows = false;
+struct CornerView {
+    uint32_t address = 0, packed = 0;
+    GtePrecisionView view{};
+    uint32_t pose = 1u;
+};
+std::array<CornerView, 4> g_corner_views{};
+int g_corner_lookups = 0;
 int g_published = 0;
 std::uint32_t g_published_far = 0u;
 std::int32_t g_published_fade = 0;
@@ -159,8 +171,30 @@ extern "C" int gl_renderer_smooth_fade(void) { return g_smooth_fade; }
 int g_geometry_correction = 1;
 extern "C" int gpu_geometry_correction_enabled(void) { return g_geometry_correction; }
 extern "C" int psx_ws_project_x(int x) { return x; }
+extern "C" double gpu_geometry_camera_visibility_factor(void) { return 1.0; }
+extern "C" GtePrecisionLookupResult gte_precision_packet_corner(uint32_t address, uint32_t packed, int32_t *, int32_t *,
+                                                              uint16_t *, GtePrecisionView *view, GtePacketCorner *provenance) {
+    ++g_corner_lookups;
+    *provenance = {};
+    for (const auto &corner : g_corner_views) {
+        if (corner.address == address && corner.packed == packed) {
+            *view = corner.view;
+            provenance->viewed = 1;
+            provenance->pose = corner.pose;
+            return GTE_PRECISION_LOOKUP_ACCEPTED;
+        }
+    }
+    return GTE_PRECISION_LOOKUP_STORE_MISS;
+}
+extern "C" int disruptor_camera_source_rows(int32_t *top, int32_t *bottom) {
+    if (!g_projected_rows) return 0;
+    if (top) *top = 0;
+    if (bottom) *bottom = 495;
+    return 1;
+}
 extern "C" void gpu_geometry_camera_portal_projection(int on) { g_portal_projection = on != 0; }
 extern "C" int disruptor_render_arena_relocated(void) { return g_arena_relocated; }
+extern "C" uint32_t disruptor_render_arena_visible_list(void) { return g_visible_list_storage; }
 
 static int floor_draws;
 extern "C" void func_override_guest_call(CPUState *cpu, uint32_t target, uint32_t site) {
@@ -298,6 +332,7 @@ void reset_state() {
     g_ls_replay_active = 0;
     g_smooth_fade = 0;
     g_arena_relocated = 0;
+    g_visible_list_storage = 0u;
 }
 
 void seed_live_game(CPUState *cpu, std::uint32_t far_distance = 1024u,
@@ -2265,6 +2300,26 @@ void test_the_split_middle_moves_to_the_diagonal() {
            "the split's middle point is the midpoint of corners 1 and 3");
 }
 
+void test_only_projected_light_guard_is_extended() {
+    CPUState cpu{};
+    cpu.gpr[13] = 95u;
+    cpu.gpr[14] = 100u;
+    cpu.gpr[15] = 868u;
+    disruptor_far_rendering_instruction_hook(&cpu, 0x80046370u, 0x21EEFD00u, DISRUPTOR_FAR_RENDERING_AFTER_INSTRUCTION);
+    expect(cpu.gpr[14] == 100u && cpu.gpr[15] == 868u, "the original camera retains the lighting guard");
+    g_projected_rows = true;
+    disruptor_far_rendering_instruction_hook(&cpu, 0x80046370u, 0x21EEFD00u, DISRUPTOR_FAR_RENDERING_AFTER_INSTRUCTION);
+    expect(static_cast<int32_t>(cpu.gpr[14]) == -2 && cpu.gpr[15] == 766u && cpu.gpr[13] == 95u,
+           "the physical camera uses the safe last light entry without changing vertex depth");
+    cpu.gpr[14] = 100u;
+    cpu.gpr[15] = 868u;
+    g_netplay = true;
+    disruptor_far_rendering_instruction_hook(&cpu, 0x80046370u, 0x21EEFD00u, DISRUPTOR_FAR_RENDERING_AFTER_INSTRUCTION);
+    expect(cpu.gpr[14] == 100u && cpu.gpr[15] == 868u, "netplay keeps the original lookup and guard");
+    g_netplay = false;
+    g_projected_rows = false;
+}
+
 void test_a_face_with_a_marked_corner_is_tested_on_its_real_sides() {
     const AllowedWrites allowed{__func__, {}};
     constexpr std::uint32_t kRecords = 0x8005BACCu;
@@ -2318,6 +2373,55 @@ void test_a_face_with_a_marked_corner_is_tested_on_its_real_sides() {
     expect(cpu.gpr[1] == 0u, "a face the game keeps stays kept");
 }
 
+void test_projected_near_face_keeps_its_real_winding() {
+    const AllowedWrites allowed{__func__, {}};
+    reset_state();
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.write_word = psx_mod_write_word;
+    constexpr uint32_t flags = 0x10443240u;
+    constexpr std::array<uint32_t, 4> words = {0x8000133Fu, 0x001B12A4u, 0x00691040u, 0x004010E0u};
+    constexpr std::array<int32_t, 4> screen_x = {-1022, -700, -4, 16};
+    constexpr std::array<int32_t, 4> screen_y = {1023, 838, 217, 312};
+    constexpr std::array<int32_t, 4> real_x = {-2000, -700, -4, 16};
+    constexpr std::array<int32_t, 4> real_y = {2000, 838, 217, 312};
+    constexpr std::array<int32_t, 4> depths = {20, 200, 600, 400};
+    for (size_t corner = 0; corner < 4; ++corner) {
+        const uint32_t address = 0x8005BACCu + 12u * static_cast<uint32_t>(corner);
+        const uint32_t packed = (static_cast<uint32_t>(static_cast<uint16_t>(screen_y[corner])) << 16) |
+                                static_cast<uint16_t>(screen_x[corner]);
+        cpu.gpr[8 + corner] = address;
+        cpu.gpr[12 + corner] = words[corner];
+        seed_word(address + 4u, packed);
+        g_corner_views[corner] = {address + 4u, packed,
+            {double(real_x[corner] - 160) * depths[corner], double(real_y[corner] - 43) * depths[corner],
+             160.0, 43.0, depths[corner], 128u, 1u}};
+    }
+    const auto draw = [&] {
+        cpu.gpr[1] = 0;
+        cpu.gpr[7] = flags;
+        disruptor_far_rendering_instruction_hook(&cpu, 0x80046C18u, 0x3021003Fu, DISRUPTOR_FAR_RENDERING_AFTER_INSTRUCTION);
+        return cpu.gpr[7];
+    };
+    g_corner_lookups = 0;
+    expect(draw() == flags && g_corner_lookups == 0, "the original projection keeps the guarded winding path");
+    g_projected_rows = true;
+    expect(draw() == (flags ^ disruptor::quad_visibility::kReverseWinding), "a tilted view keeps a front-facing floor quad with a clamped corner");
+    g_corner_views[0].view.centre_y = 44.0;
+    expect(draw() == flags, "corners from different projections cannot repair winding");
+    g_corner_views[0].view.centre_y = 43.0;
+    g_corner_views[0].pose = 2u;
+    expect(draw() == flags, "a corner from another camera pose cannot repair winding");
+    g_corner_views[0].pose = 1u;
+    for (auto &corner : g_corner_views) corner.view.hx = -corner.view.hx;
+    expect(draw() == flags, "a genuinely back-facing quad remains culled");
+    for (auto &corner : g_corner_views) corner.view.hx = -corner.view.hx;
+    g_corner_views[2].packed ^= 1u;
+    expect(draw() == flags, "missing exact provenance cannot override culling");
+    g_projected_rows = false;
+    g_corner_views = {};
+}
+
 void test_the_split_quarters_meet_at_texel_16() {
     constexpr std::uint32_t kTable = 0x80100000u;
     constexpr std::uint32_t kPacket = 0x80120000u;
@@ -2352,6 +2456,170 @@ void test_the_split_quarters_meet_at_texel_16() {
     seed_word(kTable + 12u, 0x008E204Fu);
     expect(quarter(0x80047AD0u, 0xAF290030u, first) == first, "a tile that is not 32 by 32 keeps the game's quarters");
     seed_word(kTable + 12u, 0x008E205Fu);
+}
+
+void test_split_quarters_use_projected_rows() {
+    const AllowedWrites allowed{__func__, {}};
+    reset_state();
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.gpr[5] = 0x1F800000u;
+    g_arena_relocated = 1;
+    g_projected_rows = true;
+    seed_word(0x1F80004Cu, 0u);
+    seed_word(0x1F800050u, 320u);
+    constexpr QuarterSideSite expected_sites[] = {
+        {0x80047A50u, {0x80u, 0xA0u, 0xC0u, 0xB8u}},
+        {0x80047B10u, {0xA0u, 0x88u, 0xA8u, 0xC0u}},
+        {0x80047BD0u, {0xC0u, 0xA8u, 0x90u, 0xB0u}},
+        {0x80047C94u, {0xB8u, 0xC0u, 0xB0u, 0x98u}},
+    };
+    const auto quarter = [&](const QuarterSideSite &site, uint32_t visible) {
+        for (uint32_t offset = 0x80u; offset <= 0xC0u; offset += 8u) {
+            seed_word(0x1F800000u + offset, 100u << 16 | 32u);
+            seed_word(0x1F800004u + offset, (offset == visible ? 300u : 600u) << 16 | 160u);
+        }
+        cpu.gpr[8] = 32u;
+        disruptor_far_rendering_instruction_hook(&cpu, site.pc, kQuarterSidesOpcode, DISRUPTOR_FAR_RENDERING_AFTER_INSTRUCTION);
+        return cpu.gpr[8];
+    };
+    for (const auto &site : expected_sites) {
+        for (uint32_t visible : site.offsets)
+            expect(quarter(site, visible) == 0u, "each of the guest's four quarter corners can keep its face in the projected rows");
+        expect(quarter(site, 0u) == 32u, "a quarter outside even the projected view stays culled");
+    }
+    g_projected_rows = false;
+    expect(quarter(expected_sites[0], 0x80u) == 32u, "the legacy view keeps the game's quarter test");
+    g_projected_rows = true;
+    g_arena_relocated = 0;
+    expect(quarter(expected_sites[0], 0x80u) == 32u, "an unrelocated packet arena cannot grow from the quarter hook");
+    g_projected_rows = false;
+}
+
+void test_visible_list_uses_separate_storage() {
+    constexpr uint32_t storage = 0x80C7F800u, adjacent = kVisibleSpanBase + 48u * kVisibleSpanStride;
+    const AllowedWrites allowed{__func__, {{storage, storage + 16u}, entries(2u), kListEnd}};
+    reset_state();
+    CPUState cpu{};
+    g_frame.active = true;
+    g_frame.reach = true;
+    g_visible_list_storage = storage;
+    cpu.gpr[2] = kVisibleSpanBase;
+    hook_after(&cpu, 0x80040FD4u, 0x24429D18u);
+    expect(cpu.gpr[2] == storage && g_visible_span_base == storage && disruptor_far_rendering_save_deferred(),
+           "the renderer uses scratch storage and cannot save while its pointer is live");
+    for (uint32_t pc : {0x8003A498u, 0x8003A7A4u, 0x8003A858u}) {
+        cpu.gpr[1] = 0x80080000u + 49u * kVisibleSpanStride;
+        hook_after(&cpu, pc, 0x00230821u);
+        expect(cpu.gpr[1] - 25320u == storage + 49u * kVisibleSpanStride, "repeated entries write their span in scratch");
+    }
+    cpu.gpr[3] = cpu.gpr[17] = cpu.gpr[5] = cpu.gpr[9] = kVisibleSpanBase;
+    for (uint32_t pc : {0x8003A6C8u, 0x8003A7BCu, 0x8003A870u}) {
+        cpu.gpr[3] = kVisibleSpanBase;
+        hook_after(&cpu, pc, 0x24639D18u);
+        expect(cpu.gpr[3] == storage, "each append computes the room index from scratch");
+    }
+    hook_after(&cpu, 0x80041100u, 0x26319D18u);
+    hook_after(&cpu, 0x800240CCu, 0x24A59D18u);
+    hook_after(&cpu, 0x8002DAE8u, 0x25299D18u);
+    expect(cpu.gpr[3] == storage && cpu.gpr[17] == storage && cpu.gpr[5] == storage && cpu.gpr[9] == storage,
+           "list index calculation and every consumer share the redirected base");
+    constexpr disruptor::portal_reach::Wedge wedge{{-100, 100}, {100, 100}};
+    const auto lists = [](const disruptor::portal_reach::Wedge &) { return true; };
+    g_sight.enter(0u, 1u, wedge, {}, lists);
+    g_sight.enter(1u, 63u, wedge, {}, lists);
+    g_visible_reference_complete = true;
+    for (uint32_t index = 0; index < 50u; ++index) {
+        seed_word(storage + index * 8u, 320u);
+        seed_word(storage + index * 8u + 4u, index == 49u ? 63u : index + 1u);
+    }
+    seed_word(kVisibleEnd, storage + 50u * 8u);
+    seed_word(adjacent, 0xCAFEBABEu);
+    abandon_active_frame(false);
+    expect(disruptor_far_rendering_save_deferred() && g_visible_span_base == storage,
+           "an option change cannot retire the list while the guest may still be rendering");
+    keep_game_rooms();
+    expect(g_visible_span_base == kVisibleSpanBase && load_word(kVisibleEnd) == kVisibleSpanBase + 16u &&
+        load_word(kVisibleSpanBase + 4u) == 1u && load_word(kVisibleSpanBase + 12u) == 63u &&
+        load_word(adjacent) == 0xCAFEBABEu && !disruptor_far_rendering_save_deferred(),
+        "the late door survives and the original list is restored without touching the neighbouring table");
+
+    g_frame.active = true;
+    g_frame.reach = true;
+    g_visible_list_storage = 0u;
+    cpu.gpr[2] = kVisibleSpanBase;
+    hook_after(&cpu, 0x80040FD4u, 0x24429D18u);
+    seed_word(kVisibleEnd, adjacent);
+    seed_byte(disruptor::portal_reach::kListedAt + 63u, 0xFFu);
+    expect(!g_frame.reach && g_bounded_visible_walk && !visible_room_fits(63u, {}),
+           "without safe scratch the retail list refuses another room at its actual end");
+    seed_byte(disruptor::portal_reach::kListedAt + 63u, 1u);
+    seed_byte(disruptor::portal_reach::kListedAt + 64u, 0xFFu);
+    disruptor::portal_reach::Visit companion{};
+    companion.companions[0] = 64u;
+    expect(!visible_room_fits(63u, companion),
+           "an already-listed room also needs capacity for a new companion");
+}
+
+void test_abandoned_walk_cannot_overrun_retail_list() {
+    constexpr uint32_t storage = 0x80C7F800u, adjacent = kVisibleSpanBase + 48u * kVisibleSpanStride;
+    const AllowedWrites allowed{__func__, {entries(48u), kListEnd}};
+    reset_state();
+    g_visible_span_base = storage;
+    g_visible_reference_complete = false;
+    const auto lists = [](const disruptor::portal_reach::Wedge &) { return true; };
+    g_sight.enter(0u, 63u, {{-100, 100}, {100, 100}}, {}, lists);
+    for (uint32_t index = 0; index < 50u; ++index) {
+        seed_word(storage + index * 8u, 320u);
+        seed_word(storage + index * 8u + 4u, index + 1u);
+    }
+    seed_word(kVisibleEnd, storage + 50u * 8u);
+    seed_word(adjacent, 0x12345678u);
+    restore_relocated_visible_list(true);
+    expect(load_word(kVisibleEnd) == adjacent && load_word(kVisibleSpanBase + 4u) == 1u &&
+        load_word(kVisibleSpanBase + 47u * 8u + 4u) == 48u && load_word(adjacent) == 0x12345678u,
+        "an incomplete reference walk is not used for compaction and the retail neighbour remains untouched");
+}
+
+void test_bounded_walk_survives_abandon() {
+    constexpr uint32_t adjacent = kVisibleSpanBase + 48u * kVisibleSpanStride;
+    const AllowedWrites allowed{__func__, {}};
+    reset_state();
+    CPUState cpu{};
+    cpu.gpr[29] = kTestStack;
+    g_frame.active = true;
+    g_frame.reach = true;
+    cpu.gpr[2] = kVisibleSpanBase;
+    hook_after(&cpu, 0x80040FD4u, 0x24429D18u);
+    seed_room(63u, true);
+    seed_room(64u, true);
+    seed_word(kVisibleEnd, adjacent);
+    seed_word(adjacent, 0xCAFEBABEu);
+    seed_byte(disruptor::portal_reach::kListedAt + 63u, 0xFFu);
+    seed_byte(disruptor::portal_reach::kListedAt + 64u, 0xFFu);
+    expect(disruptor_far_rendering_save_deferred(), "a bounded retail walk cannot be saved mid-renderer");
+    abandon_active_frame(false);
+    expect(disruptor_far_rendering_save_deferred(), "abandoning host metrics does not end the bounded guest walk");
+    walk_into(&cpu, 1u, portal_of(63u), kScreenWedge);
+    expect(cpu.gpr[19] == disruptor::sector_reach::kDepthCap, "the real portal hook still refuses an unlisted room at capacity");
+    seed_byte(disruptor::portal_reach::kListedAt + 63u, 1u);
+    const uint32_t sector = kSectorData + 0x100u * 63u;
+    seed_byte(sector + disruptor::portal_reach::kSectorCompanions, 64u);
+    seed_byte(sector + disruptor::portal_reach::kSectorCompanions + 1u, 0xFFu);
+    walk_into(&cpu, 1u, portal_of(63u), kScreenWedge);
+    expect(cpu.gpr[19] == disruptor::sector_reach::kDepthCap, "after abandonment a listed room cannot append a new companion at capacity");
+    seed_word(kVisibleEnd, adjacent - kVisibleSpanStride);
+    walk_into(&cpu, 1u, portal_of(63u), kScreenWedge);
+    expect(cpu.gpr[19] == 1u, "an available companion slot remains usable");
+    hook_after(&cpu, kAfterVisibleLoop, kAfterVisibleLoopOpcode);
+    expect(!disruptor_far_rendering_save_deferred() && !g_bounded_visible_walk && load_word(adjacent) == 0xCAFEBABEu,
+           "the guest's visible-loop boundary ends the guard without touching the neighbouring table");
+
+    cpu.gpr[2] = kVisibleSpanBase;
+    hook_after(&cpu, 0x80040FD4u, 0x24429D18u);
+    expect(!g_frame.active && disruptor_far_rendering_save_deferred(), "guest initialization is bounded even if host metrics were abandoned earlier");
+    disruptor_far_rendering_abandon_metrics();
+    expect(!disruptor_far_rendering_save_deferred() && !g_bounded_visible_walk, "a state load forgets the old guest scope");
 }
 
 void test_fortress_pillar_materials() {
@@ -2600,6 +2868,64 @@ void test_fortress_door_jamb() {
     g_geometry_correction = 1;
 }
 
+void test_io_railing_materials() {
+    constexpr uint32_t mesh = 0x80090000u, room = 0x80098000u, textures = 0x800A6000u;
+    constexpr uint32_t upper = mesh + 0xF80u, lower = mesh + 0xF88u;
+    constexpr uint32_t upper_descriptor = textures + 232u * 8u, lower_descriptor = textures + 234u * 8u;
+    constexpr uint32_t wrong_descriptor = textures + 267u * 8u;
+    reset_state();
+    const AllowedWrites allowed{__func__, {word_at(upper), word_at(lower)}};
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.write_word = psx_mod_write_word;
+    cpu.gpr[4] = mesh;
+    g_geometry_correction = 0;
+    seed_byte(0x80071354u, 8u);
+    seed_byte(0x80071518u, 8u);
+    seed_word(disruptor::sector_reach::kSectors + 77u * 4u, room);
+    seed_word(room + 16u, mesh);
+    seed_word(room + 24u, 10240u);
+    seed_word(room + 28u, 7096u);
+    seed_word(room + 32u, 5760u);
+    seed_word(mesh, 0x1480Au);
+    seed_word(mesh + 4u, 0x30u);
+    seed_word(mesh + 0x260u, 0xEE4FFu);
+    seed_word(mesh + 0x264u, 0x1A8u);
+    seed_word(mesh + 0xF70u, 0x519493A4u);
+    seed_word(mesh + 0xF74u, 0x48D47200u);
+    seed_word(mesh + 0xF78u, 0x4A8DA39Cu);
+    seed_word(mesh + 0xF7Cu, 0x52546200u);
+    seed_word(upper, 0x368B242Cu);
+    seed_word(upper + 4u, 0x47949200u);
+    seed_word(lower, 0x48D2342Cu);
+    seed_word(lower + 4u, 0x47949100u);
+    seed_word(0x8007162Cu, textures);
+    seed_word(0x800717B4u, 281u);
+    seed_word(upper_descriptor, 0x48146020u);
+    seed_word(upper_descriptor + 4u, 0x0098603Fu);
+    seed_word(lower_descriptor, 0x4814C000u);
+    seed_word(lower_descriptor + 4u, 0x0098C01Fu);
+    seed_word(wrong_descriptor, 0x51148060u);
+    seed_word(wrong_descriptor + 4u, 0x0096807Fu);
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.empty(), "the railing fix requires the loaded Io map");
+    seed_byte(0x80071518u, 9u);
+    seed_word(lower_descriptor, 0u);
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.empty(), "a different replacement texture leaves both faces unchanged");
+    seed_word(lower_descriptor, 0x4814C000u);
+    g_netplay = true;
+    g_sector_callback(&cpu, kDrawSector);
+    g_netplay = false;
+    expect(g_writes.empty(), "the railing's mesh stays unmodified in netplay");
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.size() == 2u && load_word(upper) == 0x368B23A0u && load_word(lower) == 0x48D233A8u,
+           "only the two wrong materials change to the matching red upper and lower panels");
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.size() == 2u, "a repaired railing needs no further writes");
+    g_geometry_correction = 1;
+}
+
 void test_training_alcove_seam() {
     constexpr uint32_t mesh = 0x80090000u, room = 0x80098000u;
     constexpr std::array<std::pair<uint32_t, uint32_t>, 15> originals{{
@@ -2695,13 +3021,20 @@ int main() {
     test_fortress_ceiling_seam();
     test_fortress_wall_bases();
     test_fortress_door_jamb();
+    test_io_railing_materials();
     test_training_alcove_seam();
     test_training_opposite_ceiling_seam();
     test_a_sector_span_reaches_past_the_frame_edge();
     test_the_split_middle_moves_to_the_diagonal();
+    test_only_projected_light_guard_is_extended();
     test_a_face_with_a_marked_corner_is_tested_on_its_real_sides();
+    test_projected_near_face_keeps_its_real_winding();
     test_faces_only_the_wider_walk_admits();
     test_the_split_quarters_meet_at_texel_16();
+    test_split_quarters_use_projected_rows();
+    test_visible_list_uses_separate_storage();
+    test_abandoned_walk_cannot_overrun_retail_list();
+    test_bounded_walk_survives_abandon();
     test_registration_and_written_distances();
     test_independent_depth_fade_modes();
     test_drawn_distances_are_the_globals();

@@ -106,4 +106,12 @@ static inline const PsxWsHudWidget *psx_ws_hud_widgets_take(PsxWsHudWidgets *hud
     return (hud->shown & bit) ? widget : NULL;
 }
 
+/* Read the same ownership as the HUD transform without changing its state. */
+static inline int psx_ws_hud_widgets_owns(const PsxWsHudWidgets *hud, int32_t x0, int32_t y0,
+                                         int32_t x1, int32_t y1, int rectangle) {
+    if (!hud->enabled || (!hud->in_hud_layer && !(rectangle && hud->shown))) return 0;
+    const PsxWsHudWidget *widget = psx_ws_hud_widget_find(hud->widgets, hud->count, x0, y0, x1, y1);
+    return widget && (hud->in_hud_layer || (hud->shown & (1u << (unsigned)(widget - hud->widgets))));
+}
+
 #endif /* PSXRECOMP_GPU_WS_HUD_WIDGET_H */

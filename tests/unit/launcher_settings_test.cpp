@@ -158,6 +158,25 @@ void needed() {
                                          on({"disruptor.mouse_aim", "disruptor.vertical_look", "disruptor.crosshair"})) &&
                 option("disruptor.crosshair").initial == 1,
             "with it the crosshair applies, on at first");
+    require(!disruptor::settings::applies(option("disruptor.impact_size"),
+                                         on({"disruptor.mouse_aim", "disruptor.vertical_look", "disruptor.crosshair"})) &&
+                disruptor::settings::applies(option("disruptor.impact_size"),
+                                             on({"disruptor.mouse_aim", "disruptor.vertical_look", "disruptor.crosshair",
+                                                 "disruptor.impact_indicator"})),
+            "the secondary marker style applies only with the enabled impact indicator");
+}
+
+void impact_style_from_file(const fs::path& folder) {
+    const fs::path path = folder / "legacy-impact.toml";
+    write(path, "[disruptor]\nimpact_indicator = true\ncrosshair_size = 175\ncrosshair_colour = \"cyan\"\ncrosshair_opacity = 35\n");
+    auto loaded = PSXRecompV4::load_user_settings(path);
+    require(loaded.has_impact_size && loaded.impact_size == 175 && loaded.has_impact_colour && loaded.impact_colour == 4 &&
+                loaded.has_impact_opacity && loaded.impact_opacity == 21,
+            "a legacy enabled marker preserves its old inherited size, colour and effective opacity");
+    write(path, "[disruptor]\nimpact_indicator = true\ncrosshair_size = 175\nimpact_size = 85\nimpact_colour = \"red\"\nimpact_opacity = 73\n");
+    loaded = PSXRecompV4::load_user_settings(path);
+    require(loaded.impact_size == 85 && loaded.impact_colour == 2 && loaded.impact_opacity == 73,
+            "an explicitly customized second marker is not replaced by the main crosshair style");
 }
 
 // A settings.toml written before the list, as replay capsules carry it too, read by the game's own reader.
@@ -390,7 +409,7 @@ void placements() {
         require(narrow(wide(text)) == text, "UTF-8 goes to wide and back unchanged, beyond the basic plane too");
     const auto rows = layout();
     for (std::size_t index = 0; index < rows.size(); ++index) {
-        require(rows[index].depth >= 0 && rows[index].depth <= 2, "a row stands at depth 0, 1 or 2");
+        require(rows[index].depth >= 0 && rows[index].depth <= 3, "a row stands at depth 0 through 3");
         if (rows[index].depth == 0) continue;
         require(index > 0 && rows[index - 1].page == rows[index].page && rows[index].depth <= rows[index - 1].depth + 1,
                 "a row hangs at most one step deeper than the row above it");
@@ -410,17 +429,23 @@ void placements() {
     const std::size_t vertical_row = at("disruptor.vertical_look");
     require(rows[aim_row].group && std::string_view(rows[aim_row].group) == "Mouse look" && rows[vertical_row].depth == 0 &&
                 !rows[vertical_row].group,
-            "one Mouse look group: Mouse turning heads it, Vertical mouse look stands beside it");
+            "Mouse turning and Vertical mouse look share the Mouse look group");
     const std::pair<std::string_view, int> mouse_look[] = {
         {"disruptor.mouse_aim", 0}, {"disruptor.high_precision_camera", 1}, {"disruptor.invert_horizontal", 1},
-        {"disruptor.horizontal_sensitivity", 1}, {"disruptor.mouse_wheel_switching", 0}, {"disruptor.vertical_look", 0}, {"disruptor.invert_vertical", 1},
-        {"disruptor.separate_vertical_speed", 1}, {"disruptor.vertical_sensitivity", 1}, {"disruptor.auto_aim", 1},
-        {"disruptor.crosshair", 1}, {"disruptor.crosshair_shape", 2}, {"disruptor.crosshair_size", 2},
-        {"disruptor.crosshair_colour", 2}, {"disruptor.crosshair_opacity", 2}, {"disruptor.impact_indicator", 2}};
+        {"disruptor.horizontal_sensitivity", 1}, {"disruptor.vertical_look", 0}, {"disruptor.invert_vertical", 1},
+        {"disruptor.separate_vertical_speed", 1}, {"disruptor.vertical_sensitivity", 1}, {"disruptor.auto_aim", 0},
+        {"disruptor.crosshair", 0}, {"disruptor.crosshair_shape", 1}, {"disruptor.crosshair_size", 1},
+        {"disruptor.crosshair_colour", 1}, {"disruptor.crosshair_opacity", 1}, {"disruptor.impact_indicator", 1},
+        {"disruptor.impact_size", 2}, {"disruptor.impact_colour", 2}, {"disruptor.impact_opacity", 2},
+        {"disruptor.mouse_wheel_switching", 0}};
     for (std::size_t index = 0; index < std::size(mouse_look); ++index)
         require(aim_row + index < rows.size() && rows[aim_row + index].key == mouse_look[index].first &&
                     rows[aim_row + index].depth == mouse_look[index].second,
-                "the Mouse look rows stand in the agreed order and depths, the crosshair's style under Crosshair");
+                "the Mouse rows stand in the agreed order and depths, the crosshair's style under Crosshair");
+    require(rows[at("disruptor.auto_aim")].group && std::string_view(rows[at("disruptor.auto_aim")].group) == "Aiming" &&
+                rows[at("disruptor.mouse_wheel_switching")].group &&
+                std::string_view(rows[at("disruptor.mouse_wheel_switching")].group) == "Weapons and psionics",
+            "Aiming and weapon switching have their own section headings");
     require(aim_row + std::size(mouse_look) < rows.size() && rows[aim_row + std::size(mouse_look)].depth == 0,
             "and no other row hangs at their end");
     std::vector<std::string_view> enhancements, movies, experimental;
@@ -900,8 +925,20 @@ void defaults_filled(const fs::path& folder) {
     const Settings filled = disruptor::settings::with_defaults(empty);
     require(filled.has_ambient_occlusion && filled.ambient_occlusion, "ambient occlusion starts enabled in the game");
     require(filled.has_enhanced_skyboxes && filled.enhanced_skyboxes, "skyboxes start enhanced in the game");
+    require(empty.vertical_look && filled.has_vertical_look && filled.vertical_look, "vertical mouse look starts enabled");
+    const Settings old_replay = disruptor::settings::with_defaults(empty, true);
+    require(old_replay.has_vertical_look && !old_replay.vertical_look &&
+                disruptor::settings::with_defaults(filled, true).vertical_look &&
+                disruptor::settings::describe(empty, true).find("disruptor.vertical_look=0") != std::string::npos,
+            "older recordings without the field retain horizontal-only look, while explicit choices stay recorded");
     require(filled.has_mouse_wheel_switching && filled.mouse_wheel_switching, "mouse wheel switching starts enabled");
     require(filled.has_impact_indicator && !filled.impact_indicator, "impact indicator starts disabled");
+    require(filled.has_impact_size && filled.impact_size == PSXRecompV4::kDisruptorImpactSizeDefault &&
+                filled.has_impact_colour && filled.impact_colour == 0 && filled.has_impact_opacity &&
+                filled.impact_opacity == PSXRecompV4::kDisruptorImpactOpacityDefault,
+            "the second marker has separate defaults while remaining disabled");
+    require(filled.has_camera_projection && filled.camera_projection == PSXRecompV4::kDisruptorCameraProjectionDefault,
+            "the new camera starts with the fitted Panini projection");
     require(!filled.probe_lighting && !filled.dynamic_shadows && !filled.shot_lights && !filled.sun_lighting && !filled.air_light,
             "experimental lighting starts disabled");
     require(filled.probe_strength == 100 && filled.shadow_strength == 180 && filled.shadow_fill == 50 &&
@@ -919,6 +956,7 @@ void defaults_filled(const fs::path& folder) {
     option("disruptor.horizontal_sensitivity").set(chosen, 300);
     option("disruptor.ambient_occlusion").set(chosen, 0);
     option("disruptor.enhanced_skyboxes").set(chosen, 0);
+    option("disruptor.vertical_look").set(chosen, 0);
     option("disruptor.mouse_wheel_switching").set(chosen, 0);
     option("video.frame_interpolation").set(chosen, 0);
     const Settings kept = disruptor::settings::with_defaults(chosen);
@@ -926,6 +964,7 @@ void defaults_filled(const fs::path& folder) {
             "what the file names stays as it was");
     require(kept.has_ambient_occlusion && !kept.ambient_occlusion &&
                 kept.has_enhanced_skyboxes && !kept.enhanced_skyboxes &&
+                kept.has_vertical_look && !kept.vertical_look &&
                 kept.has_mouse_wheel_switching && !kept.mouse_wheel_switching &&
                 kept.has_frame_interpolation && !kept.frame_interpolation,
             "saved disabled effects remain disabled");
@@ -945,6 +984,10 @@ void defaults_filled(const fs::path& folder) {
         if (std::string_view(one.key).starts_with("disruptor."))
             require(fresh.shown(one) == one.get(filled), "the window shows each of the game's rows as the game runs it");
     require(!fs::exists(file), "and nothing is written for it");
+    const Option& vertical = option("disruptor.vertical_look");
+    require(fresh.set(vertical, 0) && fresh.shown(vertical) == 0 &&
+                fresh.reset(Page::controls) && fresh.shown(vertical) == 1 && has(file, "vertical_look = true"),
+            "resetting Controls returns vertical mouse look to its enabled default");
 
     Settings shading;
     shading.has_sample_shading = shading.sample_shading = true;
@@ -1011,6 +1054,29 @@ void fixed_lighting_amounts(const fs::path& folder) {
     fs::remove(file);
 }
 
+void fixed_camera_projection(const fs::path& folder) {
+    const auto file = folder / "old-camera.toml";
+    const Option& projection = option("disruptor.camera_projection");
+    for (int previous : {0, 1}) {
+        const std::string contents = "[disruptor]\ncamera_projection = " + std::to_string(previous) + "\n";
+        write(file, contents);
+        SettingsFile settings(file);
+        require(settings.load() && !row_shown(projection.key) && settings.shown(projection) == 2 &&
+                    !settings.set(projection, previous) && read(file) == contents,
+                "an old camera choice is hidden, fixed at Panini and not rewritten just by opening the launcher");
+        const Settings saved = PSXRecompV4::load_user_settings(file);
+        require(saved.has_camera_projection && saved.camera_projection == previous &&
+                    disruptor::settings::with_defaults(saved).camera_projection == 2 &&
+                    disruptor::settings::with_defaults(saved, true).camera_projection == previous,
+                "normal play chooses Panini while a recorded developer replay can retain its previous lens");
+        require(disruptor::settings::describe(saved).find("disruptor.camera_projection=2") != std::string::npos &&
+                    disruptor::settings::describe(saved, true).find("disruptor.camera_projection=" + std::to_string(previous)) != std::string::npos,
+                "the settings report names the effective player or recorded projection");
+    }
+    require(!disruptor::settings::camera_replay_override(), "the player launcher has no replay override");
+    fs::remove(file);
+}
+
 // The game reads its saves folder from game.toml when settings.toml names none.
 void saves_beside_game(const fs::path& folder) {
     const fs::path source = DISRUPTOR_SOURCE_DIR;
@@ -1050,15 +1116,18 @@ void controls_tabs() {
     constexpr std::string_view tabs[] = {"Mouse", "Gamepad", "Keybindings"};
     require(std::ranges::equal(kControlsTabs, tabs, {}, [](const char* label) { return std::string_view(label); }),
             "the Controls tabs go Mouse, Gamepad, Keybindings");
-    require(controls_tab_of("Mouse look") == ControlsTab::mouse && controls_tab_of("Gamepad") == ControlsTab::gamepad &&
-                controls_tab_of("Weapons and psionics") == ControlsTab::keys && controls_tab_of("Scheme") == ControlsTab::keys,
-            "the scheme and weapon and psionic controls share the Keybindings tab");
+    require(controls_tab_of("disruptor.mouse_aim") == ControlsTab::mouse &&
+                controls_tab_of("disruptor.auto_aim") == ControlsTab::mouse &&
+                controls_tab_of("disruptor.mouse_wheel_switching") == ControlsTab::mouse &&
+                controls_tab_of("disruptor.stick_layout") == ControlsTab::gamepad &&
+                controls_tab_of("disruptor.number_keys") == ControlsTab::keys && controls_tab_of("disruptor.modern_controls") == ControlsTab::keys,
+            "Mouse has its own three sections and the keyboard's weapon and psionic section stays in Keybindings");
     std::set<ControlsTab> shown;
     std::vector<std::string_view> bindings;
     ControlsTab tab = ControlsTab::keys;
     for (const auto& row : layout()) {
         if (row.page != Page::controls) continue;
-        if (row.group) tab = controls_tab_of(row.group);
+        if (row.group) tab = controls_tab_of(row.key);
         shown.insert(tab);
         if (tab == ControlsTab::keys) bindings.emplace_back(row.key);
     }
@@ -1087,6 +1156,7 @@ int main() {
         described();
         absent(folder);
         antialiasing_from_file(folder);
+        impact_style_from_file(folder);
         separate_vertical_from_file(folder);
         one_change(folder);
         saves_beside_game(folder);
@@ -1105,6 +1175,7 @@ int main() {
         log(folder);
         defaults_filled(folder);
         fixed_lighting_amounts(folder);
+        fixed_camera_projection(folder);
         sky_lighting_switches();
         runtime_defaults();
         std::cout << "Launcher settings, reset, language discs and log tail tests passed\n";
