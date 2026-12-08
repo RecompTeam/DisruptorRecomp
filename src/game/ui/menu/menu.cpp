@@ -366,7 +366,7 @@ int on_sdl_event(void *, const SDL_Event *event) {
             disruptor_menu_activity();
     }
 #endif
-    if (!g_menu.open && state_browser_event(event)) return 1;
+    if (state_browser_event(event, !g_menu.open)) return 1;
     if (event && g_menu.options_hint) {
 #if defined(PSX_SDL3)
         const bool down = event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, up = event->type == SDL_EVENT_GAMEPAD_BUTTON_UP;

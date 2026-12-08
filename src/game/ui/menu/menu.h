@@ -290,7 +290,7 @@ void draw_arrow_at(float x, float y, int width, int height);
  * row, a key, button or click it takes, and its drawing inside the frame in progress. */
 bool state_browser_captures();
 bool state_browser_shown();
-bool state_browser_event(const SDL_Event *event);
+bool state_browser_event(const SDL_Event *event, bool allow_actions);
 void draw_state_browser(int width, int height);
 void draw_pause_row_behind_menu(int width, int height);
 void release_achievement_pictures();

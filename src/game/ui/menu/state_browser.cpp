@@ -877,12 +877,24 @@ bool state_browser_shown() {
     return !screen::pause_row().empty();
 }
 
-bool state_browser_event(const SDL_Event *event) {
+bool state_browser_event(const SDL_Event *event, bool allow_actions) {
 #if defined(PSX_SDL3)
     if (!event) return false;
+    // An overlay may take input, but the browser must still see its held controls released.
+    if (!allow_actions) {
+        switch (event->type) {
+        case SDL_EVENT_KEY_UP:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+        case SDL_EVENT_GAMEPAD_REMOVED: break;
+        default: return false;
+        }
+    }
     std::scoped_lock lock(g_mutex);
     Ui &ui = g_ui;
-    poll(ui);
+    if (allow_actions) poll(ui);
     if (ui.phase == Phase::closed) return false;
     switch (event->type) {
     case SDL_EVENT_KEY_DOWN:
@@ -894,28 +906,28 @@ bool state_browser_event(const SDL_Event *event) {
                     *key == browser::Key::right))
             press(ui, *key);
         return true;
-    case SDL_EVENT_KEY_UP: ui.held.erase(static_cast<int>(event->key.scancode)); return true;
+    case SDL_EVENT_KEY_UP: ui.held.erase(static_cast<int>(event->key.scancode)); return allow_actions;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         ui.held.insert(1000 + event->gbutton.button);
         if (const std::optional<browser::Key> key = key_of_button(event->gbutton.button); key) press(ui, *key);
         return true;
-    case SDL_EVENT_GAMEPAD_BUTTON_UP: ui.held.erase(1000 + event->gbutton.button); return true;
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: ui.held.erase(1000 + event->gbutton.button); return allow_actions;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
         const auto axis = static_cast<SDL_GamepadAxis>(event->gaxis.axis);
         if (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
             const auto trigger = axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? browser::Trigger::left : browser::Trigger::right;
-            if (ui.triggers.update(event->gaxis.which, trigger, event->gaxis.value, psx_input_deadzone())) {
+            if (ui.triggers.update(event->gaxis.which, trigger, event->gaxis.value, psx_input_deadzone()) && allow_actions) {
                 disruptor_menu_activity();
                 if (const auto key = key_of_pad_source(SDL_GetGamepadStringForAxis(axis))) press(ui, *key);
             }
         }
-        return true;
+        return allow_actions;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         ui.held.insert(2000 + event->button.button);
         if (event->button.button == SDL_BUTTON_LEFT || event->button.button == SDL_BUTTON_RIGHT) click(ui, event->button.button == SDL_BUTTON_RIGHT);
         return true;
-    case SDL_EVENT_MOUSE_BUTTON_UP: ui.held.erase(2000 + event->button.button); return true;
+    case SDL_EVENT_MOUSE_BUTTON_UP: ui.held.erase(2000 + event->button.button); return allow_actions;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         ui.held.clear();
         ui.triggers.clear();
@@ -930,6 +942,7 @@ bool state_browser_event(const SDL_Event *event) {
     }
 #else
     (void)event;
+    (void)allow_actions;
     return false;
 #endif
 }

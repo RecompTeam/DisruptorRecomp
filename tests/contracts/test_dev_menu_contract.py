@@ -593,6 +593,15 @@ require(
 )
 state_browser = read("src/game/ui/menu/state_browser.cpp")
 state_screen = read("src/game/session/state_screen.cpp")
+browser_event = function_body(state_browser, "state_browser_event")
+require(
+    "if (state_browser_event(event, !g_menu.open)) return 1;" in function_body(menu, "on_sdl_event")
+    and "if (allow_actions) poll(ui);" in browser_event
+    and "psx_input_deadzone()) && allow_actions" in browser_event
+    and "ui.triggers.remove(event->gdevice.which);" in browser_event
+    and "ui.triggers.clear();" in browser_event,
+    "settings suppress browser actions without losing held-trigger releases, disconnects or focus loss",
+)
 require(
     "g_hiding.load() || (paused && pause_panel_hidden())" in function_body(state_screen, "pause_draw_entry")
     and "g_pause_browser.acquire()" in function_body(state_screen, "ask_open")
