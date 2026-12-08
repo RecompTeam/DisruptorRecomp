@@ -373,7 +373,8 @@ require(
     and "return ridge*(1.-smoothstep(46.,72.,row));" in cloud_shader
     and "u_cloud_haze.w==8. && u_sky_grown.z==1" in sample
     and "cloud_panorama_palette(v_clut.x,g_row) && g_row==int(u_cloud_palette.y)" in sample
-    and sample.index("rgb=u_semipass>=3?vec3(0.):moonlit_panorama(at)") < sample.index("if(!sky_sample_at(at,rgb,stp))"),
+    and sample.index("rgb=u_semipass>=3?vec3(0.):moonlit_panorama(at)")
+    < sample.index("if(!sky_sample_at(at,rgb,stp))"),
     "Prison has moonlit cloud fronts and keeps both layers of the source skyline with a soft fade into the valley",
 )
 require(
@@ -384,7 +385,8 @@ require(
     and "return clear?vec4(0.,0.,0.,1.):vec4(col5(raw),0.);" in renderer
     and "fortress_ridge_texel(cell+ivec2(1,1)),f.x),f.y)" in renderer
     and "u_cloud_haze.w==9. && u_sky_grown.z==1" in sample
-    and sample.index("rgb=u_semipass>=3?vec3(0.):fortress_panorama(at)") < sample.index("if(!sky_sample_at(at,rgb,stp))"),
+    and sample.index("rgb=u_semipass>=3?vec3(0.):fortress_panorama(at)")
+    < sample.index("if(!sky_sample_at(at,rgb,stp))"),
     "Fortress blends wind-driven green storm fronts into a muted horizon without replacing the original rock texture",
 )
 smoke = read("src/game/render/factory_smoke_gl.inc")

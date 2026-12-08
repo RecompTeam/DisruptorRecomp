@@ -142,7 +142,9 @@ proof = read("psxrecomp/runtime/src/gpu_gl_view_projection.c.inc")
 require(
     "camera_fill_depth_first(s_tb,original_count," in flush
     and "world && mirror_depth() && !supp && !held && !s_tb_held_back && !s_mask_check && !s_tb_mask" in flush
-    and flush.index("if(depth_first){") < flush.index("tex_batch_depth_prepass(vertices,nverts,semi,indexed);") < outline
+    and flush.index("if(depth_first){")
+    < flush.index("tex_batch_depth_prepass(vertices,nverts,semi,indexed);")
+    < outline
     and "tex_batch_by_depth(vertices, nverts, semi,indexed,depth_first);" in flush
     and "if(!depth_ready)tex_batch_depth_prepass(vertices,nverts,semi,indexed);" in renderer
     and "camera_fill_depth_first(source_vertices,source_count," in presenter

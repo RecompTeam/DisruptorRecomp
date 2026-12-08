@@ -399,10 +399,10 @@ def main() -> int:
             r"split_texel_blend\(2, 2, 0, 0\);\s*p_glUniform1i\(s_uSemipass, 2\);\s*"
             r"glDrawArrays\(GL_TRIANGLES, 0, batch->count\);",
             subtractive,
-        ) is not None
+        )
+        is not None
         and subtractive.index("p_glUniform1i(s_uSemipass, 0);") > subtractive.index("p_glUniform1i(s_uSemipass, 2);")
-        and "int isolate = (semi >= 0 && (semi == 2 || s_mask_check));"
-        in function_body(gl, "gpu_textured_triangle"),
+        and "int isolate = (semi >= 0 && (semi == 2 || s_mask_check));" in function_body(gl, "gpu_textured_triangle"),
         "isolated subtractive canonical batches replay both original texel passes and keep authoritative alpha",
     )
 

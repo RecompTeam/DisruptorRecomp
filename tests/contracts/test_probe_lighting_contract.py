@@ -46,7 +46,8 @@ require("    disruptor_contract(probe_lighting)\n" in cmake, "this contract is r
 panel_packet = function_body(capture, "static int ddgi_hud_panel_packet(uint16_t texpage) {")
 flat_flash = function_body(capture, "static void ddgi_note_flash(")
 require(
-    "!ws_hud.enabled || s_ddgi_hud_widget_page < 0 || (texpage & 0x1Fu) != (unsigned)s_ddgi_hud_widget_page" in panel_packet
+    "!ws_hud.enabled || s_ddgi_hud_widget_page < 0 || (texpage & 0x1Fu) != (unsigned)s_ddgi_hud_widget_page"
+    in panel_packet
     and "gp0_cmd_source_addr == UINT32_MAX" in panel_packet
     and "parse_vertex(gp0_cmd_buf[1], &x0, &y0);" in panel_packet
     and "op == 0x64u && gp0_words_needed >= 4" in panel_packet

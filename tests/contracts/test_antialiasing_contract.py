@@ -41,7 +41,7 @@ require(
     and "const int capture_scale = source_path == GL_PRES_VRAM ? s_hr_scale : s_scale;" in renderer
     and "if (s_hr_scale != s_scale) raster_shift(uShift, s_scale);" in renderer
     and "if (s_hr_scale != s_scale) raster_shift(uShift, s_hr_scale);" in renderer
-    and 'if (!ensure_scratch_target(w, h)) return 0;' in renderer
+    and "if (!ensure_scratch_target(w, h)) return 0;" in renderer
     and "const int resize_hr = new_hr_scale != old_hr_scale;" in renderer
     and "rescale_into(s_hr_fbo, s_hr_tex, new_hr_fbo, VRAM_W, old_hr_scale, new_hr_scale);" in renderer
     and "if (!wide_transfer_succeeded()) goto fail;" in renderer,
@@ -66,8 +66,7 @@ output_resize = renderer.partition("static int resize_gpu_raster(int scale) {")[
     "static int init_gpu_raster(void) {"
 )[0]
 require(
-    output_resize.index("rebuild_replacement_stencil(hr, new_scratch_fbo")
-    < output_resize.index("wide_free_twins();")
+    output_resize.index("rebuild_replacement_stencil(hr, new_scratch_fbo") < output_resize.index("wide_free_twins();")
     and output_resize.index("rebuild_replacement_stencil(new_wide_fbo[i], new_scratch_fbo")
     < output_resize.index("wide_free_twins();")
     and "if (!wide_transfer_succeeded()) goto fail;" in output_resize

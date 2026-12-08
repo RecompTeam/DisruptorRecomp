@@ -196,7 +196,8 @@ require(
 )
 native_mesh = function_body(renderer, "static void flush_tex_batch_now(void)")
 require(
-    native_mesh.index("temporal_draw(s_tb,") < native_mesh.index("camera_index_append(&s_camera_game_indices,")
+    native_mesh.index("temporal_draw(s_tb,")
+    < native_mesh.index("camera_index_append(&s_camera_game_indices,")
     < native_mesh.index("camera_split_batch(&s_camera_game_batch,")
     and "tex_batch_by_depth(vertices, nverts, semi,indexed,depth_first)" in native_mesh
     and "camera_split_batch(&s_camera_between_batch,vertices" in temporal
@@ -207,9 +208,11 @@ require(
 indexed_scene = function_body(temporal, "static int temporal_index_prepare(")
 require(
     indexed_scene.count("p_glBufferData(") == 1
-    and indexed_scene.index("camera_index_append(") < indexed_scene.index("camera_index_pack(")
+    and indexed_scene.index("camera_index_append(")
+    < indexed_scene.index("camera_index_pack(")
     < indexed_scene.index("p_glBufferData(")
-    and "s_temp_camera_failed=1;\n        camera_index_release(&s_camera_between_indices);\n        return 0;" in indexed_scene
+    and "s_temp_camera_failed=1;\n        camera_index_release(&s_camera_between_indices);\n        return 0;"
+    in indexed_scene
     and "if(split<0){camera_index_release(&s_camera_between_indices);return 0;}" in indexed_scene
     and "if(split!=0 && !indexed)camera_index_release(&s_camera_game_indices);" in native_mesh
     and "count==c->count && vertices==(const float *)s_temp_prepared.data+" in temporal
@@ -410,7 +413,9 @@ require(
     and "native_deadline" not in presented
     and presented.count("interp_window(ww, wh, lx, ly, lw, lh);") == 1
     and presented.index("interp_draw_quad(")
-    < presented.index("scheduled && shown < 1.0f && !psx_live_presentation_optional_on_time(SDL_GetPerformanceCounter(), expires)) {")
+    < presented.index(
+        "scheduled && shown < 1.0f && !psx_live_presentation_optional_on_time(SDL_GetPerformanceCounter(), expires)) {"
+    )
     < presented.index("if (defer_log) *paced_wait += psx_host_wait_until(swap_target, freq, period);")
     < presented.index("const int accepted = gl_window_swap_timed_checked(&s_present_clock, &swapped,")
     < presented.index("s_interp_swap_at = swapped;")
@@ -432,7 +437,9 @@ require(
     and swap_checked.index("set_context_swap_interval(clock, clock->restore->target);")
     < swap_checked.index("if (expires && SDL_GetPerformanceCounter() >= expires) return 0;")
     < swap_checked.index("if (prepare) prepare(opaque);")
-    < swap_checked.index("const uint64_t start = observe || elapsed || expires || submitted ? SDL_GetPerformanceCounter() : 0;")
+    < swap_checked.index(
+        "const uint64_t start = observe || elapsed || expires || submitted ? SDL_GetPerformanceCounter() : 0;"
+    )
     < swap_checked.index("if (expires && start >= expires) return 0;")
     < swap_checked.index("SDL_GL_SwapWindow(s_win);")
     and presented.index("SDL_CondBroadcast(s_interp_swap_cond);")

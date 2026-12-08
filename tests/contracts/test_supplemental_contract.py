@@ -64,7 +64,8 @@ require(
     in renderer
     and "        glDepthFunc(c->supp?GL_LESS:GL_LEQUAL); glDepthMask(GL_TRUE);\n" in presenter
     and "        if (c->supp) glDepthFunc(GL_EQUAL);\n" in presenter
-    and "    s_won_stencil = held_back;\n    tex_batch_draw_passes(nverts, semi,indexed);\n    s_won_stencil = 0;\n" in renderer
+    and "    s_won_stencil = held_back;\n    tex_batch_draw_passes(nverts, semi,indexed);\n    s_won_stencil = 0;\n"
+    in renderer
     and "glStencilMask(HELD_BACK_WON_STENCIL | SUPPLEMENTAL_DEPTH_STENCIL);" in renderer
     and "    const GLint within = s_supp_stencil ? SUPPLEMENTAL_STENCIL | (s_won_stencil ? HELD_BACK_WON_STENCIL : 0) : 0;\n"
     in renderer
@@ -109,7 +110,9 @@ require(
         "        temporal_draw(s_tb, s_tb_identity, s_tb_fog_origins, nverts, 1, GL_TRIANGLES, semi, s_tb_mask,"
     )
     < flush.index("        if (supp) supplemental_mark(nverts, semi, 1, supp);\n        s_supp_stencil = supp;\n")
-    < flush.index("            if (mirror_depth() && s_crack_fill > 0.0f) tex_batch_outline(vertices, nverts, semi,indexed);")
+    < flush.index(
+        "            if (mirror_depth() && s_crack_fill > 0.0f) tex_batch_outline(vertices, nverts, semi,indexed);"
+    )
     < flush.index("        s_supp_stencil = 0;\n        if (supp) supplemental_mark(nverts, semi, 0, supp);\n")
     and flush.index("        gz_end(GZ_MIRROR_DEPTH);\n") < flush.index("        s_supp_stencil = 0;\n"),
     "the batch is recorded as such for the in-between frames, then marked before its outline, copies, colours and depth, "

@@ -38,10 +38,12 @@ require(
     and renderer.count("temporal_note_raw_begin(") == 2
     and "((size_t)(h - 1) * VRAM_W + (size_t)w) * sizeof(uint16_t), VRAM_W);\n"
     "        if (s_depth_coverage_enabled) psx_depth_coverage_upload(&s_depth_coverage, s_vram, VRAM_W, x, y, w, h);\n"
-    "        temporal_note_raw_change(x, y, w, h);\n" in renderer
+    "        temporal_note_raw_change(x, y, w, h);\n"
+    in renderer
     and "    coh_record(GL_COH_PACK, x, y, x + w - 1, y + h - 1);\n"
     "    if (s_depth_coverage_enabled) psx_depth_coverage_invalidate(&s_depth_coverage, x, y, w, h);\n"
-    "    temporal_note_raw_change(x, y, w, h);\n" in renderer
+    "    temporal_note_raw_change(x, y, w, h);\n"
+    in renderer
     and "    if (s_raw_fbo) {\n"
     "        if (s_depth_coverage_enabled) psx_depth_coverage_invalidate(&s_depth_coverage, x0, y0, rw, rh);\n"
     "        temporal_note_raw_change(x0, y0, rw, rh);\n"
@@ -79,7 +81,8 @@ require(
     and "memset(scene->texture_generation, 0, sizeof(scene->texture_generation));" in presenter
     and "    coverage_verify_pending();\n"
     "    if (atomic_load(&s_depth_coverage_pending) & COVERAGE_TEXTURE_COPY) return NULL;\n"
-    "    TemporalScene *s=temporal_builder(fbo,y,h);" in presenter,
+    "    TemporalScene *s=temporal_builder(fbo,y,h);"
+    in presenter,
     "unchecked snapshots are validated before publication and failed copies cannot prove opacity",
 )
 require(

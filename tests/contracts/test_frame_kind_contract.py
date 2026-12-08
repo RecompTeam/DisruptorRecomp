@@ -237,7 +237,9 @@ require(
     in wide_rows
     and wide_rows.index("    temporal_invalidate_surface(fbo);\n")
     < wide_rows.index("    wide_drawn(fbo);")
-    < wide_rows.index("    if (!ensure_scratch_target(g_wide_w * s_scale, VRAM_H * s_scale) || !wide_resolved(fbo, src_y, h)) return;\n")
+    < wide_rows.index(
+        "    if (!ensure_scratch_target(g_wide_w * s_scale, VRAM_H * s_scale) || !wide_resolved(fbo, src_y, h)) return;\n"
+    )
     < wide_rows.index("    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);\n")
     < wide_rows.index("    const GLuint target = wide_drawn(fbo);")
     < wide_rows.index("    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, target);\n")

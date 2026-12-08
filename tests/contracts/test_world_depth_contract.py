@@ -53,8 +53,7 @@ require(
     and "p[24] != 0.0f || p[25] != 0.0f || p[26] != 0.0f" in proof
     and "return psx_depth_coverage_test(&s_depth_coverage,&key);" in proof
     and "entry->checked_at==coverage->revision" in coverage
-    and batch.index("if (!wide_transfer_ready()) goto finish;")
-    < batch.index("mark_opaque_depth(s_tb,nverts,semi);"),
+    and batch.index("if (!wide_transfer_ready()) goto finish;") < batch.index("mark_opaque_depth(s_tb,nverts,semi);"),
     "only a regular world triangle with validated raw texel and palette proof can carry the depth hint",
 )
 require(
@@ -66,7 +65,8 @@ require(
     and "if (u_opaque_depth != 0 && v_ground.x == -65536.0 && v_ground.z == 0.0)" in renderer
     and "p_glUniform1i(u->opaque_depth, !clear && s_tb_opaque_any);" in renderer
     and "c->coverage_revision = textured && c->world ? s_draw_coverage_revision : 0;" in presenter
-    and "c->coverage_revision==fade_revision && (gap_fade || fade_revision==atomic_load(&s_depth_coverage_fade_revision))" in presenter
+    and "c->coverage_revision==fade_revision && (gap_fade || fade_revision==atomic_load(&s_depth_coverage_fade_revision))"
+    in presenter
     and "temporal_bind_depth_program(s,c,0,NULL)" in presenter
     and "temporal_bind_depth_program(s,c,!c->supp,NULL)" in presenter,
     "depth-only bypass uses checked raw data and matching retained fade state, never supplemental clearing",
@@ -103,10 +103,19 @@ require(
     "a triangle's class comes from the header, is a key of the batch, and the setting starts off with a margin of 0.3 percent",
 )
 
-prepass = between(renderer, "static void tex_batch_depth_prepass(const float *vertices,int nverts,int semi,const CameraIndexDraw *indexed) {", "\n}\n")
-by_depth = between(renderer, "static void tex_batch_by_depth(const float *vertices, int nverts, int semi,const CameraIndexDraw *indexed,int depth_ready) {", "\n}\n")
+prepass = between(
+    renderer,
+    "static void tex_batch_depth_prepass(const float *vertices,int nverts,int semi,const CameraIndexDraw *indexed) {",
+    "\n}\n",
+)
+by_depth = between(
+    renderer,
+    "static void tex_batch_by_depth(const float *vertices, int nverts, int semi,const CameraIndexDraw *indexed,int depth_ready) {",
+    "\n}\n",
+)
 require(
-    prepass == """static void tex_batch_depth_prepass(const float *vertices,int nverts,int semi,const CameraIndexDraw *indexed) {
+    prepass
+    == """static void tex_batch_depth_prepass(const float *vertices,int nverts,int semi,const CameraIndexDraw *indexed) {
     const int held_back = s_tb_held_back;  /* drawn after the batch it came in: a tie, or a hair behind, stays the batch's */
     if (held_back) {
         glEnable(GL_POLYGON_OFFSET_FILL);
@@ -130,7 +139,8 @@ require(
     p_glUniform1i(s_uSemipass, semi < 0 ? 3 : 4);
     if (s_zbuffer_oracle || !native_depth_draw(nverts, semi, wide_dx(), 0,indexed))
         draw_world_depth(vertices, nverts, !held_back, 0,indexed);"""
-    and by_depth == """static void tex_batch_by_depth(const float *vertices, int nverts, int semi,const CameraIndexDraw *indexed,int depth_ready) {
+    and by_depth
+    == """static void tex_batch_by_depth(const float *vertices, int nverts, int semi,const CameraIndexDraw *indexed,int depth_ready) {
     const int held_back=s_tb_held_back;
     if(!depth_ready)tex_batch_depth_prepass(vertices,nverts,semi,indexed);
     else glDepthFunc(GL_LEQUAL);
