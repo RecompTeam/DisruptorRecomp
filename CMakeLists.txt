@@ -371,6 +371,7 @@ else()
 endif()
 
 if(WIN32)
+    target_sources(psx-runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/game/windows_gpu_preference.cpp")
     # UTF-8 as the game's code page: a path in settings.toml may hold letters the system's own page lacks.
     if(MINGW)
         target_sources(psx-runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/game/disruptor.rc")
@@ -392,6 +393,12 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/unit/launcher_navigation_test.py"
                     "$<TARGET_FILE:disruptor-launcher>")
         set_tests_properties(disruptor_launcher_navigation PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    if(WIN32)
+        add_test(NAME disruptor_windows_gpu_preference
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/unit/windows_gpu_preference_test.py"
+                    "$<TARGET_FILE:psx-runtime>")
+        set_tests_properties(disruptor_windows_gpu_preference PROPERTIES LABELS retail)
     endif()
 
     disruptor_contract(backdrop_tiles RETAIL)

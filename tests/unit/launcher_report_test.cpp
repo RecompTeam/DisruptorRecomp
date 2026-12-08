@@ -1,5 +1,12 @@
 #include "launcher/report.h"
 
+#ifdef _WIN32
+#include "launcher/launcher_settings.h"
+#include <windows.h>
+#include <dxgi.h>
+#include <vector>
+#endif
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -238,6 +245,47 @@ void test_a_report_takes_logs_and_settings_only() {
     fs::remove_all(root);
 }
 
+#ifdef _WIN32
+void test_graphics_inventory(const std::string& note) {
+    const bool fallback = note.find("\r\nGraphics inventory: DXGI ") != std::string::npos;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        expect(fallback, "the report identifies a failed DXGI query");
+        return;
+    }
+
+    std::vector<std::string> expected;
+    HRESULT result;
+    constexpr SIZE_T mebibyte = 1024 * 1024;
+    for (UINT index = 0;; ++index) {
+        IDXGIAdapter1* adapter = nullptr;
+        result = factory->EnumAdapters1(index, &adapter);
+        if (FAILED(result)) break;
+        DXGI_ADAPTER_DESC1 description{};
+        result = adapter->GetDesc1(&description);
+        adapter->Release();
+        if (FAILED(result)) break;
+        if (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        expected.push_back("Graphics: " + narrow(description.Description) + ", dedicated video memory " +
+                           std::to_string(description.DedicatedVideoMemory / mebibyte) + " MiB, shared system memory " +
+                           std::to_string(description.SharedSystemMemory / mebibyte) + " MiB");
+    }
+    factory->Release();
+    if (result != DXGI_ERROR_NOT_FOUND || expected.empty()) {
+        expect(fallback, "the report identifies an unavailable hardware inventory");
+        return;
+    }
+
+    std::vector<std::string> actual;
+    std::istringstream lines(note);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.ends_with('\r')) line.pop_back();
+        if (line.starts_with("Graphics: ")) actual.push_back(line);
+    }
+    expect(!fallback && actual == expected, "the report lists every hardware DXGI adapter with its memory, including adapters without displays");
+}
+#endif
+
 void test_the_notes_have_their_shape() {
     const std::string stamp = report_stamp();
     expect(stamp.size() == 15 && stamp[8] == '-' && stamp.find_first_not_of("0123456789-") == std::string::npos,
@@ -275,6 +323,7 @@ void test_the_notes_have_their_shape() {
     const std::string note = system_note();
 #ifdef _WIN32
     constexpr const char* system_line = "\r\nWindows: ";
+    test_graphics_inventory(note);
 #else
     constexpr const char* system_line = "\r\nSystem: ";
 #endif

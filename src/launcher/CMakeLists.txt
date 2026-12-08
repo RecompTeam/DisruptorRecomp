@@ -90,7 +90,7 @@ add_library(disruptor-launcher-model STATIC
 target_include_directories(disruptor-launcher-model PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(disruptor-launcher-model PUBLIC
     disruptor-disc-import disruptor-launcher-config disruptor-achievements-launcher
-    $<$<BOOL:${WIN32}>:shell32 ole32 advapi32 user32>)
+    $<$<BOOL:${WIN32}>:shell32 ole32 advapi32 user32 dxgi>)
 # A save state's stamp and header come from the framework's own definitions; the hash is made at build time.
 target_include_directories(disruptor-launcher-model PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
 add_dependencies(disruptor-launcher-model psxrecomp_codegen_hash)

@@ -5,6 +5,7 @@
 #include "report.h"
 
 #include <windows.h>
+#include <dxgi.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -59,6 +60,31 @@ std::string registry_text(const wchar_t* name) {
                      value.data(), &bytes) != ERROR_SUCCESS)
         return "?";
     return narrow(value.data());
+}
+
+struct ReleaseCom {
+    void operator()(IUnknown* value) const noexcept { value->Release(); }
+};
+
+std::optional<std::vector<std::string>> graphics_lines() {
+    IDXGIFactory1* created = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&created)))) return std::nullopt;
+    const std::unique_ptr<IDXGIFactory1, ReleaseCom> factory(created);
+    std::vector<std::string> lines;
+    constexpr SIZE_T mebibyte = 1024 * 1024;
+    for (UINT index = 0;; ++index) {
+        IDXGIAdapter1* found = nullptr;
+        const HRESULT result = factory->EnumAdapters1(index, &found);
+        if (result == DXGI_ERROR_NOT_FOUND) return lines;
+        if (FAILED(result)) return std::nullopt;
+        const std::unique_ptr<IDXGIAdapter1, ReleaseCom> adapter(found);
+        DXGI_ADAPTER_DESC1 description{};
+        if (FAILED(adapter->GetDesc1(&description))) return std::nullopt;
+        if (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        lines.push_back("Graphics: " + narrow(description.Description) + ", dedicated video memory " +
+                        std::to_string(description.DedicatedVideoMemory / mebibyte) + " MiB, shared system memory " +
+                        std::to_string(description.SharedSystemMemory / mebibyte) + " MiB");
+    }
 }
 
 } // namespace
@@ -216,6 +242,13 @@ std::vector<std::string> system_lines() {
     if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode))
         lines.push_back("Display: " + std::to_string(mode.dmPelsWidth) + " by " + std::to_string(mode.dmPelsHeight) + " at " +
                         std::to_string(mode.dmDisplayFrequency) + " Hz");
+    const auto graphics = graphics_lines();
+    if (graphics && !graphics->empty()) {
+        lines.insert(lines.end(), graphics->begin(), graphics->end());
+        return lines;
+    }
+    lines.push_back(graphics ? "Graphics inventory: DXGI found no hardware adapters, display adapters follow"
+                             : "Graphics inventory: DXGI query failed, display adapters follow");
     std::set<std::string> adapters;
     DISPLAY_DEVICEW device{};
     device.cb = sizeof(device);
