@@ -33,3 +33,5 @@ They are in `src/launcher/assets/`; their licenses are reproduced in
 [`Inter-LICENSE.txt`](Inter-LICENSE.txt) and
 [`Lucide-LICENSE.txt`](Lucide-LICENSE.txt).
 The in-game Save states title also uses raster glyphs made from Inter ExtraBold.
+
+The enhanced Earth in mission 10 uses NASA Earth Observatory's Blue Marble Next Generation surface imagery and the Blue Marble (2002) ocean-colour and cloud composites. Credit: NASA Goddard Space Flight Center, Reto Stöckli and Robert Simmon. The source links and packing recipe are in `src/game/render/assets/README.md`. Use follows NASA's [media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/). NASA does not endorse this project.

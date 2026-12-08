@@ -756,6 +756,8 @@ def payload_of(build: Path, version: str, zstd_license: Path, platform: Platform
         b"libchdr and its codecs: BSD/MIT/public-domain notices included.\n"
         b"Zstandard: copyright Meta Platforms, Inc. and affiliates; BSD.\n"
         b"OpenBIOS/PCSX-Redux and uC-sdk: see bios/OpenBIOS.LICENSE.\n\n"
+        b"Earth sky: Blue Marble imagery courtesy of NASA Goddard Space Flight Center, "
+        b"Reto Stockli and Robert Simmon. NASA media usage guidelines apply.\n\n"
         b"Full license texts are in licenses/ and bios/. Game assets are not\n"
         b"included; supply your own supported Disruptor disc image.\n"
     )
