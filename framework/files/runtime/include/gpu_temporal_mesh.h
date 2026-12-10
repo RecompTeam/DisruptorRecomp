@@ -51,7 +51,7 @@ typedef struct GpuTemporalMeshWorkspace {
     GpuTemporalMeshNode *nodes;
     int node_capacity;
     GpuTemporalBuffer arrays, pair_tables, reverse_index;
-    GpuTemporalBuffer camera_samples, face_tables[2], corner_table;
+    GpuTemporalBuffer camera_samples, face_tables[2], corner_table, point_groups;
 } GpuTemporalMeshWorkspace;
 
 static inline void gpu_temporal_mesh_workspace_release(GpuTemporalMeshWorkspace *work) {
@@ -63,6 +63,7 @@ static inline void gpu_temporal_mesh_workspace_release(GpuTemporalMeshWorkspace 
     free(work->face_tables[0].data);
     free(work->face_tables[1].data);
     free(work->corner_table.data);
+    free(work->point_groups.data);
     memset(work, 0, sizeof(*work));
 }
 
@@ -1250,6 +1251,58 @@ static inline void gpu_temporal_mesh_union(GpuTemporalMeshNode *nodes,
     if (nodes[a].depth == 0.0f) nodes[a].depth = nodes[b].depth;
 }
 
+typedef struct GpuTemporalPointGroup {
+    uint64_t position, depth;
+    int last[2];
+} GpuTemporalPointGroup;
+
+/* Point groups are disjoint before edge welding, so only the order within each exact group matters. */
+static inline int gpu_temporal_mesh_weld_points(GpuTemporalMeshNode *nodes, const uint64_t *position,
+                                                const uint64_t *depth, const int *order, const int *trusted,
+                                                int count, GpuTemporalBuffer *storage) {
+    if (count < 2) return 1;
+    if (count > GPU_TEMPORAL_MAX_TRIANGLES * 3) return 0;
+    unsigned capacity = 1;
+    while (capacity < (unsigned)count * 2u) capacity <<= 1;
+    const size_t bytes = (size_t)capacity * sizeof(GpuTemporalPointGroup);
+    GpuTemporalPointGroup *groups = (GpuTemporalPointGroup *)gpu_temporal_reserve(storage, bytes);
+    if (!groups) return 0;
+    memset(groups, 0, bytes);
+    const unsigned mask = capacity - 1u;
+    for (int point = 0; point < count; ++point) {
+        const int corner = order[point];
+        const uint64_t xy = position[corner], z = depth[corner];
+        unsigned slot = (unsigned)gpu_temporal_face_bucket(xy, (int64_t)z, 0) & mask;
+        int probes = 0;
+        GpuTemporalPointGroup *group = &groups[slot];
+        while ((group->last[0] || group->last[1]) && (group->position != xy || group->depth != z)) {
+            if (++probes == GPU_TEMPORAL_MAX_PROBES) return 0;
+            slot = (slot + 1u) & mask;
+            group = &groups[slot];
+        }
+        group->position = xy;
+        group->depth = z;
+        const int rides = trusted[corner / 3] == 3;
+        if (group->last[rides]) gpu_temporal_mesh_union(nodes, group->last[rides] - 1, corner);
+        group->last[rides] = corner + 1;
+    }
+    return 1;
+}
+
+static inline void gpu_temporal_mesh_weld_sorted_points(GpuTemporalMeshNode *nodes, const uint64_t *position,
+                                                        const uint64_t *depth, int *order, int *spare,
+                                                        const int *trusted, int count) {
+    gpu_temporal_mesh_sort(position, depth, order, spare, count);
+    for (int point = 0, last[2] = {-1, -1}; point < count; ++point) {
+        const int corner = order[point];
+        const int rides = trusted[corner / 3] == 3;
+        if (point && (position[corner] != position[order[point - 1]] || depth[corner] != depth[order[point - 1]]))
+            last[0] = last[1] = -1;
+        if (last[rides] >= 0) gpu_temporal_mesh_union(nodes, last[rides], corner);
+        last[rides] = corner;
+    }
+}
+
 static inline int gpu_temporal_mesh_valid(const GpuTemporalTriangle *triangle) {
     return gpu_temporal_valid(triangle, NULL, NULL);
 }
@@ -1523,15 +1576,9 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
     if (prior) memcpy(shift, prior->shift, sizeof(shift));
     twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift,
                                                  &work->pair_tables);
-    gpu_temporal_mesh_sort(major, minor, order, spare, point_count);
-    /* The world goes by a rider: a corner of one that meets a corner of the other is not welded to it. */
-    for (int point = 0, last[2] = {-1, -1}; point < point_count; ++point) {
-        const int corner = order[point];
-        const int rides = trusted[corner / 3] == 3;
-        if (point && (major[corner] != major[order[point - 1]] || minor[corner] != minor[order[point - 1]]))
-            last[0] = last[1] = -1;
-        if (last[rides] >= 0) gpu_temporal_mesh_union(nodes, last[rides], corner);
-        last[rides] = corner;
+    if (!gpu_temporal_mesh_weld_points(nodes, major, minor, order, trusted, point_count, &work->point_groups)) {
+        /* Exact point unions already made by the fast path are idempotent. */
+        gpu_temporal_mesh_weld_sorted_points(nodes, major, minor, order, spare, trusted, point_count);
     }
     for (int edge = 0; edge < edge_count; ++edge) {
         const int a = edges[edge].a, b = edges[edge].b;

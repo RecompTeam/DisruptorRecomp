@@ -69,6 +69,7 @@ static TemporalScene s_temp_build[TEMP_BUILD_SLOTS], s_temp_prev, s_temp_curr;
 /* Slots the builder skips (in matching, or a retired scene still sampled), apart since a publish copies scenes whole. */
 static int s_temp_held[TEMP_BUILD_SLOTS];
 static uint64_t s_temp_generation; /* a reset's count: a scene matched across one is not published */
+static PsxTemporalPublication s_temp_publication;
 static GpuTemporalCamera s_temp_camera; /* the last interval's camera, a hypothesis for the next */
 static GpuTemporalMeshWorkspace s_temp_mesh_workspace;
 static SDL_atomic_t s_temp_worker_ready;
@@ -262,6 +263,7 @@ static void temporal_reset(void) {
     for (int i = 0; i < TEMP_BUILD_SLOTS; ++i)
         if (!s_temp_held[i]) { s_temp_build[i].active = 0; s_temp_build[i].capture_fbo=0; }
     s_temp_prev.active = s_temp_curr.active = 0;
+    memset(&s_temp_publication, 0, sizeof s_temp_publication);
     s_reuse_capture=UINT64_MAX;s_reuse_plan=0;s_temp_damage_clip.set=0;
     ++s_temp_generation;
 }
@@ -687,7 +689,8 @@ static TemporalScene *temporal_prepare_scene(GLuint fbo, int y, int w, int h) {
 
 /* With the present mutex held, or on the game thread while no scene is in matching. */
 static void temporal_against(const TemporalScene *s, int w, int h, TemporalAgainst *a) {
-    a->ok=s_temp_curr.active && s_temp_curr.width==w && s_temp_curr.height==h &&
+    a->ok=psx_temporal_scene_current(&s_temp_publication,s_interp_captures) &&
+          s_temp_curr.active && s_temp_curr.width==w && s_temp_curr.height==h &&
           s_temp_curr.scale==s_scale && s_temp_curr.tint==s->tint &&
           s_temp_curr.focal_x==s->focal_x && s_temp_curr.focal_y==s->focal_y && s_temp_curr.camera_mode==s->camera_mode;
     if (a->ok && s_temp_curr.night_view.draw_heading && s->night_view.draw_heading)

@@ -233,8 +233,8 @@ require(
 capture = function_body(renderer, "static int interp_capture(GLuint fbo, int x, int y, int w, int h,")
 require(
     "temporal_prepare(fbo, y, w, h);" in capture
-    and capture.index("    } else if (s_interp_blend_mode == 2 && !under_lock) {")
-    < capture.index("    SDL_LockMutex(s_interp_mutex);"),
+    and capture.index("    } else if (s_interp_blend_mode == 2 && !under_lock && !outstanding) {")
+    < capture.index("    SDL_LockMutex(s_interp_mutex);\n    const uint64_t locked"),
     "a capture must match its scene before it takes the presenter's lock",
 )
 publish = function_body(temporal, "static void temporal_publish(GLuint fbo, int y, int h)")
@@ -281,17 +281,26 @@ require(
     job.index("    temporal_match_scene(job->scene, &job->against);") < job.index("    SDL_LockMutex(s_interp_mutex);")
     and job.index("while (s_match_run && s_match_snapshot == MATCH_SNAPSHOT_PENDING)")
     < job.index("SDL_LockMutex(s_interp_mutex);")
-    and "    if (submitted && job->generation == s_temp_generation) {\n" in job
+    and "const int valid = submitted && job->generation == s_temp_generation;" in job
+    and "psx_temporal_scene_finish(&s_temp_publication, s_interp_captures, job->capture, valid)" in job
     and "    temporal_against(scene, w, h, &job.against);\n    job.generation = s_temp_generation;\n" in post
     and "    s_temp_held[slot] = 1;\n    SDL_LockMutex(s_match_mutex);\n" in post
     and "    s_match_snapshot = MATCH_SNAPSHOT_PENDING;" in post
-    and capture.index("    if (s_match_thread) interp_match_wait();")
-    < capture.index("    if (apart) {\n        scene = temporal_prepare_scene")
-    < capture.index("    SDL_LockMutex(s_interp_mutex);")
+    and capture.index("    if (s_match_thread && s_script.pictures) interp_match_wait();")
+    < capture.index("    if (apart && !outstanding) {\n        scene = temporal_prepare_scene")
+    < capture.index("    SDL_LockMutex(s_interp_mutex);\n    const uint64_t locked")
     and capture.count("ready = s_interp_valid >= 2;") == 2
     and capture.index("if (s_interp_draw_fence) gz_wait(0, s_interp_draw_fence);")
     < capture.index("interp_match_release();")
     < capture.index("s_match_retired = (int)(scene - s_temp_build);")
+    and "if (!outstanding) {\n        if (s_interp_draw_fence)" in capture
+    and capture.index("s_temp_publication.pending = s_interp_native_pending.capture;")
+    < capture.index("interp_match_snapshot(MATCH_SNAPSHOT_SUBMITTED);")
+    and capture.index("if (outstanding) interp_activate_native(1);")
+    < capture.index("else if (s_interp_valid >= 2) dst = 3 - s_interp_prev - s_interp_cur;")
+    and "psx_temporal_native_due(s_interp_valid, job->presented, s_interp_duration," in job
+    and "interp_activate_native(late);" in job
+    and "a->ok=psx_temporal_scene_current(&s_temp_publication,s_interp_captures) &&" in against
     and "    s_temp_held[s_match_retired] = 0;\n" in release
     and "if (!s_temp_held[i] && fbo && s->capture_fbo==fbo && s->active &&" in builder
     and "        if (!s_temp_held[i]) { s_temp_build[i].active = 0; s_temp_build[i].capture_fbo=0; }\n" in reset
@@ -299,13 +308,13 @@ require(
     and begin.count("!s_temp_held[i]") == 3
     and "    else if (s_interp_valid >= 2) dst = 3 - s_interp_prev - s_interp_cur;\n" in capture,
     "the matching thread waits for the snapshot submission and publishes under the lock unless a reset came between, "
-    "a capture in any mode waits before preparing and tells a pair ready only once published, a slot held by the matcher survives until a capture after the "
-    "presenter's last draw fence, and a picture goes to the one slot the presenter is not drawing from",
+    "scripted captures wait for their matching pairs, live captures publish native pictures independently, and a held "
+    "scene survives until the job and its last draw fence have both retired",
 )
 picture_copy = function_body(renderer, "static int interp_picture_copy(")
 picture_fence = function_body(renderer, "static int interp_picture_fence(")
 require(
-    capture.index("SDL_UnlockMutex(s_interp_mutex);")
+    capture.index("SDL_UnlockMutex(s_interp_mutex);\n\n    InterpPicture *picture")
     < capture.index("int copied = restored && interp_picture_copy(")
     < capture.rindex("SDL_LockMutex(s_interp_mutex);")
     and capture.index("if (matching) interp_match_post(")
@@ -371,7 +380,7 @@ require(
 )
 require(
     "if (!native) alpha = temporal_dump_alpha(alpha);" in quad_draw
-    and "if (s_interp_valid >= 2 && !native && alpha < 1.0f && (!deadline || SDL_GetPerformanceCounter() < deadline) &&\n"
+    and "if (scene_current && s_interp_valid >= 2 && !native && alpha < 1.0f && (!deadline || SDL_GetPerformanceCounter() < deadline) &&\n"
     "            temporal_present(alpha, lx, ly, lw, lh)) return alpha;\n        alpha = 1.0f;"
     in quad_draw
     and quad_draw.rstrip().endswith("    return alpha;\n}"),
@@ -389,6 +398,8 @@ require(
     in presented
     and "s_interp_picture[s_interp_prev].cycle <= s_interp_direct_cycle" in presented
     and "const int room = now < prepare_deadline" in presented
+    and "psx_temporal_native_due(s_interp_valid, s_interp_native_pending.presented, s_interp_duration, now, deadline)"
+    in presented
     and "!native && !deadline && s_interp_valid >= 2) temporal_verify_endpoint(" in quad_draw
     and renderer.count("    latency_ring_mark(LAT_SWAP_END);\n    interp_direct_presented(ww, wh);") == 4,
     "live mode keeps the directly presented endpoint and checks the optional deadline again after a retry",

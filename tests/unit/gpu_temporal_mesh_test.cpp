@@ -1549,6 +1549,103 @@ void the_sort_answers_as_a_stable_comparison() {
     expect(sorted, "the sort orders by the first key, then the second, then the place on entry, whatever the keys' widths");
 }
 
+void point_groups_match_the_sorted_weld() {
+    std::mt19937 random(21);
+    GpuTemporalBuffer storage{};
+    bool equivalent = true;
+    int fast_trials = 0;
+    for (int trial = 0; trial < 48; ++trial) {
+        const int triangles = 1 + static_cast<int>(random() % 700);
+        const int corners = 3 * triangles;
+        std::vector<uint64_t> position(corners), depth(corners);
+        std::vector<int> trusted(triangles), order, spare(corners);
+        std::vector<GpuTemporalMeshNode> original(corners);
+        for (int triangle = 0; triangle < triangles; ++triangle) trusted[triangle] = random() % 4;
+        for (int corner = 0; corner < corners; ++corner) {
+            const float x = static_cast<float>(random() % 16);
+            const float y = static_cast<float>(random() % 12);
+            const float z = static_cast<float>(1 + random() % 3);
+            position[corner] = gpu_temporal_mesh_pair_key(x, y);
+            depth[corner] = gpu_temporal_mesh_float_key(z);
+            original[corner].parent = corner;
+            original[corner].size = 1;
+            original[corner].depth = z;
+            if (random() % 5) order.push_back(corner);
+        }
+        std::shuffle(order.begin(), order.end(), random);
+        auto expected = original, actual = original, partial = original;
+        auto expected_order = order, partial_order = order;
+        const int count = static_cast<int>(order.size());
+        gpu_temporal_mesh_weld_sorted_points(expected.data(), position.data(), depth.data(), expected_order.data(),
+                                             spare.data(), trusted.data(), count);
+        if (gpu_temporal_mesh_weld_points(actual.data(), position.data(), depth.data(), order.data(), trusted.data(),
+                                          count, &storage))
+            ++fast_trials;
+        else
+            gpu_temporal_mesh_weld_sorted_points(actual.data(), position.data(), depth.data(), order.data(), spare.data(),
+                                                 trusted.data(), count);
+        (void)gpu_temporal_mesh_weld_points(partial.data(), position.data(), depth.data(), partial_order.data(),
+                                           trusted.data(), count / 2, &storage);
+        gpu_temporal_mesh_weld_sorted_points(partial.data(), position.data(), depth.data(), partial_order.data(),
+                                             spare.data(), trusted.data(), count);
+        for (int corner = 0; corner < corners; ++corner) {
+            const int expected_root = gpu_temporal_mesh_root(expected.data(), corner);
+            const int actual_root = gpu_temporal_mesh_root(actual.data(), corner);
+            const int partial_root = gpu_temporal_mesh_root(partial.data(), corner);
+            equivalent = equivalent && expected_root == actual_root && expected_root == partial_root &&
+                expected[expected_root].size == actual[actual_root].size &&
+                expected[expected_root].size == partial[partial_root].size;
+        }
+    }
+    free(storage.data);
+    expect(equivalent && fast_trials > 0,
+           "exact point groups and a partially completed fast path preserve sorted roots and rider groups");
+}
+
+void point_probe_exhaustion_keeps_partial_welds() {
+    constexpr int count = GPU_TEMPORAL_MAX_PROBES + 4;
+    unsigned capacity = 1;
+    while (capacity < static_cast<unsigned>(count) * 2u) capacity <<= 1;
+    const unsigned mask = capacity - 1u;
+    std::vector<uint64_t> position(count), depth(count, gpu_temporal_mesh_float_key(42.0f));
+    int filled = 0;
+    for (uint64_t candidate = 0; filled < count && candidate < (1u << 24); ++candidate) {
+        if ((gpu_temporal_face_bucket(candidate, static_cast<int64_t>(depth[0]), 0) & mask) != 0) continue;
+        position[filled++] = candidate;
+        if (filled == 1) position[filled++] = candidate;
+    }
+    expect(filled == count, "the collision fixture must fill its entire table input");
+    if (filled != count) return;
+    std::vector<int> trusted((count + 2) / 3), order(count), spare(count);
+    std::vector<GpuTemporalMeshNode> nodes(count);
+    for (int corner = 0; corner < count; ++corner) {
+        order[corner] = corner;
+        nodes[corner].parent = corner;
+        nodes[corner].size = 1;
+        nodes[corner].depth = 42.0f;
+    }
+    auto expected = nodes;
+    auto reference_order = order;
+    GpuTemporalBuffer storage{};
+    expect(!gpu_temporal_mesh_weld_points(nodes.data(), position.data(), depth.data(), order.data(), trusted.data(),
+                                         count, &storage),
+           "the colliding keys must exhaust the actual production probe limit");
+    expect(gpu_temporal_mesh_root(nodes.data(), 0) == gpu_temporal_mesh_root(nodes.data(), 1),
+           "a real point union must precede probe exhaustion");
+    gpu_temporal_mesh_weld_sorted_points(nodes.data(), position.data(), depth.data(), order.data(), spare.data(),
+                                         trusted.data(), count);
+    gpu_temporal_mesh_weld_sorted_points(expected.data(), position.data(), depth.data(), reference_order.data(), spare.data(),
+                                         trusted.data(), count);
+    bool same = true;
+    for (int corner = 0; corner < count; ++corner) {
+        const int actual_root = gpu_temporal_mesh_root(nodes.data(), corner);
+        const int expected_root = gpu_temporal_mesh_root(expected.data(), corner);
+        same = same && actual_root == expected_root && nodes[actual_root].size == expected[expected_root].size;
+    }
+    free(storage.data);
+    expect(same, "the sorted fallback after actual probe exhaustion preserves every point group");
+}
+
 } // namespace
 
 int main() {
@@ -1556,6 +1653,8 @@ int main() {
     camera_turn_stays_inside_stable_projection();
     supplemental_faces_do_not_advance_the_overlay_boundary();
     the_sort_answers_as_a_stable_comparison();
+    point_groups_match_the_sorted_weld();
+    point_probe_exhaustion_keeps_partial_welds();
     the_face_index_answers_as_the_scan();
     twins_move_the_static_world();
     twins_keep_fading_world_faces();

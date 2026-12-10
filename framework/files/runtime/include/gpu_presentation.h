@@ -35,6 +35,34 @@ typedef struct {
 } PsxLivePresentation;
 
 typedef struct {
+    uint64_t scene, pending;
+} PsxTemporalPublication;
+
+static inline int psx_temporal_scene_current(const PsxTemporalPublication *publication, uint64_t capture) {
+    return capture != 0 && publication->scene == capture;
+}
+
+static inline int psx_temporal_scene_pending(const PsxTemporalPublication *publication, uint64_t capture) {
+    return capture != 0 && publication->pending == capture;
+}
+
+/* An optional job owns its memory until it finishes, but may no longer own the displayed interval. */
+static inline int psx_temporal_scene_finish(PsxTemporalPublication *publication, uint64_t capture,
+                                           uint64_t job, int valid) {
+    if (!psx_temporal_scene_pending(publication, job)) return 0;
+    publication->pending = 0;
+    if (!valid || capture != job) return 0;
+    publication->scene = job;
+    return 1;
+}
+
+static inline int psx_temporal_native_due(int history_frames, uint64_t source, uint64_t period,
+                                          uint64_t now, uint64_t slot) {
+    return history_frames >= 2 &&
+        ((now >= source && now - source >= period) || (slot >= source && slot - source >= period));
+}
+
+typedef struct {
     int width, height;
 } PsxAoGrid;
 

@@ -16,6 +16,44 @@ void expect(bool condition, const char *message) {
     if (g_failures <= 20) std::cerr << "FAIL: " << message << '\n';
 }
 
+void test_native_and_scene_publication_are_independent() {
+    PsxTemporalPublication publication{2, 3};
+    expect(psx_temporal_scene_current(&publication, 2) && psx_temporal_scene_pending(&publication, 3),
+           "the existing scene remains usable until the next native picture is published");
+    expect(!psx_temporal_scene_current(&publication, 3) && psx_temporal_scene_pending(&publication, 3),
+           "a new native picture can be displayed while its scene is being matched");
+    expect(psx_temporal_scene_finish(&publication, 3, 3, 1) && psx_temporal_scene_current(&publication, 3) &&
+               !psx_temporal_scene_pending(&publication, 3),
+           "an on-time result enables only the matching interval");
+    publication.pending = 4;
+    expect(!psx_temporal_scene_finish(&publication, 5, 4, 1) && !psx_temporal_scene_current(&publication, 5),
+           "an obsolete match cannot replace a newer native picture");
+    expect(publication.pending == 0 && publication.scene == 3,
+           "finishing an obsolete job clears only its pending state");
+    publication.pending = 5;
+    expect(!psx_temporal_scene_finish(&publication, 5, 4, 1) && publication.pending == 5,
+           "an obsolete notification cannot clear a different pending interval");
+    expect(!psx_temporal_scene_finish(&publication, 5, 5, 0) && publication.pending == 0 && publication.scene == 3,
+           "canceled or old-generation jobs cannot publish");
+    publication = {};
+    expect(!psx_temporal_scene_current(&publication, 0) && !psx_temporal_scene_pending(&publication, 0),
+           "a reset or uninitialized capture never qualifies as a scene");
+    expect(!psx_temporal_native_due(2, 1000, 100, 1050, 1099) &&
+               psx_temporal_native_due(2, 1000, 100, 1050, 1100) &&
+               psx_temporal_native_due(2, 1000, 100, 1100, 0),
+           "the native picture is available at its source deadline or the slot that reaches it");
+    expect(!psx_temporal_native_due(2, 1000, 100, 999, 0),
+           "a counter earlier than the source does not expire the native picture");
+    expect(!psx_temporal_native_due(0, 1000, 1, 1050, 1100) &&
+               !psx_temporal_native_due(1, 1000, 1, 1050, 1100),
+           "the direct startup pictures have no established source interval and keep their pending scene");
+    PsxTemporalPublication startup{1, 2};
+    expect(!psx_temporal_native_due(1, 1000, 1, 1080, 1100) && psx_temporal_scene_pending(&startup, 2),
+           "a presenter slot during the delayed second match must not cancel the pending scene");
+    expect(psx_temporal_scene_finish(&startup, 2, 2, 1) && psx_temporal_scene_current(&startup, 2),
+           "the delayed second scene can seed the first usable interpolated interval");
+}
+
 void test_ao_grid() {
     const auto full_hd = psx_ao_grid(1920, 1080, 1);
     expect(full_hd.width == 1920 && full_hd.height == 1080, "Full HD keeps the original AO grid");
@@ -321,6 +359,7 @@ void test_pictures_it_can_no_longer_draw_are_missed() {
 }  // namespace
 
 int main() {
+    test_native_and_scene_publication_are_independent();
     test_ao_grid();
     test_temporal_target_layout();
     expect(psx_live_native_rate_matches(59.94, 60.0) && psx_live_native_rate_matches(59.94, 59.8) &&

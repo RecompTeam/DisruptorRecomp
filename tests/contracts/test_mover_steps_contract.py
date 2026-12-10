@@ -263,17 +263,18 @@ require(
     and "near_camera &= rides || abs(proposed[axis] - best_shift[axis]) <= GPU_TEMPORAL_TWIN_OBJECT_REACH;" in mesh
     and "trusted[triangle] = rides ? 3 : 2;" in mesh
     and "        const int rides = trusted[corner / 3] == 3;\n" in mesh
-    and "        if (point && (major[corner] != major[order[point - 1]] || minor[corner] != minor[order[point - 1]]))\n"
+    and "        if (point && (position[corner] != position[order[point - 1]] || depth[corner] != depth[order[point - 1]]))\n"
     "            last[0] = last[1] = -1;\n"
     in mesh
     and "        if (last[rides] >= 0) gpu_temporal_mesh_union(nodes, last[rides], corner);\n" in mesh
+    and "if (group->last[rides]) gpu_temporal_mesh_union(nodes, group->last[rides] - 1, corner);" in mesh
     and "                (trusted[a->triangle] == 3) == (trusted[b->triangle] == 3) &&\n" in mesh
     and "        if (has_camera && trusted[triangle] >= 2) dynamic = 1;\n" in mesh
     and "        if (trusted && trusted[triangle] >= 2) continue;" in mesh
     and mesh.index(
         "    twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift,"
     )
-    < mesh.index("        const int rides = trusted[corner / 3] == 3;\n"),
+    < mesh.index("if (!gpu_temporal_mesh_weld_points(nodes, major, minor, order, trusted, point_count,"),
     "in an in-between picture riders can share the scene's horizontal shift while following the camera vertically, the pairs "
     "are known before corners are welded, and no corner of a rider is welded to one of the world",
 )

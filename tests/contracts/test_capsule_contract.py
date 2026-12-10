@@ -440,9 +440,11 @@ require(
     )
     and "const int paced = scripted < 0.0f && period && s_interp_blend_mode == 2;" in renderer
     and "const int defer_log = paced && (optional || (!dump_pending && !shown_snapshot_pending(1)));" in renderer
-    and "    SDL_LockMutex(s_interp_mutex);\n    if (submitted) interp_script_wait();\n"
-    "    if (submitted && job->generation == s_temp_generation) {\n"
+    and "    SDL_LockMutex(s_interp_mutex);\n    if (submitted && !job->independent) interp_script_wait();\n"
+    "    const int valid = submitted && job->generation == s_temp_generation;\n"
     in renderer
+    and "const int independent = matching && !s_script.pictures;" in renderer
+    and "if (s_match_thread && s_script.pictures) interp_match_wait();" in renderer
     and "    const uint64_t locked = SDL_GetPerformanceCounter();\n    interp_script_wait();  /* before any history this frame resets or replaces */\n"
     in renderer
     and "            s_script.timeouts++;\n" in renderer
