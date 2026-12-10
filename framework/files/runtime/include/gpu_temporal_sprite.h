@@ -28,8 +28,8 @@ static inline GpuTemporalSprite gpu_temporal_sprite_from_fixed(int placed, int s
 #define GPU_TEMPORAL_SPRITE_SIDE_LIMIT 3.0f /* px a side may move: a fraction, the squash's rounding and a size cut to whole pixels */
 #define GPU_TEMPORAL_SPRITE_FOCAL 160.0f
 #define GPU_TEMPORAL_SPRITE_MIDDLE 160.0f /* the column the game projects the view's middle to */
-#define GPU_SPRITE_CARD_FAR 0.15f  /* half width over depth a card turns all the way up to: a capsule's pickups and far enemies */
-#define GPU_SPRITE_CARD_NEAR 0.35f /* from here it stays flat: the same capsule's body at the player's feet stood at 0.35 to 0.65 */
+#define GPU_SPRITE_CARD_FAR 0.15f  /* half width over horizontal distance: full turn */
+#define GPU_SPRITE_CARD_NEAR 0.35f /* approaching the camera fades the turn to zero */
 
 /* The guest projects sprites at its original focal length, around the frame's current horizon. */
 static inline float gpu_sprite_fov_delta(float edge, float correction, float origin, float scale) {
@@ -87,10 +87,24 @@ typedef struct {
     float x[2], y[4], q[2];
 } GpuSpriteCard;
 
-/* How far a card turns, as a share of the middle's angle off the view's, by its half width over its depth. */
+/* How far a card turns, by its half width over the distance to its middle. */
 static inline float gpu_sprite_card_share(float half) {
     const float share = (GPU_SPRITE_CARD_NEAR - half) / (GPU_SPRITE_CARD_NEAR - GPU_SPRITE_CARD_FAR);
     return share < 0.0f ? 0.0f : share > 1.0f ? 1.0f : share;
+}
+
+static inline double gpu_sprite_card_turn(double x, double z, double half) {
+    if (!(z > 0.0) || !(half > 0.0) || !isfinite(x) || !isfinite(z) || !isfinite(half)) return 0.0;
+    const double share = gpu_sprite_card_share((float)(half / hypot(x, z)));
+    if (!share || x == 0.0) return 0.0;
+    double turn = atan2(x, z) * share;
+    const double limit = z * GPU_SPRITE_CARD_NEAR / half;
+    if (limit < 1.0) {
+        /* Keep the former front-side depth bound even when a wide view sees the card nearly sideways. */
+        const double bound = asin(limit);
+        if (fabs(turn) > bound) turn = copysign(bound, turn);
+    }
+    return turn;
 }
 
 /* As gpu_temporal_sprite_sides, the rows turned about the horizon's. A shadow, a sprite of no own size or under a
@@ -109,11 +123,12 @@ static inline int gpu_sprite_card(const GpuTemporalSprite *sprite, float left, f
     const float focal = GPU_TEMPORAL_SPRITE_FOCAL * scale;
     const float aside = (centre_x - GPU_TEMPORAL_SPRITE_MIDDLE) / focal;  /* the tangent of the middle's angle off the view's */
     const float half = width * 0.5f / focal;                               /* the half width over the middle's depth */
-    const float turn = atanf(aside) * gpu_sprite_card_share(half);
+    const float turn = (float)gpu_sprite_card_turn(aside, 1.0, half);
     if (turn == 0.0f) return 0;
+    const float sine = sinf(turn), cosine = cosf(turn);
     for (int side = 0; side < 2; ++side) {
-        const float along = side ? half : -half, depth = 1.0f - along * sinf(turn);
-        card->x[side] = GPU_TEMPORAL_SPRITE_MIDDLE + focal * (aside + along * cosf(turn)) / depth - (side ? left + (float)w : left);
+        const float along = side ? half : -half, depth = 1.0f - along * sine;
+        card->x[side] = GPU_TEMPORAL_SPRITE_MIDDLE + focal * (aside + along * cosine) / depth - (side ? left + (float)w : left);
         card->y[side] = horizon + (centre_y - height * 0.5f - horizon) / depth - top;
         card->y[2 + side] = horizon + (centre_y + height * 0.5f - horizon) / depth - (top + (float)h);
         card->q[side] = 1.0f / depth;
@@ -123,7 +138,7 @@ static inline int gpu_sprite_card(const GpuTemporalSprite *sprite, float left, f
 
 /* The camera-space x and z of a card's half width when its middle stands at x, z, turned as gpu_sprite_card turns it. */
 static inline void gpu_sprite_card_across(double x, double z, double half, double across[2]) {
-    const double turn = z > 0.0 ? atan(x / z) * gpu_sprite_card_share((float)(half / z)) : 0.0;
+    const double turn = gpu_sprite_card_turn(x, z, half);
     across[0] = half * cos(turn);
     across[1] = -half * sin(turn);
 }

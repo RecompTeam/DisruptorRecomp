@@ -340,22 +340,23 @@ std::pair<GpuTemporalSprite, Drawn> big_at(float column, float wide) {
 
 void test_a_near_sprite_turns_less() {
     expect(near(gpu_sprite_card_share(0.1f), 1.0, 1e-6) && near(gpu_sprite_card_share(0.15f), 1.0, 1e-6),
-           "a card whose half width is up to 0.15 of its depth turns all the way");
+           "a card whose half width is up to 0.15 of its distance turns all the way");
     expect(near(gpu_sprite_card_share(0.25f), 0.5, 1e-6), "one at 0.25 half way");
     expect(near(gpu_sprite_card_share(0.35f), 0.0, 1e-6) && near(gpu_sprite_card_share(0.6f), 0.0, 1e-6),
            "and one at 0.35 or nearer not at all");
     for (const float column : {60.0f, 250.0f}) {
-        const auto [sprite, drawn] = big_at(column, 80.0f);
-        GpuSpriteCard turned{};
-        expect(card(sprite, drawn, turned) == 1, "a sprite a quarter of its depth wide each way becomes a card");
-        const auto left = side_point(turned, drawn, 0), right = side_point(turned, drawn, 1);
         const double aside = (column - 0.25 - 160.0) / 160.0;
+        const float width = static_cast<float>(80.0 * std::hypot(1.0, aside));
+        const auto [sprite, drawn] = big_at(column, width);
+        GpuSpriteCard turned{};
+        expect(card(sprite, drawn, turned) == 1, "a sprite a quarter of its distance wide each way becomes a card");
+        const auto left = side_point(turned, drawn, 0), right = side_point(turned, drawn, 1);
         expect(near(std::atan2(left[1] - right[1], right[0] - left[0]), 0.5 * std::atan(aside), 1e-4), "and turns half way");
-        expect(near(std::hypot(right[0] - left[0], right[1] - left[1]), 80.0 / 160.0, 1e-4), "keeping its width in the world");
+        expect(near(std::hypot(right[0] - left[0], right[1] - left[1]), width / 160.0, 1e-4), "keeping its width in the world");
         expect(near((left[0] + right[0]) * 0.5, aside, 1e-5) && near((left[1] + right[1]) * 0.5, 1.0, 1e-5),
                "and its middle where the game put it");
     }
-    const auto [body, drawn] = big_at(300.0f, 140.0f);
+    const auto [body, drawn] = big_at(300.0f, 160.0f);
     GpuSpriteCard turned{};
     expect(card(body, drawn, turned) == 0, "a body at the player's feet stays flat");
 }
@@ -367,12 +368,31 @@ void test_a_cards_width_in_camera_space() {
     gpu_sprite_card_across(100.0, 100.0, 8.0, across);
     expect(near(across[0], 8.0 / std::sqrt(2.0), 1e-9) && near(across[1], -8.0 / std::sqrt(2.0), 1e-9),
            "at 45 degrees to the right it turns its right end toward the camera");
-    gpu_sprite_card_across(100.0, 100.0, 25.0, across);
-    expect(near(std::atan2(-across[1], across[0]), std::atan(1.0) * 0.5, 1e-6), "a card a quarter of its depth wide turns half way");
-    gpu_sprite_card_across(100.0, 100.0, 50.0, across);
-    expect(near(across[0], 50.0, 1e-9) && near(across[1], 0.0, 1e-9), "and one nearer keeps the camera's x");
+    const double range = std::hypot(100.0, 100.0);
+    gpu_sprite_card_across(100.0, 100.0, range * 0.25, across);
+    expect(near(std::atan2(-across[1], across[0]), std::atan(1.0) * 0.5, 1e-6), "a card a quarter of its distance wide turns half way");
+    gpu_sprite_card_across(100.0, 100.0, range * 0.5, across);
+    expect(near(across[0], range * 0.5, 1e-9) && near(across[1], 0.0, 1e-9), "and one nearer keeps the camera's x");
     gpu_sprite_card_across(0.0, 0.0, 8.0, across);
     expect(near(across[0], 8.0, 1e-9) && near(across[1], 0.0, 1e-9), "at the camera itself it keeps the camera's x");
+}
+
+void test_a_body_at_the_side_is_not_mistaken_for_a_near_body() {
+    // The reported robot's camera-space half width was 0.577 at aside 1.506, but its radial ratio was 0.319.
+    for (const double aside : {-1.506, 1.506, 3.14}) {
+        const double half = aside == 3.14 ? 0.596 : 0.319 * std::hypot(1.0, aside);
+        const auto [sprite, drawn] = big_at(static_cast<float>(160.25 + aside * 160.0), static_cast<float>(half * 320.0));
+        GpuSpriteCard turned{};
+        expect(card(sprite, drawn, turned) == 1, "a body seen sideways still has its distance-based turn");
+        const auto left = side_point(turned, drawn, 0), right = side_point(turned, drawn, 1);
+        double across[2];
+        gpu_sprite_card_across(aside, 1.0, half, across);
+        expect(near((right[0] - left[0]) * 0.5, across[0], 1e-4) &&
+               near((right[1] - left[1]) * 0.5, across[1], 1e-4), "the shadow and card use the same physical turn");
+        expect(std::min(left[1], right[1]) >= 1.0 - GPU_SPRITE_CARD_NEAR - 1e-5 &&
+               std::max(left[1], right[1]) <= 1.0 + GPU_SPRITE_CARD_NEAR + 1e-5,
+               "even at extreme FoV both sides retain the previous safe depth bound");
+    }
 }
 
 void test_fov_changes_sprite_position_and_size_about_the_camera() {
@@ -405,6 +425,7 @@ int main() {
     test_what_stays_flat();
     test_a_near_sprite_turns_less();
     test_a_cards_width_in_camera_space();
+    test_a_body_at_the_side_is_not_mistaken_for_a_near_body();
     test_fov_changes_sprite_position_and_size_about_the_camera();
     if (g_failures) return 1;
     std::cout << "GPU sprite side and card tests passed\n";
