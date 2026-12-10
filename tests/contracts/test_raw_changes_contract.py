@@ -75,7 +75,7 @@ require(
     "a snapshot takes the whole raw picture when new and the changed places when kept, and holds the generation it was made at",
 )
 require(
-    "atomic_fetch_or(&s_depth_coverage_pending, COVERAGE_TEXTURE_COPY);" in snapshot
+    "if (count) atomic_fetch_or(&s_depth_coverage_pending, COVERAGE_TEXTURE_COPY);" in snapshot
     and "if (s_temp_held[i]) continue;" in presenter
     and "if (scene->active) scene->bad = 6;" in presenter
     and "memset(scene->texture_generation, 0, sizeof(scene->texture_generation));" in presenter

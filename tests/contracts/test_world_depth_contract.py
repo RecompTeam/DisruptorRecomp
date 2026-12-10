@@ -48,12 +48,14 @@ batch = between(renderer, "static void flush_tex_batch_now(void) {", "static voi
 require(
     "+runtime/include/gpu_depth_coverage.h" in overlay
     and "s_scale<4" in proof
-    and "atomic_load(&s_depth_coverage_pending)" in proof
+    and "(atomic_load(&s_depth_coverage_pending) & COVERAGE_RAW_UPLOAD)" in proof
     and "p[19] != 3.0f" in proof
     and "p[24] != 0.0f || p[25] != 0.0f || p[26] != 0.0f" in proof
     and "return psx_depth_coverage_test(&s_depth_coverage,&key);" in proof
     and "entry->checked_at==coverage->revision" in coverage
-    and batch.index("if (!wide_transfer_ready()) goto finish;") < batch.index("mark_opaque_depth(s_tb,nverts,semi);"),
+    and batch.index("if (!(capture_uploads ? native_batch_transfer_ready() : wide_transfer_ready())) goto finish;")
+    < batch.index("mark_opaque_depth(s_tb,nverts,semi);")
+    and "return !(atomic_load(&s_depth_coverage_pending) & COVERAGE_RAW_UPLOAD) || wide_transfer_ready();" in renderer,
     "only a regular world triangle with validated raw texel and palette proof can carry the depth hint",
 )
 require(

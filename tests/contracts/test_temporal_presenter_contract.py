@@ -195,10 +195,16 @@ require(
     "the presenter must build its own shaders and feed them the depth slot of each vertex",
 )
 native_mesh = function_body(renderer, "static void flush_tex_batch_now(void)")
+native_index = function_body(renderer, "static int native_camera_index_prepare(")
 require(
-    native_mesh.index("temporal_draw(s_tb,")
-    < native_mesh.index("camera_index_append(&s_camera_game_indices,")
+    "camera_index_append(&s_camera_game_indices,s_tb,nverts,1,TEXV,view," in native_index
+    and native_index.index("camera_index_append(") < native_index.index("camera_index_pack(")
+    and native_mesh.index("prepared_index=native_camera_index_prepare(")
+    < native_mesh.index("const int queued = page && deferred_batch_upload(page, nverts);")
+    < native_mesh.index("temporal_draw(s_tb,")
     < native_mesh.index("camera_split_batch(&s_camera_game_batch,")
+    and "native_camera_same_view(&prepared_view,&view)" in native_mesh
+    and "if(capture_uploads && page && g_wide_cur" in native_mesh
     and "tex_batch_by_depth(vertices, nverts, semi,indexed,depth_first)" in native_mesh
     and "camera_split_batch(&s_camera_between_batch,vertices" in temporal
     and "s_temp_view_horizon,s_temp_curr.focal_x,s_temp_curr.focal_y" in temporal
@@ -214,14 +220,15 @@ require(
     and "s_temp_camera_failed=1;\n        camera_index_release(&s_camera_between_indices);\n        return 0;"
     in indexed_scene
     and "if(split<0){camera_index_release(&s_camera_between_indices);return 0;}" in indexed_scene
-    and "if(split!=0 && !indexed)camera_index_release(&s_camera_game_indices);" in native_mesh
+    and "camera_index_release(&s_camera_game_indices);\n    return -1;" in native_index
+    and "if(!queued && prepared_index>=0)" in native_mesh
     and "count==c->count && vertices==(const float *)s_temp_prepared.data+" in temporal
-    and "if(indexed)p_glBindVertexArray(indexed->buffer==&s_temp_static_indices?s_temp_static_camera_vao:s_temp_camera_vao);"
-    in temporal
+    and "if(indexed)p_glBindVertexArray(indexed->buffer==&s_temp_static_indices?s_temp_static_camera_vao:" in temporal
+    and "indexed->buffer==&s_temp_under_indices?s_temp_under_camera_vao:s_temp_camera_vao);" in temporal
     and "s_temp_camera_active=temporal_index_prepare(s,first_world);" in temporal
     and "s_temp_stream_active = 0;\n    s_temp_camera_active=0;" in temporal
     and "tex_batch_draw_passes(nverts, semi,NULL);" in native_mesh,
-    "full world commands share one validated indexed presentation upload, never the canonical draw or a departed mesh",
+    "current and departed commands retain distinct checked index streams and never change the canonical draw",
 )
 
 require(
@@ -229,6 +236,41 @@ require(
     and "s_temp_view_horizon" not in function_body(temporal, "static void temporal_underlay(float alpha,int covered)")
     and "s_temp_view_horizon - 120.0f," in temporal,
     "current and departed faces share one intermediate lens even when the sky's source shift changes",
+)
+
+under_indices = function_body(temporal, "static int temporal_underlay_index_prepare(")
+require(
+    under_indices.index("camera_index_append(")
+    < under_indices.index("camera_index_pack(")
+    < under_indices.index("p_glBufferData(")
+    < under_indices.index("wide_transfer_succeeded()")
+    and "if(split<0){camera_index_release(&s_temp_under_indices);return 0;}" in under_indices
+    and "if(!range.count || !p->commands[i].textured || p->commands[i].supp)continue;" in under_indices
+    and "s_temp_under_camera_active=temporal_underlay_index_prepare(p,s);" in underlay
+    and "s_temp_under_cached=0;s_temp_under_camera_active=0;" in present
+    and "first_vertex==range.first && count==range.count && vertices==s_temp_under_vertices+" in temporal,
+    "the exact split of the departed underlay is shared only within the same prepared alpha and range",
+)
+require(
+    "s_temp_restore_tag_seen=0; temporal_underlay(alpha,0);" in present
+    and "can_tag=v[19]>1.5f && v[19]<=5.5f && v[23]>-0.9999f && v[23]<0.9999f;" in temporal
+    and "if(can_tag){camera_draw_arrays(indexed,GL_TRIANGLES,first,count);s_temp_restore_tag_seen=1;}" in temporal
+    and "if(s_temp_restore_tag_seen)camera_draw_arrays(indexed,GL_TRIANGLES,first,count);" in temporal,
+    "a clipped tag draw cannot set the restore stencil or make the depth draw useful before any valid tag",
+)
+require(
+    "s_temp_partial_base.capture==s_interp_captures && s_temp_partial_base.scene==s_temp_published" in present
+    and "s_temp_partial_base.fbo==s_temp_fbo && s_temp_partial_base.color==retained->color" in present
+    and "s_temp_partial_base.damage.left==damage.left && s_temp_partial_base.damage.right==damage.right" in present
+    and "s_temp_partial_base.damage.top==damage.top && s_temp_partial_base.damage.bottom==damage.bottom" in present
+    and "if(!reuse_base)glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);" in present
+    and "if (reuse_base || temporal_copy_retained(retained))" in present
+    and "s_temp_partial_base.error_revision==partial_error_revision" in present
+    and "if(partial_draw && wide_transfer_succeeded() && atomic_load(&s_wide_error_revision)==partial_error_revision)"
+    in present
+    and "if(error!=GL_NO_ERROR)atomic_fetch_add(&s_wide_error_revision,1);" in renderer
+    and "s_temp_damage_clip.set=0;s_temp_partial_base.valid=0;" in temporal,
+    "only the checked retained exterior of the exact same picture and damage survives another partial phase",
 )
 
 capture = function_body(renderer, "static int interp_capture(GLuint fbo, int x, int y, int w, int h,")
