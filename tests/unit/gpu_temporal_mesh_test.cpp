@@ -503,7 +503,7 @@ void stationary_camera_keeps_exact_pixels() {
     from.resize(moving.current.size());
     const int turn_motion = gpu_temporal_mesh_prepare_scene_with_pose(
         moving.previous.data(), moving.faces(), moving.current.data(), moving.faces(),
-        moving.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 0, 1.0f);
+        moving.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 0, 1.0f, nullptr, nullptr, nullptr);
     expect(!camera.stationary && camera.inliers > 0 && turn_motion>0,
            "a real subpixel turn is not rounded without an authoritative stationary pose");
 
@@ -523,8 +523,171 @@ void stationary_camera_keeps_exact_pixels() {
     camera = {};
     const int actor_motion = gpu_temporal_mesh_prepare_scene_with_pose(
         actor.previous.data(), static_cast<int>(actor.previous.size()), actor.current.data(), actor.faces(),
-        actor.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 1, 1.0f/2048.0f);
+        actor.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 1, 1.0f/2048.0f, nullptr, nullptr, nullptr);
     expect(camera.stationary && actor_motion > 0, "a fixed camera does not suppress real moving geometry");
+}
+
+GpuTemporalViewPose exact_view(double yaw, uint32_t sequence) {
+    GpuTemporalViewPose view{};
+    view.pose.sequence = sequence;
+    view.pose.rotation[0] = view.pose.rotation[4] = view.pose.rotation[8] = 4096;
+    view.pose.centre_x16 = 160 * 65536;
+    view.pose.centre_y16 = 120 * 65536;
+    view.pose.focal = 256;
+    view.pose.squash_num = view.pose.squash_den = 1;
+    view.centre_x = 160; view.centre_y = 120;
+    view.focal_x = view.focal_y = 256;
+    view.sine = std::sin(yaw); view.cosine = std::cos(yaw);
+    view.full_yaw = 1;
+    return view;
+}
+
+void measured_camera_pose_can_replace_the_fit() {
+    Scene scene = room(kStep);
+    GpuTemporalViewPose before = exact_view(kStep.yaw, 1), now = exact_view(0.0, 2);
+    GpuTemporalCamera camera{};
+    GpuTemporalMeshStats stats{};
+    std::vector<GpuTemporalTriangle> from(scene.current.size());
+    const int shift[3] = {kStepFromPrevious[0], kStepFromPrevious[1], kStepFromPrevious[2]};
+    expect(gpu_temporal_camera_from_views(&before, &now, shift, &camera), "two actual view poses give the relative projective camera");
+    double numerator_x, numerator_y, weight;
+    const Point sample{80, -30, 900};
+    const Point expected = seen_before(sample, kStep, {0,0,0});
+    expect(gpu_temporal_camera_project_h(&camera, static_cast<float>(160+256*sample.x/sample.z),
+                                         static_cast<float>(120+256*sample.y/sample.z), static_cast<float>(sample.z),
+                                         &numerator_x, &numerator_y, &weight) &&
+           std::abs(numerator_x/weight-(160+256*expected.x/expected.z)) < 0.001 &&
+           std::abs(numerator_y/weight-(120+256*expected.y/expected.z)) < 0.001 &&
+           std::abs(weight*sample.z-expected.z) < 0.001,
+           "the analytic camera preserves both projected endpoints and physical depth");
+    camera = {};
+    gpu_temporal_mesh_prepare_scene_with_pose(scene.previous.data(),static_cast<int>(scene.previous.size()),
+        scene.current.data(),scene.faces(),scene.matches.data(),from.data(),&stats,nullptr,nullptr,nullptr,&camera,
+        nullptr,nullptr,0,0.0f,&before,&now,nullptr);
+    expect(camera.pose_exact && stats.camera_pose == 2 && scene.worst_error(0,scene.faces(),from) < 0.01,
+           "validated source-pose geometry uses the analytic camera rather than the search");
+    before.centre_y += 20;
+    camera = {};
+    gpu_temporal_mesh_prepare_scene_with_pose(scene.previous.data(),static_cast<int>(scene.previous.size()),
+        scene.current.data(),scene.faces(),scene.matches.data(),from.data(),&stats,nullptr,nullptr,nullptr,&camera,
+        nullptr,nullptr,0,0.0f,&before,&now,nullptr);
+    expect(!camera.pose_exact && !camera.pose_seed && camera.inliers > 0,
+           "an incompatible retained pose falls back to the ordinary camera fit");
+}
+
+void model_shape_locates_a_face_without_screen_matches() {
+    constexpr int count = 24;
+    const int shift[3] = {51, -7, 113};
+    GpuTemporalTriangle old[count]{}, now[count]{};
+    int matches[count], pairs[count], trusted[count], estimated[3]{};
+    for (int face = 0; face < count; ++face) {
+        now[face].world = now[face].modelled = 1;
+        now[face].material = 42;
+        now[face].model[0][0] = static_cast<int16_t>(face * 12);
+        now[face].model[0][2] = static_cast<int16_t>(800 + face * 5);
+        memcpy(now[face].model[1], now[face].model[0], sizeof now[face].model[0]);
+        memcpy(now[face].model[2], now[face].model[0], sizeof now[face].model[0]);
+        now[face].model[1][0] += static_cast<int16_t>(40 + face);
+        now[face].model[2][1] += static_cast<int16_t>(30 + face);
+        old[face] = now[face];
+        for (int vertex = 0; vertex < 3; ++vertex)
+            for (int axis = 0; axis < 3; ++axis)
+                old[face].model[vertex][axis] += static_cast<int16_t>(shift[axis]);
+        matches[face] = -1;
+    }
+    const int twins = gpu_temporal_mesh_pairs(old, count, now, count, matches, pairs, trusted, estimated, nullptr);
+    bool exact = twins == count && !memcmp(estimated, shift, sizeof shift);
+    for (int face = 0; face < count; ++face)
+        exact = exact && pairs[face] == face && trusted[face] == 1;
+    expect(exact, "unique ordered model shapes establish an exact translation even with identical materials and no screen matches");
+}
+
+void absolute_source_corners_are_unique_before_screen_search() {
+    const auto identity = [](int x, int y, int z) {
+        return UINT64_C(0x8000000000000000) | static_cast<uint16_t>(x) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(y)) << 16) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(z)) << 32);
+    };
+    GteCameraPose before_pose{}, now_pose{};
+    before_pose.sequence = 1; now_pose.sequence = 2;
+    before_pose.offset[0] = 1000; now_pose.offset[0] = 1100;
+    const auto anchor = gte_pose_world_anchor(identity(250, -10, 500), &before_pose);
+    expect(anchor && anchor == gte_pose_world_anchor(identity(150, -10, 500), &now_pose),
+           "the same actual world corner survives a change of local input origin");
+    now_pose.offset[0] = 2000000;
+    expect(!gte_pose_world_anchor(identity(150, -10, 500), &now_pose), "an out-of-range source origin never wraps into a key");
+    Scene scene = room(kStep);
+    for (int face = 0; face < scene.faces(); ++face) {
+        auto &old = scene.previous[face]; auto &cur = scene.current[face];
+        old.world_anchor = cur.world_anchor = UINT64_C(0x8000000000000000) + static_cast<uint64_t>(face);
+    }
+    std::vector<int> pairs(scene.current.size(), -1);
+    GpuTemporalBuffer storage{};
+    const int found = gpu_temporal_world_pairs(scene.previous.data(), static_cast<int>(scene.previous.size()),
+                                               scene.current.data(), scene.faces(), pairs.data(), &storage);
+    expect(found == scene.faces(), "actual source keys match all distinct modelled faces before screen proximity");
+    const auto duplicate = scene.current[0];
+    scene.current.push_back(duplicate);
+    pairs.resize(scene.current.size());
+    gpu_temporal_world_pairs(scene.previous.data(), static_cast<int>(scene.previous.size()),
+                              scene.current.data(), static_cast<int>(scene.current.size()), pairs.data(), &storage);
+    expect(pairs[0] < 0 && pairs.back() < 0, "a repeated current source key cancels both claims");
+    scene.current.pop_back();
+    scene.current[0].model[1][0] += 1;
+    gpu_temporal_world_pairs(scene.previous.data(), static_cast<int>(scene.previous.size()),
+                              scene.current.data(), scene.faces(), pairs.data(), &storage);
+    expect(pairs[0] < 0, "the same origin with different ordered model edges is not the same source face");
+    free(storage.data);
+}
+
+void exact_world_pair_survives_a_different_local_origin() {
+    Scene scene = room(kStep);
+    const int exact = scene.faces();
+    scene.add_face({{{-100, -25, 700}, {-60, -25, 700}, {-100, 15, 700}}}, 9000);
+    const int exact_previous = scene.matches[exact];
+    scene.add_face({{{40, -25, 700}, {80, -25, 700}, {40, 15, 700}}}, 9000);
+    const int lookalike = scene.matches.back();
+    scene.current.pop_back(); scene.before.pop_back(); scene.matches.pop_back();
+    auto &now = scene.current[exact];
+    auto &before = scene.previous[exact_previous];
+    now.world_anchor = before.world_anchor = UINT64_C(0x8000000000000001);
+    scene.previous[lookalike].world_anchor = UINT64_C(0x8000000000000002);
+    for (int vertex = 0; vertex < 3; ++vertex) {
+        now.model[vertex][0] = static_cast<int16_t>(scene.previous[lookalike].model[vertex][0] - kStepFromPrevious[0]);
+        before.q[vertex] = 0.75f;
+        scene.previous[lookalike].q[vertex] = 0.25f;
+    }
+    const int incoming = scene.faces();
+    scene.add_face({{{170, -25, 700}, {210, -25, 700}, {170, 15, 700}}}, 9000);
+    scene.previous.pop_back();
+    scene.matches[incoming] = -1;
+    scene.current[incoming].world_anchor = UINT64_C(0x8000000000000003);
+    for (int vertex = 0; vertex < 3; ++vertex)
+        for (int axis = 0; axis < 3; ++axis)
+            scene.current[incoming].model[vertex][axis] = static_cast<int16_t>(
+                scene.previous[exact_previous].model[vertex][axis] - kStepFromPrevious[axis]);
+    std::vector<int> source(scene.faces(), -1);
+    GpuTemporalBuffer storage{};
+    expect(gpu_temporal_world_pairs(scene.previous.data(), static_cast<int>(scene.previous.size()),
+               scene.current.data(), scene.faces(), source.data(), &storage) == 1 && source[exact] == exact_previous &&
+               source[incoming] < 0, "the distinct world anchors identify the actual old face");
+    std::vector<int> pairs(scene.faces()), trusted(scene.faces());
+    int shift[3]{};
+    gpu_temporal_mesh_pairs_with_storage(scene.previous.data(), static_cast<int>(scene.previous.size()),
+        scene.current.data(), scene.faces(), scene.matches.data(), pairs.data(), trusted.data(), shift, nullptr,
+        &storage, source.data());
+    expect(pairs[exact] == exact_previous && trusted[exact] == 1 && pairs[incoming] != exact_previous,
+           "an incoming lookalike cannot claim an already reserved exact previous face");
+    free(storage.data);
+    std::vector<GpuTemporalTriangle> from(scene.current.size());
+    GpuTemporalMeshStats stats{};
+    GpuTemporalCamera camera{};
+    gpu_temporal_mesh_prepare_scene_with_pose(scene.previous.data(), static_cast<int>(scene.previous.size()),
+        scene.current.data(), scene.faces(), scene.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr,
+        &camera, nullptr, nullptr, 0, 0.0f, nullptr, nullptr, source.data());
+    expect(stats.camera_inliers >= GPU_TEMPORAL_CAMERA_MIN_INLIERS && from[exact].q[0] == 0.75f &&
+               scene.worst_error(exact, exact + 1, from) < 0.02 && from[incoming].q[0] != 0.75f,
+           "the complete matcher preserves the exact world face and its own prior attributes");
 }
 
 void twins_move_the_static_world() {
@@ -1205,6 +1368,25 @@ void billboards_keep_their_motion_through_a_new_picture() {
     expect(matched == std::array<int, 2>{0, -1} && reverse == matched && trusted == std::array<int, 2>{},
            "rejecting one half leaves existing correspondences alone");
 
+    Scene reused = room(kStep);
+    Billboard replacement = billboard(kStep, centre, {0, 0, 0}, {24, 28}, {24, 28}, 700, 700);
+    for (auto &face : replacement.before) {
+        face.sprite = GPU_TEMPORAL_SPRITE_ACTOR_BASE + 10;
+        for (float &weight : face.q) weight = 0.75f;
+    }
+    for (auto &face : replacement.now) {
+        face.sprite = (GPU_TEMPORAL_SPRITE_ACTOR_BASE + 11) | GPU_TEMPORAL_SPRITE_KEEP_ART;
+        for (float &weight : face.q) weight = 0.5f;
+    }
+    const int replaced = add_billboard(reused, replacement);
+    std::array<int, 2> collision{};
+    gpu_temporal_match(replacement.before.data(), 2, replacement.now.data(), 2, collision.data());
+    expect(collision == std::array<int, 2>{-1, -1}, "a colliding picture hash cannot join different actor lifetimes");
+    reused.matches[replaced] = reused.matches[replaced+1] = -1;
+    reused.prepare(from, stats);
+    expect(from[replaced].q[0] == 0.5f && from[replaced+1].q[0] == 0.5f,
+           "the complete matcher cannot borrow the replaced actor's attributes");
+
     /* Two unclaimed billboards within reach: the nearer one is the previous self. */
     Scene crowd = room(kStep);
     const int own = add_billboard(crowd, animated);
@@ -1649,6 +1831,10 @@ void point_probe_exhaustion_keeps_partial_welds() {
 } // namespace
 
 int main() {
+    measured_camera_pose_can_replace_the_fit();
+    model_shape_locates_a_face_without_screen_matches();
+    absolute_source_corners_are_unique_before_screen_search();
+    exact_world_pair_survives_a_different_local_origin();
     stationary_camera_keeps_exact_pixels();
     camera_turn_stays_inside_stable_projection();
     supplemental_faces_do_not_advance_the_overlay_boundary();

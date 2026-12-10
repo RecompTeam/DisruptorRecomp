@@ -31,6 +31,7 @@
 
 #include "cpu_state.h"
 #include "gpu.h"
+#include "gpu_gl_renderer.h"
 #include "gpu_ddgi.h"
 #include "gpu_temporal_sprite.h"
 #include "gte_precision.h"
@@ -458,6 +459,8 @@ struct Effect {
             const bool keep = preserve_art || kind == 7u || (first != &robot_first && first != &visor_first);
             sprite.pose_actor = pose_actor_id(cpu, actor) | (keep ? GPU_TEMPORAL_SPRITE_KEEP_ART : 0u);
             if (first == &disruptor::soldier_pose::chemical_fly_first) sprite.contact = GPU_DDGI_CONTACT_FLYER;
+        } else if (gl_renderer_temporal_mode() & GL_TEMPORAL_CAPTURE) {
+            sprite.pose_actor = pose_actor_id(cpu, actor) | GPU_TEMPORAL_SPRITE_KEEP_ART;
         }
         if (kind == 7u || kind == 8u) sprite.contact = GPU_DDGI_CONTACT_BODY;
         if (sprite.contact != GPU_DDGI_CONTACT_ROUND) {

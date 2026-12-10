@@ -100,13 +100,15 @@ static constexpr std::string_view drain_source_animation_pipeline = "4bfc9bccf6c
 static constexpr std::string_view blast_wave_pipeline = "3f803c09fcf9adbc62275cebe59a155d94767a9a39862c636c90035070b3e9cf";
 // The menu light mask is transient GPU presentation data, not part of a saved machine.
 static constexpr std::string_view menu_light_pipeline = "e08dec15f44edce4ef7cf16b7907406cc3e6b7f647a1095428812eec5cc17e0b";
+// Source anchors and the presenter mode are derived renderer data outside the serialized machine.
+static constexpr std::string_view temporal_world_pipeline = "336d8d0fc743b8f76db613268233843cb9650a70645fe5ef1f2b4317c588ce39";
 static bool frame_state_layout(std::string_view id) {
     return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline ||
         id == camera_projection_pipeline || id == camera_frame_pipeline || id == projected_light_pipeline ||
         id == actor_material_pipeline || id == projected_size_pipeline || id == projected_visibility_pipeline ||
         id == relocated_visibility_pipeline || id == projected_backdrop_pipeline || id == blast_animation_pipeline ||
         id == drain_animation_pipeline || id == drain_source_animation_pipeline || id == blast_wave_pipeline ||
-        id == menu_light_pipeline;
+        id == menu_light_pipeline || id == temporal_world_pipeline;
 }
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {

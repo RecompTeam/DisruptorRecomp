@@ -37,6 +37,19 @@ void reject(const GpuTemporalTriangle &a, const GpuTemporalTriangle &b,
     expect(match == -1, message);
 }
 
+void source_pairs_are_not_replaced_by_screen_lookalikes() {
+    const std::array previous{triangle(0,0,1),triangle(100,0,2)};
+    const std::array current{triangle(300,0,1),triangle(0,0,1),triangle(101,0,2)};
+    int matches[3] = {0,-1,-1};
+    GpuTemporalCachedIndex before{}, now{};
+    GpuTemporalBuffer reverse{};
+    gpu_temporal_match_cached_from_source(previous.data(),2,current.data(),3,matches,&before,&now,&reverse,1);
+    expect(matches[0] == 0, "an exact source correspondence survives even a large screen displacement");
+    expect(matches[1] == -1, "screen fallback cannot claim the same previous source face a second time");
+    expect(matches[2] == 1, "unresolved material still uses the conservative screen matcher");
+    free(before.storage.data); free(now.storage.data); free(reverse.data);
+}
+
 void textured_material() {
     constexpr size_t stride = 19;
     std::array<float, 3 * stride> before{}, after{};
@@ -346,6 +359,7 @@ void reused_scene_indices() {
 } // namespace
 
 int main() {
+    source_pairs_are_not_replaced_by_screen_lookalikes();
     textured_material();
     interpolation();
     correspondence();

@@ -147,6 +147,16 @@ static inline uint64_t psx_live_presentation_cost(uint64_t measured, uint64_t fr
     return measured > minimum ? measured : minimum;
 }
 
+/* An optional miss consumes its current interval, not an unbounded penalty on later intervals. */
+static inline uint64_t psx_live_presentation_observe_cost(uint64_t measured, uint64_t observed, uint64_t period) {
+    if (period) {
+        if (measured > period) measured = period;
+        if (observed > period) observed = period;
+    }
+    const uint64_t smooth = (measured * 7u + observed) / 8u;
+    return observed > smooth ? observed : smooth;
+}
+
 static inline uint64_t psx_live_presentation_lead(uint64_t period, uint64_t cost, uint64_t slack) {
     const uint64_t wanted = cost + slack;
     const uint64_t available = period - slack;

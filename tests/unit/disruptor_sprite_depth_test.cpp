@@ -1,6 +1,7 @@
 #include "cpu_state.h"
 #include "gte_precision.h"
 #include "gpu.h"
+#include "gpu_gl_renderer.h"
 #include "gpu_ddgi.h"
 #include "gpu_temporal_sprite.h"
 
@@ -60,6 +61,7 @@ std::uint32_t g_stack_x = 0;
 std::uint32_t g_stack_y = 0;
 int g_failures = 0;
 bool g_squash = true;
+int g_temporal_mode = 0;
 
 struct Sized {
     std::uint32_t packet;
@@ -105,6 +107,7 @@ extern "C" void gpu_temporal_note_sprite(CPUState *, std::uint32_t packet, std::
 }
 
 extern "C" void gpu_temporal_pose_sprite(std::uint32_t, const float[4], std::uint32_t) {}
+extern "C" int gl_renderer_temporal_mode(void) { return g_temporal_mode; }
 
 extern "C" void gpu_temporal_effect_sprite(std::uint32_t) {}
 extern "C" void gpu_temporal_blast_sprite(std::uint32_t, GpuBlastAnimation, float) {}
@@ -410,7 +413,16 @@ void test_known_bodies_keep_death_art() {
                "the visor soldier and the robot each keep their own art and identity while dying");
         put(kActor + 0x3Au, 7u, 1);
         put(signature, first.middle_word ^ 1u, 4);
-        expect(!projected(cpu, kFunnels[3]).pose_actor, "matching dimensions alone do not identify a body");
+        expect(!projected(cpu, kFunnels[3]).pose_actor, "matching dimensions alone do not identify special body art");
+        g_temporal_mode = GL_TEMPORAL_ENABLED | GL_TEMPORAL_CAPTURE;
+        const auto generic = projected(cpu, kFunnels[3]);
+        expect(generic.pose_actor == (alive | GPU_TEMPORAL_SPRITE_KEEP_ART) && generic.pose == std::array<float, 4>{},
+               "an ordinary body retains its actor identity without borrowing special art");
+        put(kActor + kActorSerial, static_cast<uint16_t>(cpu.read_half(kActor + kActorSerial) + 1u), 2);
+        const auto replacement = projected(cpu, kFunnels[3]);
+        expect(replacement.pose_actor != generic.pose_actor && (replacement.pose_actor & GPU_TEMPORAL_SPRITE_KEEP_ART),
+               "reallocating the same actual body record produces a distinct generic actor tag");
+        g_temporal_mode = 0;
     }
     g_memory.clear();
 }

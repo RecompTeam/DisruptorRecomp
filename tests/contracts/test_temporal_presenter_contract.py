@@ -216,7 +216,8 @@ require(
     and "if(split<0){camera_index_release(&s_camera_between_indices);return 0;}" in indexed_scene
     and "if(split!=0 && !indexed)camera_index_release(&s_camera_game_indices);" in native_mesh
     and "count==c->count && vertices==(const float *)s_temp_prepared.data+" in temporal
-    and "if(indexed)p_glBindVertexArray(s_temp_camera_vao);" in temporal
+    and "if(indexed)p_glBindVertexArray(indexed->buffer==&s_temp_static_indices?s_temp_static_camera_vao:s_temp_camera_vao);"
+    in temporal
     and "s_temp_camera_active=temporal_index_prepare(s,first_world);" in temporal
     and "s_temp_stream_active = 0;\n    s_temp_camera_active=0;" in temporal
     and "tex_batch_draw_passes(nverts, semi,NULL);" in native_mesh,

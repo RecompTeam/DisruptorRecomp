@@ -377,6 +377,9 @@ int main() {
     test_live_display_keeps_a_ready_pairs_endpoint_at_the_next_slot();
     test_live_display_rechecks_expiry_after_wait_and_leads_synchronized_swaps();
     test_live_display_canceled_optional_reserves_the_endpoint_at_higher_ratios();
+    expect(psx_live_presentation_observe_cost(1000, 40000, 4000) == 4000 &&
+               psx_live_presentation_observe_cost(40000, 1000, 4000) < 4000,
+           "an optional stall cannot keep the cost estimate above a whole output period");
     test_the_log_numbers_pictures_from_its_start();
     test_a_full_log_counts_the_lost_and_keeps_numbering();
     test_a_frame_is_named_by_its_vblank();

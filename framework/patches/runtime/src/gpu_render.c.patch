@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu_render.c b/runtime/src/gpu_render.c
-index e1fbe0f34a0755a07c6afc740dbae278042a517e..e3b27747d37192adae747b0e15db3630250833e9 100644
+index e1fbe0f34a0755a07c6afc740dbae278042a517e..f52c77df983cf021e82058297c30be1c446756fb 100644
 --- a/runtime/src/gpu_render.c
 +++ b/runtime/src/gpu_render.c
 @@ -11,6 +11,7 @@
@@ -67,9 +67,9 @@ index e1fbe0f34a0755a07c6afc740dbae278042a517e..e3b27747d37192adae747b0e15db3630
 +void gr_set_surface_depth_triangle(float z0, float z1, float z2) {
 +    if (g_b->set_surface_depth_triangle) g_b->set_surface_depth_triangle(z0, z1, z2);
 +}
-+void gr_set_temporal_identity_triangle(uint64_t id0, uint64_t id1, uint64_t id2) {
++void gr_set_temporal_identity_triangle(uint64_t id0, uint64_t id1, uint64_t id2, uint64_t world_anchor) {
 +    if (g_b->set_temporal_identity_triangle)
-+        g_b->set_temporal_identity_triangle(id0, id1, id2);
++        g_b->set_temporal_identity_triangle(id0, id1, id2, world_anchor);
 +}
 +void gr_set_temporal_sprite(float depth, const float sides[4]) {
 +    if (g_b->set_temporal_sprite) g_b->set_temporal_sprite(depth, sides);

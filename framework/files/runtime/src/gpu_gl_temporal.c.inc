@@ -38,9 +38,9 @@ typedef struct {
     NightView night_view;
     GteCameraPose draw_pose;
     int night_raw;
-    float focal_x, focal_y, focal_scale, centre_y;
-    int camera_mode;
-    int origin_y, texture_count, texture_quiet, matched, world, moving;
+    float focal_x, focal_y, focal_scale, centre_x, centre_y;
+    int camera_mode, full_yaw;
+    int origin_y, texture_count, texture_quiet, matched, world, moving, anchored, source_matched;
     int raster_stationary;
     int32_t static_fog_origin[3];
     int static_fog_origin_state;
@@ -74,6 +74,8 @@ static GpuTemporalCamera s_temp_camera; /* the last interval's camera, a hypothe
 static GpuTemporalMeshWorkspace s_temp_mesh_workspace;
 static SDL_atomic_t s_temp_worker_ready;
 static uint64_t s_temp_published, s_temp_replays, s_temp_fallbacks;
+static uint64_t s_temp_pose_exact, s_temp_pose_seed;
+static uint64_t s_temp_source_matches, s_temp_source_anchors;
 static uint64_t s_temp_static_reuses, s_temp_partial_reuses;
 static int s_temp_verify_left;
 static int s_temp_last_matched, s_temp_last_world, s_temp_last_ready;
@@ -126,10 +128,13 @@ typedef struct {
     GLint ground_samples, ground_share, ground_view, sample_at, opaque_depth;
     GLint sky, sky_frame, sky_cells, sky_shape, sky_irregular, sky_grown, sky_focal_scale;
     int sky_sent;  /* the panorama generation its cells were sent for */
+    int common_valid, common_width, common_scale, common_mode;
+    float common_horizon, common_focal_x, common_focal_y;
 } TemporalUniforms;
 static TemporalUniforms s_temp_uniforms[2];
 static GLuint s_temp_clear_prog;
 static TemporalUniforms s_temp_clear_uniforms;
+static uint64_t s_temp_common_uniform_reuses;
 
 #ifndef PSX_NO_DEBUG_TOOLS
 static int s_temp_edge_diag = -1;
@@ -309,8 +314,10 @@ static void temporal_begin(GLuint fbo, int y, int h, uint16_t color, NightView s
     s->focal_x = s_yaw_focal_x;
     s->focal_y = s_yaw_focal_y;
     s->focal_scale = presentation_focal_scale();
+    s->centre_x = g_wide_off + s_yaw_center_x;
     s->centre_y = s_yaw_center_y_relative;
     s->camera_mode = s_geometry_correction?s_camera_mode:PSX_CAMERA_LEGACY;
+    s->full_yaw = s_geometry_full_yaw;
     if (s->texture_count > TEMP_KEPT_TEXTURES) s->texture_quiet = 0;
     else if (s->texture_quiet < TEMP_QUIET_USES && ++s->texture_quiet == TEMP_QUIET_USES) {
         glDeleteTextures(TEMP_MAX_TEXTURES - TEMP_KEPT_TEXTURES, s->textures + TEMP_KEPT_TEXTURES);
@@ -437,7 +444,8 @@ static void temporal_position(float *v, int textured, int gate, int direct) {
     }
     v[0] = v[pos_at] = x; v[1] = v[pos_at+1] = y;
 }
-static void temporal_draw(const float *vertices, const uint64_t *identities, const TemporalFogOrigin *fog_origins, int n,
+static void temporal_draw(const float *vertices, const uint64_t *identities, const TemporalFogOrigin *fog_origins,
+                          const uint64_t *world_anchors, int n,
                           int textured, GLenum mode, int semi, int mask, int filter,
                           const int *twin, int gate, int direct) {
     if (!temporal_recording()) return;
@@ -551,6 +559,8 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, con
             gpu_temporal_static_fog((uint32_t)first[13]) ? &fog_origins[i / 3] : NULL;
         t->material=textured ? gpu_temporal_textured_material(
             hash,first,TEXV,origin && origin->valid ? &t->model_material : NULL) : hash;
+        if (t->world && t->modelled && c->world && !c->filler && world_anchors)
+            t->world_anchor=world_anchors[i / 3];
         if (t->model_material) {
             if (!s->static_fog_origin_state) {
                 memcpy(s->static_fog_origin, origin->offset, sizeof s->static_fog_origin);
@@ -632,7 +642,7 @@ typedef struct {
     int ok;
     GpuTemporalCachedIndex *match_index;
     const GpuTemporalTriangle *triangles;
-    int nt;
+    int nt, anchored;
     GpuTemporalCamera camera;
     int backdrop;
     float backdrop_origin, sky_shift;
@@ -641,6 +651,8 @@ typedef struct {
     int64_t blast_tick;
     NightView night_view;
     GteCameraPose draw_pose;
+    float centre_x, centre_y, focal_x, focal_y;
+    int full_yaw;
     int32_t static_fog_origin[3];
     int static_fog_origin_valid;
 } TemporalAgainst;
@@ -666,6 +678,7 @@ static TemporalScene *temporal_prepare_scene(GLuint fbo, int y, int w, int h) {
         s->clear_y > y || s->clear_y+s->clear_h < y+h ||
         s->width != w || s->scale != s_scale || !s->nc) return NULL;
     s->origin_y=y; s->height=h; s->matched=s->world=s->moving=0; s->raster_stationary=0;
+    s->anchored=s->source_matched=0;
     s->ddgi=s_ddgi_frame_now;
     s->draw_pose=s_temporal_present_pose;
     s->backdrop_back=0.0f; s->sky_back=0.0f;
@@ -683,6 +696,7 @@ static TemporalScene *temporal_prepare_scene(GLuint fbo, int y, int w, int h) {
     for (int i=0; i<s->nt; ++i) {
         for (int j=0; j<3; ++j) s->triangles[i].y[j]-=y;
         if (s->triangles[i].world) ++s->world;
+        if (s->triangles[i].world_anchor) ++s->anchored;
     }
     return s;
 }
@@ -698,6 +712,7 @@ static void temporal_against(const TemporalScene *s, int w, int h, TemporalAgain
             s->night_view.draw_heading-1+s->night_view.yaw_fraction,w,s->focal_x);
     a->match_index=&s_temp_curr.match_index;
     a->triangles=s_temp_curr.triangles; a->nt=s_temp_curr.nt;
+    a->anchored=s_temp_curr.anchored;
     a->camera=s_temp_camera;
     a->backdrop=s_temp_curr.backdrop; a->backdrop_origin=s_temp_curr.backdrop_origin; a->sky_shift=s_temp_curr.sky_frame[3];
     a->sky_known=s_temp_curr.sky_known;
@@ -705,6 +720,9 @@ static void temporal_against(const TemporalScene *s, int w, int h, TemporalAgain
     a->blast_tick=s_temp_curr.blast_animation ? s_temp_curr.blast_tick : -1;
     a->night_view=s_temp_curr.night_view;
     a->draw_pose=s_temp_curr.draw_pose;
+    a->centre_x=s_temp_curr.centre_x; a->centre_y=s_temp_curr.centre_y;
+    a->focal_x=s_temp_curr.focal_x; a->focal_y=s_temp_curr.focal_y;
+    a->full_yaw=s_temp_curr.full_yaw;
     a->static_fog_origin_valid = s_temp_curr.static_fog_origin_state == 1;
     memcpy(a->static_fog_origin, s_temp_curr.static_fog_origin, sizeof a->static_fog_origin);
 }
@@ -721,10 +739,28 @@ static int temporal_static_fog_shift(const TemporalAgainst *previous, const Temp
 
 /* 2 ms a frame at the original draw distance, 7 to 15 at 3x: unlocked, the presenter reads no array this writes. */
 static void temporal_match_scene(TemporalScene *s, const TemporalAgainst *a) {
+    for (int triangle=0;triangle<s->nt;++triangle)
+        if (s->triangles[triangle].modelled && s->triangles[triangle].world)
+            s->triangles[triangle].model_shape=gpu_temporal_twin_shape(&s->triangles[triangle]);
     s->matched_previous=a->ok;
     if (a->ok) {
-        gpu_temporal_match_cached(a->triangles,a->nt,s->triangles,s->nt,s->matches,
-                                  a->match_index,&s->match_index,&s_temp_mesh_workspace.reverse_index);
+        const int *source_pairs=NULL;
+        if (a->anchored && s->anchored) {
+            const unsigned buckets=gpu_temporal_match_buckets(a->nt,s->nt);
+            const GpuTemporalIndex *previous_index=gpu_temporal_scene_index(a->match_index,a->triangles,a->nt,buckets);
+            const GpuTemporalIndex *current_index=gpu_temporal_scene_index(&s->match_index,s->triangles,s->nt,buckets);
+            int *confirmed=(int *)gpu_temporal_reserve(&s_temp_mesh_workspace.source_matches,(size_t)s->nt*sizeof(int));
+            if (confirmed) {
+                s->source_matched=gpu_temporal_world_pairs_indexed(a->triangles,a->nt,s->triangles,s->nt,confirmed,
+                                                            &s_temp_mesh_workspace.world_pairs,previous_index,current_index);
+                if (s->source_matched) {
+                    memcpy(s->matches,confirmed,(size_t)s->nt*sizeof(int));
+                    source_pairs=confirmed;
+                }
+            }
+        }
+        gpu_temporal_match_cached_from_source(a->triangles,a->nt,s->triangles,s->nt,s->matches,
+                                  a->match_index,&s->match_index,&s_temp_mesh_workspace.reverse_index,s->source_matched>0);
         for (int i=0; i<s->nt; ++i)
             if (s->matches[i]>=0) ++s->matched;
         s->camera=a->camera;
@@ -733,11 +769,15 @@ static void temporal_match_scene(TemporalScene *s, const TemporalAgainst *a) {
         const int stationary_camera = gte_pose_same_projection(&a->draw_pose, &s->draw_pose) &&
             a->night_view.yaw_sine == s->night_view.yaw_sine && a->night_view.yaw_cosine == s->night_view.yaw_cosine &&
             a->night_view.horizon == s->night_view.horizon && a->night_view.camera_mode == s->night_view.camera_mode;
+        const GpuTemporalViewPose before_view={a->draw_pose,a->centre_x,a->centre_y,a->focal_x,a->focal_y,
+                                               a->night_view.yaw_sine,a->night_view.yaw_cosine,a->full_yaw};
+        const GpuTemporalViewPose now_view={s->draw_pose,s->centre_x,s->centre_y,s->focal_x,s->focal_y,
+                                            s->night_view.yaw_sine,s->night_view.yaw_cosine,s->full_yaw};
         s->moving=gpu_temporal_mesh_prepare_scene_with_pose(
             a->triangles,a->nt,s->triangles,s->nt,s->matches,s->from,
             &s->mesh_stats,s->start,s->gone_to,s->gone,
             &s->camera,&s_temp_mesh_workspace,have_fog_shift ? fog_shift : NULL,stationary_camera,
-            1.0f / (256.0f * s->scale));
+            1.0f / (256.0f * s->scale),&before_view,&now_view,source_pairs);
         s->raster_stationary = stationary_camera && s->camera.stationary && !s->moving;
         if (!s->moving && s->world && s->matched &&
             (temporal_water_elapsed(a->water_tick, s->water_tick) > 0 ||
@@ -801,6 +841,10 @@ static void temporal_publish(GLuint fbo, int y, int h) {
     s_temp_last_matched=s_temp_curr.matched;
     s_temp_last_world=s_temp_curr.world;
     s_temp_last_ready=s_temp_curr.moving>0;
+    s_temp_pose_exact += s_temp_curr.camera.pose_exact != 0;
+    s_temp_pose_seed += s_temp_curr.camera.pose_seed != 0;
+    s_temp_source_matches += s_temp_curr.source_matched;
+    s_temp_source_anchors += s_temp_curr.anchored;
 #ifndef PSX_NO_DEBUG_TOOLS
     temporal_dump_mesh();
 #endif
@@ -808,6 +852,7 @@ static void temporal_publish(GLuint fbo, int y, int h) {
 }
 
 static void temporal_uniforms_init(GLuint p, TemporalUniforms *u) {
+    u->common_valid=0;
 #define TEMP_U(field,name) u->field=p_glGetUniformLocation(p,name)
     TEMP_U(shift,"u_shift"); TEMP_U(xhalf,"u_xhalf"); TEMP_U(visual,"u_visual");
     TEMP_U(options,"u_visual_options"); TEMP_U(twin,"u_twin"); TEMP_U(mask,"u_maskset");
@@ -834,6 +879,22 @@ static void temporal_uniforms_init(GLuint p, TemporalUniforms *u) {
 #endif
     fortress_water_patch_uniforms(p);
 }
+
+static void temporal_common_uniforms(TemporalUniforms *u,const TemporalScene *s) {
+    if(u->common_valid && u->common_width==s->width && u->common_scale==s->scale &&
+       u->common_mode==s_temp_curr.camera_mode && u->common_horizon==s_temp_view_horizon &&
+       u->common_focal_x==s_temp_curr.focal_x && u->common_focal_y==s_temp_curr.focal_y){
+        if(s_interp_diag)++s_temp_common_uniform_reuses;
+        return;
+    }
+    p_glUniform1f(u->shift,0.5f/s->scale-1.0f/64.0f);
+    p_glUniform1f(u->xhalf,s->width/2.0f);p_glUniform1f(u->visual,1);
+    view_lens_uniforms(&u->lens,s_temp_curr.camera_mode,(float)s->width,s->width*0.5f,0.0f,
+                       s_temp_view_horizon,s_temp_curr.focal_x,s_temp_curr.focal_y,s->scale);
+    u->common_valid=1;u->common_width=s->width;u->common_scale=s->scale;
+    u->common_mode=s_temp_curr.camera_mode;u->common_horizon=s_temp_view_horizon;
+    u->common_focal_x=s_temp_curr.focal_x;u->common_focal_y=s_temp_curr.focal_y;
+}
 /* The presenter's own copy of a vertex shader: one more attribute carries
  * the depth order. The canonical shaders stay exactly as they are. */
 static char *temporal_ordered_shader(const char *source,int location) {
@@ -855,14 +916,28 @@ static char *temporal_ordered_shader(const char *source,int location) {
 enum { TEMP_MOTION_FLOATS = 8 };
 static GLuint s_temp_scene_vbo, s_temp_motion_vbo, s_temp_scene_vaos[2][2];
 static GLuint s_temp_camera_vao,s_temp_camera_vbo;
+static GLuint s_temp_static_camera_vao,s_temp_static_camera_vbo;
+static CameraIndexBuffer s_temp_static_indices;
 static CameraIndexDraw s_temp_camera_draws[TEMP_MAX_COMMANDS];
+static CameraIndexDraw s_temp_static_camera_draws[TEMP_MAX_COMMANDS];
 static uint8_t s_temp_camera_known[TEMP_MAX_COMMANDS];
+static uint8_t s_temp_static_camera_known[TEMP_MAX_COMMANDS];
+static uint64_t s_temp_static_index_scene;
+static int s_temp_static_index_valid;
 static int s_temp_camera_active,s_temp_camera_failed;
 static GpuTemporalBuffer s_temp_prepared;
 static uint64_t s_temp_uploaded_scene;
 static int s_temp_stream_failed, s_temp_stream_active, s_temp_stream_reused;
 static GpuTemporalBuffer s_temp_motion;
+static GpuTemporalBuffer s_temp_scene_packed;
+static size_t s_temp_scene_offset[TEMP_MAX_COMMANDS];
 static size_t s_temp_motion_offset[TEMP_MAX_COMMANDS];
+static uint8_t s_temp_command_invariant[TEMP_MAX_COMMANDS];
+static uint64_t s_temp_scene_upload_bytes, s_temp_motion_upload_bytes, s_temp_index_upload_bytes, s_temp_motion_skipped_bytes;
+static uint64_t s_temp_scene_skipped_bytes;
+static uint64_t s_temp_static_index_upload_bytes, s_temp_static_index_reuses;
+static uint64_t s_temp_invariant_vertices;
+static uint64_t s_temp_prepared_frames, s_temp_prepare_ticks, s_temp_index_ticks, s_temp_upload_ticks;
 
 static void temporal_scene_layouts(void) {
     if (!p_glBindVertexBuffer || !p_glVertexAttribFormat || !p_glVertexAttribBinding) return;
@@ -901,8 +976,34 @@ static int temporal_scene_stream_begin(const TemporalScene *scene) {
 static int temporal_upload_scene_vertices(const TemporalScene *scene) {
     const float *prepared = (const float *)s_temp_prepared.data;
     if (!s_temp_stream_reused) {
-        p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_temp_scene_vbo);
-        p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)scene->nv * TEXV * sizeof(float), prepared, PSXGL_STREAM_DRAW);
+        const size_t full=(size_t)scene->nv*TEXV;
+        size_t retained=0;
+        for(int i=0;i<scene->nc;++i) {
+            const TemporalCommand *c=&scene->commands[i];
+            if(s_temp_camera_active && s_temp_camera_known[i]==2) s_temp_scene_offset[i]=SIZE_MAX;
+            else { s_temp_scene_offset[i]=retained; retained+=(size_t)c->count*TEXV; }
+        }
+        const float *upload=prepared;
+        if(retained<full && retained) {
+            float *packed=(float *)gpu_temporal_reserve(&s_temp_scene_packed,retained*sizeof(float));
+            if(packed) {
+                for(int i=0;i<scene->nc;++i) {
+                    const TemporalCommand *c=&scene->commands[i];
+                    if(s_temp_scene_offset[i]!=SIZE_MAX)
+                        memcpy(packed+s_temp_scene_offset[i],prepared+(size_t)c->first*TEXV,(size_t)c->count*TEXV*sizeof(float));
+                }
+                upload=packed;
+            } else retained=full;
+        }
+        if(retained==full) for(int i=0;i<scene->nc;++i) s_temp_scene_offset[i]=(size_t)scene->commands[i].first*TEXV;
+        if(retained) {
+            p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_temp_scene_vbo);
+            p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)(retained*sizeof(float)), upload, PSXGL_STREAM_DRAW);
+        }
+        if (s_interp_diag) {
+            s_temp_scene_upload_bytes += retained*sizeof(float);
+            s_temp_scene_skipped_bytes += (full-retained)*sizeof(float);
+        }
     } else {
         const size_t bytes = (size_t)scene->nv * TEMP_MOTION_FLOATS * sizeof(float);
         float *motion = (float *)gpu_temporal_reserve(&s_temp_motion, bytes);
@@ -910,6 +1011,12 @@ static int temporal_upload_scene_vertices(const TemporalScene *scene) {
         size_t used = 0;
         for (int i = 0; i < scene->nc; ++i) {
             const TemporalCommand *command = &scene->commands[i];
+            if (s_temp_scene_offset[i]==SIZE_MAX || s_temp_command_invariant[i] ||
+                (s_temp_camera_active && s_temp_camera_known[i] == 2)) {
+                s_temp_motion_offset[i] = SIZE_MAX;
+                if (s_interp_diag) s_temp_motion_skipped_bytes += (uint64_t)command->count * (command->textured ? TEMP_MOTION_FLOATS : 5) * sizeof(float);
+                continue;
+            }
             s_temp_motion_offset[i] = used;
             for (int j = 0; j < command->count; ++j) {
                 const float *vertex = prepared + (size_t)(command->first + j) * TEXV;
@@ -920,27 +1027,75 @@ static int temporal_upload_scene_vertices(const TemporalScene *scene) {
                 used += xy + place;
             }
         }
-        p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_temp_motion_vbo);
-        p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)used * sizeof(float), motion, PSXGL_STREAM_DRAW);
+        if (used) {
+            p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_temp_motion_vbo);
+            p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)used * sizeof(float), motion, PSXGL_STREAM_DRAW);
+            if (s_interp_diag) s_temp_motion_upload_bytes += used * sizeof(float);
+        }
     }
     if (wide_transfer_succeeded()) return 1;
     s_temp_stream_failed = 1;
     return 0;
 }
 
-/* Put every eligible full command's split mesh in one checked upload, before any of them is drawn. */
+static int temporal_index_eligible(const TemporalCommand *c,int first_world) {
+    return c->textured && c->world && !c->supp && !c->held && c->mode==GL_TRIANGLES &&
+           !(c->first_tri<first_world && first_world<c->first_tri+c->count/3);
+}
+
+static void temporal_static_index_prepare(const TemporalScene *scene,int first_world,const CameraBatchView *view) {
+    s_temp_static_index_scene=s_temp_published;
+    s_temp_static_index_valid=0;
+    camera_index_reset(&s_temp_static_indices);
+    memset(s_temp_static_camera_known,0,(size_t)scene->nc);
+    int any=0;
+    for(int i=0;i<scene->nc;++i){
+        const TemporalCommand *c=&scene->commands[i];
+        if(!s_temp_command_invariant[i] || !temporal_index_eligible(c,first_world))continue;
+        const float *vertices=(const float *)s_temp_prepared.data+(size_t)c->first*TEXV;
+        const int split=camera_index_append(&s_temp_static_indices,vertices,c->count,1,TEXV,view,
+                                            s_world_depth_indices?2:0,TEXBATCH_MAXV,&s_temp_static_camera_draws[i]);
+        if(split<0){camera_index_release(&s_temp_static_indices);return;}
+        s_temp_static_camera_known[i]=(uint8_t)(split+1);
+        any=1;
+    }
+    if(!any)return;
+    if(s_temp_static_indices.index_count){
+        const size_t bytes=camera_index_pack(&s_temp_static_indices,TEXV);
+        if(!bytes){camera_index_release(&s_temp_static_indices);return;}
+        p_glBindVertexArray(s_temp_static_camera_vao);
+        p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_static_camera_vbo);
+        p_glBufferData(PSXGL_ARRAY_BUFFER,(ptrdiff_t)bytes,s_temp_static_indices.storage.vertices,PSXGL_STREAM_DRAW);
+        if(!wide_transfer_succeeded()){camera_index_release(&s_temp_static_indices);return;}
+        if(s_interp_diag){s_temp_index_upload_bytes+=bytes;s_temp_static_index_upload_bytes+=bytes;}
+    }
+    s_temp_static_index_valid=1;
+}
+
+/* Put changing full commands in one checked upload. Invariant commands share their pair's retained split mesh. */
 static int temporal_index_prepare(const TemporalScene *scene,int first_world) {
-    if(!s_temp_camera_vao || s_temp_camera_failed || !s_temp_stream_active || s_mesh_view || s_zbuffer_oracle)return 0;
+    if(!s_temp_camera_vao || s_temp_camera_failed || s_mesh_view || s_zbuffer_oracle)return 0;
     const CameraBatchView view=camera_batch_view(scene->camera_mode,(float)scene->width,scene->width*0.5f,0.0f,
         s_temp_view_horizon,scene->focal_x,scene->focal_y,0.0f,1.0f,1,1);
     if(view.lens.compression==0.0)return 0;
+    const int multiple=s_temp_stream_reused || (s_interp_schedule.capture==s_interp_captures && s_interp_schedule.slots>=3);
+    const int static_view=multiple && s_temp_static_camera_vao && s_temp_prev.active && s_temp_prev.centre_y==scene->centre_y;
+    if(static_view && s_temp_static_index_scene!=s_temp_published)
+        temporal_static_index_prepare(scene,first_world,&view);
+    const int static_ready=static_view && s_temp_static_index_scene==s_temp_published && s_temp_static_index_valid;
     camera_index_reset(&s_camera_between_indices);
     memset(s_temp_camera_known,0,(size_t)scene->nc);
     int any=0;
     for(int i=0;i<scene->nc;++i){
         const TemporalCommand *c=&scene->commands[i];
-        if(!c->textured || !c->world || c->supp || c->held || c->mode!=GL_TRIANGLES ||
-           (c->first_tri<first_world && first_world<c->first_tri+c->count/3))continue;
+        if(!temporal_index_eligible(c,first_world))continue;
+        if(static_ready && s_temp_static_camera_known[i]) {
+            s_temp_camera_known[i]=s_temp_static_camera_known[i];
+            s_temp_camera_draws[i]=s_temp_static_camera_draws[i];
+            if(s_interp_diag && s_temp_stream_reused) ++s_temp_static_index_reuses;
+            any=1;
+            continue;
+        }
         const float *vertices=(const float *)s_temp_prepared.data+(size_t)c->first*TEXV;
         const int split=camera_index_append(&s_camera_between_indices,vertices,c->count,1,TEXV,&view,
                                             s_world_depth_indices?2:0,TEXBATCH_MAXV,&s_temp_camera_draws[i]);
@@ -955,6 +1110,7 @@ static int temporal_index_prepare(const TemporalScene *scene,int first_world) {
     p_glBindVertexArray(s_temp_camera_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_camera_vbo);
     p_glBufferData(PSXGL_ARRAY_BUFFER,(ptrdiff_t)bytes,s_camera_between_indices.storage.vertices,PSXGL_STREAM_DRAW);
+    if (s_interp_diag) s_temp_index_upload_bytes += bytes;
     if(!wide_transfer_succeeded()){
         s_temp_camera_failed=1;
         camera_index_release(&s_camera_between_indices);
@@ -1041,6 +1197,7 @@ static int temporal_worker_init(void) {
     }
     temporal_scene_layouts();
     s_temp_camera_vao=s_temp_camera_vbo=0;
+    s_temp_static_camera_vao=s_temp_static_camera_vbo=0;
     if(s_camera_index_enabled && wide_transfer_ready()){
         p_glGenVertexArrays(1,&s_temp_camera_vao);
         p_glGenBuffers(1,&s_temp_camera_vbo);
@@ -1052,6 +1209,19 @@ static int temporal_worker_init(void) {
             if(s_temp_camera_vao)p_glDeleteVertexArrays(1,&s_temp_camera_vao);
             if(s_temp_camera_vbo)p_glDeleteBuffers(1,&s_temp_camera_vbo);
             s_temp_camera_vao=s_temp_camera_vbo=0;
+        }
+        if(s_temp_camera_vao){
+            p_glGenVertexArrays(1,&s_temp_static_camera_vao);
+            p_glGenBuffers(1,&s_temp_static_camera_vbo);
+            if(s_temp_static_camera_vao && s_temp_static_camera_vbo){
+                bind_tex_vertices(s_temp_static_camera_vao,s_temp_static_camera_vbo);
+                p_glBindBuffer(PSXGL_ELEMENT_ARRAY_BUFFER,s_temp_static_camera_vbo);
+            }
+            if(!wide_transfer_succeeded() || !s_temp_static_camera_vao || !s_temp_static_camera_vbo){
+                if(s_temp_static_camera_vao)p_glDeleteVertexArrays(1,&s_temp_static_camera_vao);
+                if(s_temp_static_camera_vbo)p_glDeleteBuffers(1,&s_temp_static_camera_vbo);
+                s_temp_static_camera_vao=s_temp_static_camera_vbo=0;
+            }
         }
     }
     p_glBindVertexArray(0); p_glUseProgram(0);
@@ -1252,10 +1422,7 @@ static int temporal_bind_depth_program(const TemporalScene *s, const TemporalCom
         edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);
         night_terrain_uniform(u->clear, &s_night_between);
     }
-    p_glUniform1f(u->shift,0.5f/s->scale-1.0f/64.0f);
-    p_glUniform1f(u->xhalf,s->width/2.0f); p_glUniform1f(u->visual,1);
-    view_lens_uniforms(&u->lens,s_temp_curr.camera_mode,(float)s->width,s->width*0.5f,0.0f,
-                       s_temp_view_horizon,s_temp_curr.focal_x,s_temp_curr.focal_y,s->scale);
+    temporal_common_uniforms(u,s);
     p_glUniform4i(u->twin,c->twin[0],c->twin[1],c->twin[2],c->twin[3]);
     p_glUniform1i(u->filter,c->filter); p_glUniform1i(u->semi,c->semi<0?0:c->semi);
     p_glUniform1i(u->pass,c->semi<0?3:4);
@@ -1297,6 +1464,7 @@ static void temporal_submit(const TemporalScene *s,const TemporalCommand *c,int 
     night_terrain_uniform(u->clear, &s_night_between);
     p_glUniform1f(u->shift,0.5f/s->scale-1.0f/64.0f);
     p_glUniform1f(u->xhalf,s->width/2.0f); p_glUniform1f(u->visual,1);
+    u->common_valid=0;
     p_glUniform4f(u->options,0,0,s->tint,-1.0f);
     p_glBindVertexArray(s_temp_vao[1]); p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_vbo);
     p_glBufferData(PSXGL_ARRAY_BUFFER,count*TEXV*sizeof(float),vertices,PSXGL_STREAM_DRAW);
@@ -1399,7 +1567,7 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         known=s_temp_camera_known[slot];
         if(known==2)indexed=&s_temp_camera_draws[slot];
     }
-    const float *split=indexed?s_camera_between_indices.storage.vertices:
+    const float *split=indexed?indexed->buffer->storage.vertices:
         !known && c->mode==GL_TRIANGLES?camera_split_batch(&s_camera_between_batch,vertices,&count,t,TEXV,&view):vertices;
     const int split_batch=indexed || split!=vertices;
     if(indexed)count=indexed->count;
@@ -1436,18 +1604,19 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         edge_dissolve_batch(u->dissolve,u->clear,c->semi,c->check);
         night_terrain_uniform(u->clear, &s_night_between);
     }
-    p_glUniform1f(u->shift,0.5f/s->scale-1.0f/64.0f);
-    p_glUniform1f(u->xhalf,s->width/2.0f); p_glUniform1f(u->visual,1);
-    view_lens_uniforms(&u->lens,s_temp_curr.camera_mode,(float)s->width,s->width*0.5f,0.0f,
-                       s_temp_view_horizon,s_temp_curr.focal_x,s_temp_curr.focal_y,s->scale);
+    temporal_common_uniforms(u,s);
     p_glUniform4f(u->options,0,0,s->tint,s_temp_underlaying ? -1.0f : 0.0f);
     const int first=first_vertex<0 ? 0 : first_vertex;
-    if(indexed)p_glBindVertexArray(s_temp_camera_vao);
-    else if (!split_batch && s_temp_stream_active && !s_temp_underlaying && s == &s_temp_curr && first_vertex < 0) {
+    if(indexed)p_glBindVertexArray(indexed->buffer==&s_temp_static_indices?s_temp_static_camera_vao:s_temp_camera_vao);
+    else if (!split_batch && s_temp_stream_active && !s_temp_underlaying && s == &s_temp_curr && first_vertex < 0 &&
+             s_temp_scene_offset[c - s->commands]!=SIZE_MAX &&
+             (!s_temp_stream_reused || s_temp_command_invariant[c - s->commands] || s_temp_motion_offset[c - s->commands] != SIZE_MAX)) {
         const ptrdiff_t at = (vertices - (const float *)s_temp_prepared.data) / TEXV;
-        p_glBindVertexArray(s_temp_scene_vaos[s_temp_stream_reused][t]);
-        p_glBindVertexBuffer(0, s_temp_scene_vbo, at * TEXV * sizeof(float), TEXV * sizeof(float));
-        if (s_temp_stream_reused) {
+        const int motion = s_temp_stream_reused && !s_temp_command_invariant[c - s->commands];
+        p_glBindVertexArray(s_temp_scene_vaos[motion][t]);
+        const size_t offset=s_temp_scene_offset[c - s->commands]+(size_t)(at-c->first)*TEXV;
+        p_glBindVertexBuffer(0, s_temp_scene_vbo, (ptrdiff_t)(offset*sizeof(float)), TEXV * sizeof(float));
+        if (motion) {
             const int stride = t ? TEMP_MOTION_FLOATS : 5;
             const size_t offset = s_temp_motion_offset[c - s->commands] + (size_t)(at - c->first) * stride;
             p_glBindVertexBuffer(1, s_temp_motion_vbo, (ptrdiff_t)offset * sizeof(float), stride * sizeof(float));
@@ -1916,6 +2085,24 @@ static void temporal_prepare_command(const TemporalScene *s, const TemporalComma
             ? TEMP_ORDER_FAR : TEMP_ORDER_NEAR;
 }
 
+/* This command's prepared vertex data is independent of alpha. Near faces and panorama edges keep their own path. */
+static int temporal_command_invariant(const TemporalScene *s, const TemporalCommand *c) {
+    if (c->textured) for (int j=0;j<c->count;++j) {
+        const float flags=s->vertices[(size_t)(c->first+j)*TEXV+19];
+        if (flags < -1.5f || (flags > 3.5f && flags < 4.5f)) return 0;
+    }
+    if (c->mode != GL_TRIANGLES) return 1;
+    for (int j=0;j<c->count;j+=3) {
+        const int ti=c->first_tri+j/3;
+        const GpuTemporalTriangle *now=&s->triangles[ti], *before=&s->from[ti];
+        if (!now->world) continue;
+        for (int k=0;k<3;++k)
+            if (before->w[k]!=0.0f || now->w[k]!=0.0f || before->x[k]!=now->x[k] ||
+                before->y[k]!=now->y[k] || before->q[k]!=now->q[k]) return 0;
+    }
+    return 1;
+}
+
 static GLuint s_reuse_fbo;
 static TemporalDamage s_reuse_damage;
 static uint64_t s_reuse_tested,s_reuse_damage_ok;
@@ -2239,13 +2426,26 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     s_temp_camera_active=0;
     const int prepared = temporal_scene_stream_begin(s);
     if (prepared) {
+        uint64_t measured=s_interp_diag ? SDL_GetPerformanceCounter() : 0;
         for (int i = 0; i < s->nc; ++i) {
             const TemporalCommand *c = &s->commands[i];
             float *vertices = (float *)s_temp_prepared.data + (size_t)c->first * TEXV;
+            if (!s_temp_stream_reused) s_temp_command_invariant[i]=(uint8_t)temporal_command_invariant(s,c);
+            else if (s_temp_command_invariant[i]) {
+                if (s_interp_diag) s_temp_invariant_vertices+=c->count;
+                continue;
+            }
             temporal_prepare_command(s, c, alpha, first_world, last_world, vertices, s_temp_stream_reused);
         }
-        s_temp_stream_active = temporal_upload_scene_vertices(s);
+        if (measured) {
+            const uint64_t now=SDL_GetPerformanceCounter(); s_temp_prepare_ticks+=now-measured; measured=now;
+        }
         s_temp_camera_active=temporal_index_prepare(s,first_world);
+        if (measured) {
+            const uint64_t now=SDL_GetPerformanceCounter(); s_temp_index_ticks+=now-measured; measured=now;
+        }
+        s_temp_stream_active = temporal_upload_scene_vertices(s);
+        if (measured) { s_temp_upload_ticks+=SDL_GetPerformanceCounter()-measured; ++s_temp_prepared_frames; }
     }
     int last_mask_test=s->nc-1;
     while (last_mask_test>=0 && !s->commands[last_mask_test].check) --last_mask_test;
@@ -2369,8 +2569,12 @@ static void temporal_verify_endpoint(int lx,int ly,int lw,int lh) {
 static void temporal_release(int context_current) {
     camera_batch_release(&s_camera_between_batch);
     camera_index_release(&s_camera_between_indices);
+    camera_index_release(&s_temp_static_indices);
     if(context_current && s_temp_camera_vbo)p_glDeleteBuffers(1,&s_temp_camera_vbo);
     s_temp_camera_vbo=s_temp_camera_vao=0;
+    if(context_current && s_temp_static_camera_vbo)p_glDeleteBuffers(1,&s_temp_static_camera_vbo);
+    s_temp_static_camera_vbo=s_temp_static_camera_vao=0;
+    s_temp_static_index_scene=0;s_temp_static_index_valid=0;
     s_temp_camera_active=s_temp_camera_failed=0;
     /* Main context, only after the worker has stopped. Shared programs/buffers
      * disappear with the share group; free CPU allocations and texture pools. */
@@ -2387,6 +2591,8 @@ static void temporal_release(int context_current) {
     s_temp_scene_vbo = s_temp_motion_vbo = 0;
     free(s_temp_motion.data);
     memset(&s_temp_motion, 0, sizeof s_temp_motion);
+    free(s_temp_scene_packed.data);
+    memset(&s_temp_scene_packed, 0, sizeof s_temp_scene_packed);
     free(s_temp_prepared.data);
     memset(&s_temp_prepared, 0, sizeof s_temp_prepared);
     s_temp_stream_failed = s_temp_stream_active = 0;

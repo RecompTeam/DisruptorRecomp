@@ -1,5 +1,5 @@
 diff --git a/runtime/include/gpu_render.h b/runtime/include/gpu_render.h
-index b609ad9a2a7f8fe338b005d875b2f08771b09a03..9ed7c5d3a62b273befd9b8df6d203ef80a79a116 100644
+index b609ad9a2a7f8fe338b005d875b2f08771b09a03..9615fd84e57804a772ec8fcb52d58326b6dc14cb 100644
 --- a/runtime/include/gpu_render.h
 +++ b/runtime/include/gpu_render.h
 @@ -45,6 +45,49 @@
@@ -31,7 +31,7 @@ index b609ad9a2a7f8fe338b005d875b2f08771b09a03..9ed7c5d3a62b273befd9b8df6d203ef8
 +/* One-shot camera depth of the same corners for the mirror's own depth: a pinned corner has one here, 0 above. Zero is unknown. */
 +void gr_set_surface_depth_triangle(float z0, float z1, float z2);
 +/* One-shot GTE input vertices of the same three corners (zero = unknown). */
-+void gr_set_temporal_identity_triangle(uint64_t id0, uint64_t id1, uint64_t id2);
++void gr_set_temporal_identity_triangle(uint64_t id0, uint64_t id1, uint64_t id2, uint64_t world_anchor);
 +/* The next textured rectangle is a world sprite at this camera depth (0 = none). */
 +void gr_set_temporal_sprite(float depth, const float sides[4]);
 +void gr_set_temporal_sprite_ground(float ground, float reach);
@@ -77,7 +77,7 @@ index b609ad9a2a7f8fe338b005d875b2f08771b09a03..9ed7c5d3a62b273befd9b8df6d203ef8
 +    void (*set_temporal_depth_triangle)(int enabled,
 +                                         float z0, float z1, float z2);
 +    void (*set_surface_depth_triangle)(float z0, float z1, float z2);
-+    void (*set_temporal_identity_triangle)(uint64_t id0, uint64_t id1, uint64_t id2);
++    void (*set_temporal_identity_triangle)(uint64_t id0, uint64_t id1, uint64_t id2, uint64_t world_anchor);
 +    void (*set_temporal_sprite)(float depth, const float sides[4]);
 +    void (*set_temporal_sprite_ground)(float ground, float reach);
 +    void (*set_sprite_card)(const float card[10], uint32_t pose_actor);

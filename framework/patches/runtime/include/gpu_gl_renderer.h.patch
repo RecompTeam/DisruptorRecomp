@@ -1,5 +1,5 @@
 diff --git a/runtime/include/gpu_gl_renderer.h b/runtime/include/gpu_gl_renderer.h
-index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..1b7c2465ef45ed02cebc18c3a0e9032c4124fa9e 100644
+index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..97ff9d5a7a8913632be3c12816fcdbefb5d0ea97 100644
 --- a/runtime/include/gpu_gl_renderer.h
 +++ b/runtime/include/gpu_gl_renderer.h
 @@ -9,6 +9,7 @@
@@ -19,7 +19,16 @@ index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..1b7c2465ef45ed02cebc18c3a0e9032c
  void gl_renderer_set_interpolation_suspended(int suspended);
  /* Change only the blend mode (0 linear, 1 change-adaptive, 2 hold), keeping
   * the history and schedule; takes effect at the next present. */
-@@ -182,12 +183,10 @@
+@@ -169,6 +170,8 @@
+                                     int *history_frames,
+                                     double *host_hz, double *target_hz,
+                                     uint64_t *swaps);
++enum { GL_TEMPORAL_ENABLED = 1, GL_TEMPORAL_CAPTURE = 2 };
++int gl_renderer_temporal_mode(void);
+ /* Cumulative CPU-upload diagnostics: calls, rects, pixels, conversion ticks,
+  * texture-upload ticks, FBO-draw ticks. Active only with PSX_RUNTIME_PERF_DIAG. */
+ void gl_renderer_runtime_diag(uint64_t out[6]);
+@@ -182,12 +185,10 @@
   * are authored 4:3 and get no GTE squash to compensate the stretch).
   * content_w: if 0 < content_w < src_w, only columns [0, content_w) are shown
   * (left-aligned in the letterbox; the rest stays cleared black). Used to hide
@@ -35,7 +44,7 @@ index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..1b7c2465ef45ed02cebc18c3a0e9032c
  
  /* Bezel art shown in the letterbox/pillarbox margins. Takes RGBA8 pixels; the
   * caller owns them and may free them on return. Passing NULL clears it.
-@@ -252,6 +251,7 @@
+@@ -252,6 +253,7 @@
   * VRAM tiles match the last present. Call after savestate restore so a
   * reloaded identical frame still reaches the window (double/triple buffer). */
  void gl_renderer_invalidate_present(void);
@@ -43,7 +52,7 @@ index c53aece8f8d7f02ec4ee26fdbd3813d0041ef0c8..1b7c2465ef45ed02cebc18c3a0e9032c
  
  /* After savestate restore: push the CPU VRAM mirror into the GL FBO. Needed
   * when the load happened while GP1 depth24 was on — the normal path skips
-@@ -581,6 +581,19 @@
+@@ -581,6 +583,19 @@
   * sets/frame avg, [17]=wide FBO creations/frame avg. GPU phases are true
   * GL_TIME_ELAPSED times (CPU-overhead independent). Returns the count. */
  int gl_renderer_perf_aggregate(int wide_filter, double out[18]);

@@ -107,7 +107,7 @@ require(
     "    const int supp = mirror_depth() ? s_tb_supp : 0;\n" in flush
     and flush.index("        s_draw_supp = supp;\n")
     < flush.index(
-        "        temporal_draw(s_tb, s_tb_identity, s_tb_fog_origins, nverts, 1, GL_TRIANGLES, semi, s_tb_mask,"
+        "        temporal_draw(s_tb, s_tb_identity, s_tb_fog_origins, s_tb_world_anchors, nverts, 1, GL_TRIANGLES, semi, s_tb_mask,"
     )
     < flush.index("        if (supp) supplemental_mark(nverts, semi, 1, supp);\n        s_supp_stencil = supp;\n")
     < flush.index(

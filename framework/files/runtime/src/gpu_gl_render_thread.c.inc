@@ -241,12 +241,12 @@ static void rtb_set_surface_depth_triangle(float z0, float z1, float z2) {
     if (rth_record_mode()) RTH_REC(RTH_SURFACE_DEPTH, 0, rth_f(z0), rth_f(z1), rth_f(z2));
     glb_set_surface_depth_triangle(z0, z1, z2);
 }
-static void rtb_set_temporal_identity_triangle(uint64_t id0, uint64_t id1, uint64_t id2) {
+static void rtb_set_temporal_identity_triangle(uint64_t id0, uint64_t id1, uint64_t id2, uint64_t world_anchor) {
     if (rth_record_mode()) {
-        const uint64_t ids[3] = {id0, id1, id2};
-        if (rth_put(RTH_IDENTITY, 0, ids, sizeof ids)) return;
+        const uint64_t ids[4] = {id0, id1, id2, world_anchor};
+        if (rth_put(RTH_IDENTITY, 0, ids, world_anchor ? sizeof ids : 3 * sizeof(uint64_t))) return;
     }
-    glb_set_temporal_identity_triangle(id0, id1, id2);
+    glb_set_temporal_identity_triangle(id0, id1, id2, world_anchor);
 }
 static void rtb_set_temporal_sprite(float depth, const float sides[4]) {
     if (rth_record_mode()) {
@@ -265,7 +265,8 @@ static void rtb_set_sprite_card(const float card[10], uint32_t pose_actor) {
     if (rth_record_mode()) {
         float v[11] = {0};
         if (card) memcpy(v, card, 10 * sizeof(float));
-        v[10] = card ? (pose_actor ? (float)pose_actor : 1.0f) : 0.0f;
+        /* Negative tags carry identity without changing the sprite's original geometry. */
+        v[10] = card ? (pose_actor ? (float)pose_actor : 1.0f) : -(float)pose_actor;
         if (rth_put(RTH_SPRITE_CARD, 0, v, sizeof v)) return;
     }
     glb_set_sprite_card(card, pose_actor);
@@ -573,11 +574,11 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_SURFACE_DEPTH: glb_set_surface_depth_triangle(fv[0], fv[1], fv[2]); break;
     case RTH_IDENTITY: {
         const uint64_t *ids = (const uint64_t *)payload;
-        glb_set_temporal_identity_triangle(ids[0], ids[1], ids[2]);
+        glb_set_temporal_identity_triangle(ids[0], ids[1], ids[2], c->payload >= 4 * sizeof(uint64_t) ? ids[3] : 0);
         break;
     }
     case RTH_SPRITE: glb_set_temporal_sprite(fv[0], fv[5] != 0.0f ? &fv[1] : NULL); break;
-    case RTH_SPRITE_CARD: glb_set_sprite_card(fv[10] != 0.0f ? fv : NULL, (uint32_t)fv[10]); break;
+    case RTH_SPRITE_CARD: glb_set_sprite_card(fv[10] > 0.0f ? fv : NULL, (uint32_t)fabsf(fv[10])); break;
     case RTH_SPRITE_GROUND: glb_set_temporal_sprite_ground(fv[0], fv[1]); break;
 #endif
     case RTH_TILE: {

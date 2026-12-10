@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a5f75d587 100644
+index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..2fbc951c39a28ae93fe6b07884f5a3459681cdcf 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
 @@ -11,7 +11,12 @@
@@ -356,7 +356,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      uint32_t now = (uint32_t)s_frame_count;
      uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
      uint32_t victim = idx;
-@@ -2667,11 +2839,451 @@
+@@ -2667,11 +2839,455 @@
      }
      ws_tags[victim].key      = key;
      ws_tags[victim].stamp    = now;
@@ -399,8 +399,12 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
 +} SpriteView;
 +static SpriteView sprite_views[3];
 +static uint32_t sprite_view_number;
++static int s_world_anchor_wanted;
++static GteCameraPose s_world_anchor_pose;
 +
 +void gpu_temporal_sprites_begin_frame(void) {
++    s_world_anchor_wanted = (gl_renderer_temporal_mode() & GL_TEMPORAL_CAPTURE) != 0;
++    s_world_anchor_pose.sequence = 0;
 +    ++sprite_view_number;
 +    SpriteView *view = &sprite_views[sprite_view_number % 3u];
 +    view->number = sprite_view_number;
@@ -809,7 +813,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  static int ws_hud_command_words(uint32_t command_addr, uint32_t *words,
-@@ -3073,7 +3685,7 @@
+@@ -3073,7 +3689,7 @@
          uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
          for (int i = 0; i < WS_TAG_PROBES; i++) {
              WsTag *t = &ws_tags[(idx + i) & (WS_TAG_BUCKETS - 1)];
@@ -818,7 +822,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
                  (!t->screen_space || (ws_mode == 1 && variant == 0 &&
                                        ws_screen_packet_matches(t)))) {
                  *out_ax = t->anchor_x;
-@@ -3217,7 +3829,7 @@
+@@ -3217,7 +3833,7 @@
          uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
          for (int i = 0; i < WS_TAG_PROBES; i++) {
              WsTag *t = &ws_tags[(idx + i) & (WS_TAG_BUCKETS - 1)];
@@ -827,7 +831,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
                  (!t->screen_space || (ws_mode == 1 && variant == 0 &&
                                        ws_screen_packet_matches(t))))
                  return 1;
-@@ -3263,6 +3875,12 @@
+@@ -3263,6 +3879,12 @@
      GpuDisplayInfo di;
      gpu_get_display_info(&di);
      return di.height ? (int32_t)di.height : 240;
@@ -840,7 +844,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  /* Full-screen fades and environmental filters are authored as 320x240 TILEs.
-@@ -3285,13 +3903,14 @@
+@@ -3285,13 +3907,14 @@
   * the middle third to centre. A composite (counter box + digits) sits inside
   * one zone, so its pieces share a pivot and stay aligned. (Full-2D menu
   * screens never reach here — they get zero squash + 4:3 pillarbox instead.) */
@@ -859,7 +863,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  /* Automatic UI correction is deliberately tied to draw provenance, not to
-@@ -3465,60 +4084,137 @@
+@@ -3465,60 +4088,137 @@
      return 1;
  }
  
@@ -1033,7 +1037,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
          *x0 = ws_scale_about(*x0, ws_hud_pivot(*x0, w));
          return (int)ws_scale_len(w);
      }
-@@ -3646,6 +4342,10 @@
+@@ -3646,6 +4346,10 @@
   * the game's dedicated HUD packet arena reaches here, never world polygons. */
  static void ws_nw_hud_shift_vertices(int32_t *vx, int count) {
      if (count <= 0) return;
@@ -1044,7 +1048,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      int32_t explicit_delta = 0;
      if (ws_nw_explicit_hud_delta(&explicit_delta)) {
          if (explicit_delta)
-@@ -3731,10 +4431,13 @@
+@@ -3731,10 +4435,13 @@
   * CPU-visible transfer remains ordered because GP0 accepts no next command
   * until this payload is complete. Maximum PS1 transfer = full VRAM (1 MiB). */
  static uint16_t vram_write_pixels[1024 * 512];
@@ -1058,7 +1062,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  static int      s_d24_present_hold = 0; /* vblanks to skip Swap after GP1(07h) */
  /* Whether the latest guest VBlank was held: presents after it skip their
   * Swap. Both the count and this flag are guest state, set only at guest
-@@ -3745,7 +4448,57 @@
+@@ -3745,7 +4452,57 @@
   * rollback load, so replay != live). */
  static int      s_d24_present_skip = 0;
  static uint32_t s_d24_prev_disp_h = 0;  /* last GP1(07h) band height */
@@ -1117,7 +1121,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  
  static void gp0_commit_cpu_to_vram(void) {
      for (uint32_t row = 0; row < vram_write_h; row++)
-@@ -3755,7 +4508,19 @@
+@@ -3755,7 +4512,19 @@
                       ((vram_write_x + col) & 1023u)];
      gr_vram_upload_commit(vram_write_x, vram_write_y,
                            vram_write_w, vram_write_h, vram_write_pixels);
@@ -1138,7 +1142,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      gp0_state = GP0_IDLE;
      vram_write_remaining = 0;
      text_xlate_vram_upload(vram_write_x, vram_write_y,
-@@ -3773,6 +4538,36 @@
+@@ -3773,6 +4542,36 @@
  /* Texture page / draw mode (set by GP0(E1h), reflected in GPUSTAT bits 0-10) */
  static uint32_t texpage_x;         /* bits 0-3: texture page X base (N*64) */
  static uint32_t texpage_y;         /* bit 4: texture page Y base (0 or 256) */
@@ -1175,7 +1179,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  static uint32_t semi_transparency; /* bits 5-6 */
  static uint32_t texpage_colors;    /* bits 7-8: 4bit/8bit/15bit */
  static uint32_t dither_enabled;    /* bit 9 */
-@@ -3999,26 +4794,287 @@
+@@ -3999,26 +4798,287 @@
  /* Point the renderer's wide mirror at the current back buffer (draw_area_left)
   * when native-wide is active and that buffer is a known display buffer; else
   * disable mirroring for this draw. Called when the draw env changes. */
@@ -1477,7 +1481,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  static void ws_clear_all_reveal_margins(void) {
-@@ -4052,20 +5108,46 @@
+@@ -4052,20 +5112,46 @@
   * a guessed finite-map side here: MMX6's authored layers enter the reveal at
   * different times, so the side guess produced a moving black trim over valid
   * stage art. A stale reveal tile is safer than deleting submitted content. */
@@ -1524,7 +1528,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  void gpu_ws_restore_linked_list_rank(uint32_t rank) {
-@@ -4131,6 +5213,13 @@
+@@ -4131,6 +5217,13 @@
          gpu_vram_dirty_mark_all();
      }
      gr_init(vram);
@@ -1538,7 +1542,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  
      /* Reset GP0 state machine (+ leftover cmd/xfer crumbs that survive in
       * gpu_snapshot and fork av digests on rematch). */
-@@ -4217,9 +5306,27 @@
+@@ -4217,9 +5310,27 @@
      ws_scene_hold_reset(&s_ws_scene_hold);
      ws_world_scale_reset(&ws_world_scale, (uint32_t)s_frame_count);
      s_d24_upload_x1 = 0;
@@ -1566,7 +1570,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  void gpu_init(void) {
-@@ -4515,6 +5622,8 @@
+@@ -4515,6 +5626,8 @@
      }
      split_trace_reset(&split_trace_this);
      gpustat_poll_count = 0;
@@ -1575,7 +1579,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      /* Trusted package-selected plugins run on guest VBlank, independent of
       * host presentation, pacing, turbo, or skipped frames. */
      mod_runtime_on_vblank();
-@@ -4546,31 +5655,33 @@
+@@ -4546,31 +5659,33 @@
   * width — MotK's Star Wars crawl leaves ~8px of stale VRAM on the right.
   * Only FB-class A0s (w >= 256 halfwords) grow the span; texture uploads must
   * not collapse it. During present-hold, ignore updates entirely. */
@@ -1620,7 +1624,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  int gpu_depth24_present_hold_tick(void) {
-@@ -4731,8 +5842,9 @@
+@@ -4731,8 +5846,9 @@
   * (lim == 0) only the last `margin` columns are blanked: blanking [0..w) left
   * MotK's FMV permanently black after the GP1(07h) hold reset the span.
   * Returns the source rows staged. */
@@ -1632,7 +1636,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      if (!di || !buf || w == 0u || di->screen_height == 0u)
          return 0u;
      const size_t count = (size_t)w * di->screen_height;
-@@ -4747,16 +5859,24 @@
+@@ -4747,16 +5863,24 @@
      for (uint32_t y = 0; y < rows; y++)
          gpu_depth24_present_row(di, di->screen_source_skip_y + y,
                                  source + (size_t)y * w, w);
@@ -1663,7 +1667,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  int gpu_display_is_depth24(void) {
-@@ -4885,8 +6005,8 @@
+@@ -4885,8 +6009,8 @@
      *y = sign_extend((word >> 16) & 0x7FFu, 11);
  }
  
@@ -1673,7 +1677,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  static int s_native_wide_projection_correction = 0;
  static PGXPProjectiveScope s_render_pgxp_scope;
  static int s_render_projective, s_render_scope;
-@@ -5006,6 +6126,10 @@
+@@ -5006,6 +6130,10 @@
  
  void gpu_texture_correction_set(int enabled) {
      s_texture_correction_enabled = enabled ? 1 : 0;
@@ -1684,7 +1688,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      gpu_pgxp_rederive_enable();
  }
  
-@@ -5013,229 +6137,642 @@
+@@ -5013,229 +6141,650 @@
      return s_texture_correction_enabled;
  }
  
@@ -2240,7 +2244,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
 +        gr_set_world_triangle(0);
 +#ifndef PSX_DISABLE_FRAME_INTERPOLATION
 +        gr_set_temporal_depth_triangle(0, 0.0f, 0.0f, 0.0f);
-+        gr_set_temporal_identity_triangle(0u, 0u, 0u);
++        gr_set_temporal_identity_triangle(0u, 0u, 0u, 0u);
 +        gr_set_surface_depth_triangle(0.0f, 0.0f, 0.0f);
 +#endif
          gr_set_precise_triangle(0, 0,0, 0,0, 0,0);
@@ -2365,9 +2369,17 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
 +                                   (float)s_precise_vertex_depth[a],
 +                                   (float)s_precise_vertex_depth[b],
 +                                   (float)s_precise_vertex_depth[c]);
++    uint64_t world_anchor = 0;
++    if (s_world_anchor_wanted && !s_precise_grown && !s_near_face) {
++        const uint32_t sequence = s_packet_corners[a].pose;
++        if (sequence && s_packet_corners[b].pose == sequence && s_packet_corners[c].pose == sequence &&
++            ((s_precise_vertex_identity[a] & s_precise_vertex_identity[b] & s_precise_vertex_identity[c]) >> 63) &&
++            (s_world_anchor_pose.sequence == sequence || gte_pose_get(sequence, &s_world_anchor_pose)))
++            world_anchor = gte_pose_world_anchor(s_precise_vertex_identity[a], &s_world_anchor_pose);
++    }
 +    gr_set_temporal_identity_triangle(s_precise_vertex_identity[a],
 +                                      s_precise_vertex_identity[b],
-+                                      s_precise_vertex_identity[c]);
++                                      s_precise_vertex_identity[c], world_anchor);
 +    gr_set_surface_depth_triangle((float)s_precise_vertex_surface[a], (float)s_precise_vertex_surface[b],
 +                                  (float)s_precise_vertex_surface[c]);
 +#endif
@@ -2532,7 +2544,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  /* Write a single pixel to VRAM with draw area clipping and mask bit handling */
-@@ -5273,13 +6810,18 @@
+@@ -5273,13 +6822,18 @@
   * and contributed the original generalized fix in psxrecomp PR #73:
   * https://github.com/mstan/psxrecomp/pull/73
   * Keep that credit with this guarded framebuffer-target variant. */
@@ -2555,7 +2567,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  static inline void draw_area_host_x_bounds(int32_t *left, int32_t *right) {
-@@ -5316,8 +6858,33 @@
+@@ -5316,8 +6870,33 @@
      }
      int32_t left, right;
      draw_area_host_x_bounds(&left, &right);
@@ -2591,7 +2603,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  static inline int draw_area_out_rect(int32_t x, int32_t y, int w, int h) {
-@@ -5429,8 +6996,8 @@
+@@ -5429,8 +7008,8 @@
      }
      if (draw_area_out_bbox(vx, vy, 3)) return;
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2602,7 +2614,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      gr_draw_flat_triangle(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2], color);
  }
  
-@@ -5511,6 +7078,7 @@
+@@ -5511,6 +7090,7 @@
          gr_draw_flat_rect(x, y, w, h, color);
          return;
      }
@@ -2610,7 +2622,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      if (!radial_mask && !screen_mask) {
          ws_nw_backdrop_stretch_quad(vx, vy);
          ws_nw_hud_shift_vertices(vx, 4);
-@@ -5539,16 +7107,19 @@
+@@ -5539,16 +7119,19 @@
              return;
          }
      }
@@ -2636,7 +2648,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
          gr_draw_flat_triangle(vx[2], vy[2], vx[1], vy[1], vx[3], vy[3], color);
      }
  }
-@@ -5572,8 +7143,8 @@
+@@ -5572,8 +7155,8 @@
      }
      if (draw_area_out_bbox(vx, vy, 3)) return;
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2647,7 +2659,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      gr_draw_gouraud_triangle(vx[0], vy[0], c[0],
                               vx[1], vy[1], c[1],
                               vx[2], vy[2], c[2]);
-@@ -5620,18 +7191,21 @@
+@@ -5620,18 +7203,21 @@
          }
      }
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2675,7 +2687,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
          gr_draw_gouraud_triangle(vx[2], vy[2], c[2],
                                   vx[1], vy[1], c[1],
                                   vx[3], vy[3], c[3]);
-@@ -5717,7 +7291,45 @@
+@@ -5717,7 +7303,45 @@
      return 1;
  }
  
@@ -2721,7 +2733,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  static void gp0_exec_textured_tri(void) {
      if (native_wide_projective_draw()) return;
      uint32_t color24 = gp0_cmd_buf[0] & 0xFFFFFFu;
-@@ -5750,13 +7362,21 @@
+@@ -5750,13 +7374,21 @@
      if (draw_area_out_bbox(vx, vy, 3)) return;
  
      setup_textured_draw(color24, semi_trans, raw_texture);
@@ -2750,7 +2762,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  /* Execute textured quad (GP0 0x2C-0x2F) */
-@@ -5788,11 +7408,16 @@
+@@ -5788,11 +7420,16 @@
  
      /* Widescreen: tagged billboard quads carry CPU-computed pixel offsets the
       * GTE squash never saw — re-squash every X around the prim's anchor. */
@@ -2769,7 +2781,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      ws_auto_ui_transform_quad(vx, vy);
      ws_nw_backdrop_stretch_quad(vx, vy);   /* full-frame 2D backdrop image stretch (no-op else) */
      ws_nw_hud_shift_vertices(vx, 4);
-@@ -5801,14 +7426,23 @@
+@@ -5801,14 +7438,23 @@
          vx[i] += draw_offset_x;
          vy[i] += draw_offset_y;
      }
@@ -2797,7 +2809,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      static const int k_quad_words[4] = { 1, 3, 5, 7 };
      if (as_rect) {
          const int n_precise = textured_quad_precise_vertices(k_quad_words);
-@@ -5829,37 +7463,102 @@
+@@ -5829,37 +7475,103 @@
          int top_v   = vy[0] < vy[2] ? v[0] : v[2];
          int bot_v   = vy[0] < vy[2] ? v[2] : v[0];
          if (w > 0 && h > 0) {
@@ -2820,10 +2832,10 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
 +            gr_set_temporal_sprite_ground(noted ? noted->ground : 0.0f, noted ? noted->reach : 0.0f);
 +            const float draw_depth = temporal_sprite_draw_depth(noted, sprite_depth);
 +            gr_set_temporal_sprite(draw_depth, sides);
-+            int animate_pose = 0;
-+            if (noted && (noted->pose_actor || noted->upper[0] || noted->upper[1] || noted->upper[2] || noted->upper[3]))
-+                gl_renderer_interpolation_diag(&animate_pose, NULL, NULL, NULL, NULL, NULL);
-+            if (animate_pose) {
++            const int deform_pose = noted && (noted->upper[0] || noted->upper[1] || noted->upper[2] || noted->upper[3]);
++            const int animate_pose = noted && (noted->pose_actor || deform_pose) &&
++                (gl_renderer_temporal_mode() & GL_TEMPORAL_ENABLED);
++            if (animate_pose && (carded || deform_pose)) {
 +                if (!carded) {
 +                    card[0] = sides[0]; card[1] = sides[2];
 +                    card[2] = card[3] = sides[1]; card[4] = card[5] = sides[3];
@@ -2837,7 +2849,8 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
 +                card[2] += noted->upper[mirror ? 3 : 1] * h * scale;
 +                card[3] += noted->upper[mirror ? 1 : 3] * h * scale;
 +                gr_set_animated_sprite_card(card, noted->pose_actor);
-+            } else if (carded) gr_set_sprite_card(card);
++            } else if (animate_pose) gr_set_animated_sprite_card(NULL, noted->pose_actor);
++            else if (carded) gr_set_sprite_card(card);
 +            if (noted && noted->effect) {
 +                s_blast_draw = temporal_blast_slot(noted)->animation;
 +                if (s_blast_draw.next) {
@@ -2919,7 +2932,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      }
  }
  
-@@ -5902,31 +7601,21 @@
+@@ -5902,31 +7614,21 @@
                        !gl_renderer_select_texture_bank(host_bank))) return;
  
      gr_set_semi_transparency(semi_trans, (int)semi_transparency);
@@ -2966,7 +2979,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  /* Execute shaded textured quad (GP0 0x3C-0x3F) */
-@@ -5958,7 +7647,9 @@
+@@ -5958,7 +7660,9 @@
      set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
      int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
      int rej_b = gpu_triangle_rejected(vx, vy, 2, 1, 3);
@@ -2977,7 +2990,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  
      ws_screen_transform_quad(vx);
      ws_auto_ui_transform_quad(vx, vy);
-@@ -5969,26 +7660,47 @@
+@@ -5969,26 +7673,47 @@
      }
      if (draw_area_out_bbox(vx, vy, 4)) return;
  
@@ -3044,7 +3057,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      }
  }
  
-@@ -6062,22 +7774,7 @@
+@@ -6062,22 +7787,7 @@
          return;
      }
      ws_expand_fullscreen_rect(&x0, y0, &w, h);
@@ -3068,7 +3081,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      x0 += ws_nw_hud_shift(x0, w);   /* native-wide HUD corner re-anchor (no-op else) */
      x0 += draw_offset_x; y0 += draw_offset_y;
      if (draw_area_out_rect(x0, y0, w, h)) return;
-@@ -6210,35 +7907,148 @@
+@@ -6210,35 +7920,148 @@
      /* Widescreen: tagged sprite parts squash around their projected anchor;
       * untagged SPRTs are screen-space 2D (HUD/menus) and squash around the
       * display centre. Texels keep full coverage via the scaled-rect path. */
@@ -3229,7 +3242,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  /* Execute 1x1 dot (GP0 0x68-0x6B) */
-@@ -6247,7 +8057,7 @@
+@@ -6247,7 +8070,7 @@
      uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
      int32_t x, y;
      parse_vertex(gp0_cmd_buf[1], &x, &y);
@@ -3238,7 +3251,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      x += ws_nw_hud_shift(x, 1);
      x += draw_offset_x; y += draw_offset_y;
      if (draw_area_out_point(x, y)) return;
-@@ -6281,12 +8091,12 @@
+@@ -6281,12 +8104,12 @@
      int raw_texture = (gp0_cmd_buf[0] >> 24) & 1;
      int32_t x0, y0;
      parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -3254,7 +3267,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      int u0 = gp0_cmd_buf[2] & 0xFF;
      int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
      uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
-@@ -6294,8 +8104,9 @@
+@@ -6294,8 +8117,9 @@
      uint16_t clut_y = (clut >> 6) & 0x1FF;
  
      setup_textured_draw(color24, semi_trans, raw_texture);
@@ -3266,7 +3279,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
                                       clut_x, clut_y, current_texpage());
      else
          gr_draw_textured_rect(x0, y0, 8, 8, u0, v0, clut_x, clut_y, current_texpage());
-@@ -6307,16 +8118,12 @@
+@@ -6307,16 +8131,12 @@
      uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
      int32_t x0, y0;
      parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -3287,7 +3300,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  /* Execute 16x16 textured sprite (GP0 0x7C-0x7F) */
-@@ -6329,14 +8136,9 @@
+@@ -6329,14 +8149,9 @@
      /* Never suppress MMX6 BG packets at a guessed finite-map boundary. The
       * classifier cannot distinguish an authored layer entering the reveal from
       * a stale ring slot; suppressing here caused the stage-start black flicker. */
@@ -3305,7 +3318,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      x0 += draw_offset_x; y0 += draw_offset_y;
      int u0 = gp0_cmd_buf[2] & 0xFF;
      int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
-@@ -6344,23 +8146,15 @@
+@@ -6344,23 +8159,15 @@
      uint16_t clut_x = (clut & 0x3F) * 16;
      uint16_t clut_y = (clut >> 6) & 0x1FF;
  
@@ -3334,7 +3347,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  /* ---- GP0 command execution ---- */
-@@ -6382,21 +8176,35 @@
+@@ -6382,21 +8189,35 @@
      uint32_t width = ((gp0_cmd_buf[2] & 0x3FFu) + 0xFu) & ~0xFu;  /* round up to 16 */
      uint32_t height = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
  
@@ -3375,7 +3388,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      }
  }
  
-@@ -6431,6 +8239,11 @@
+@@ -6431,6 +8252,11 @@
      gr_set_texture_window(texture_window_value);
  }
  
@@ -3387,7 +3400,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  static void gp0_exec_draw_area_tl(void) {
      /* 0xE3 — Set Drawing Area Top-Left
       * Bits 0-9: X
-@@ -6441,7 +8254,12 @@
+@@ -6441,7 +8267,12 @@
      split_trace_note_draw_area();
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
@@ -3400,7 +3413,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      gpu_timeline_note(GTL_DRAW_AREA, draw_area_left, draw_area_top);
  }
  
-@@ -6455,6 +8273,7 @@
+@@ -6455,6 +8286,7 @@
      split_trace_note_draw_area();
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
@@ -3408,7 +3421,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
  }
  
-@@ -6463,8 +8282,10 @@
+@@ -6463,8 +8295,10 @@
       * Bits 0-10: X (signed 11-bit)
       * Bits 11-21: Y (signed 11-bit) */
      uint32_t param = gp0_cmd_buf[0] & 0x00FFFFFFu;
@@ -3419,7 +3432,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      if (draw_offset_y < g_doff_min_this) g_doff_min_this = draw_offset_y;
      if (draw_offset_y > g_doff_max_this) g_doff_max_this = draw_offset_y;
      g_doff_cnt_this++;
-@@ -6551,8 +8372,11 @@
+@@ -6551,8 +8385,11 @@
      /* 0 means max dimension */
      vram_write_w = (w == 0) ? 0x400 : (uint16_t)w;
      vram_write_h = (h == 0) ? 0x200 : (uint16_t)h;
@@ -3431,7 +3444,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      /* A full history retains old uploads; later transfers must not append
       * to the last slot and overflow its diagnostic word counter. */
      a0_capture_slot = -1;
-@@ -6647,6 +8471,7 @@
+@@ -6647,6 +8484,7 @@
      uint32_t h = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
      vram_read_w = (w == 0) ? 0x400 : (uint16_t)w;
      vram_read_h = (h == 0) ? 0x200 : (uint16_t)h;
@@ -3439,7 +3452,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  
      /* Record for debug */
      {
-@@ -6760,6 +8585,8 @@
+@@ -6760,6 +8598,8 @@
              return 0;  /* unknown */
      }
  }
@@ -3448,7 +3461,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  
  int gpu_gp0_command_word_count(uint8_t opcode) {
      return gp0_command_word_count(opcode);
-@@ -6922,7 +8749,100 @@
+@@ -6922,7 +8762,100 @@
      return gap <= WS_UI_GROUP_STACK_GAP;
  }
  
@@ -3549,7 +3562,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      ws_ui_prepass_count = 0;
      ws_ui_prepass_nodes_reset();
      ws_ui_prepass_rank = 0xFFFFu;
-@@ -7614,8 +9534,13 @@
+@@ -7614,8 +9547,13 @@
          gr_wide_set_view(ws_view_enabled(), v.shift, v.pad_left, v.pad_right);
      }
  
@@ -3563,7 +3576,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
          int32_t cvx, cvy;
          parse_vertex(gp0_cmd_buf[1], &cvx, &cvy);
          ws_census_record(opcode, cvx, cvy);
-@@ -7623,6 +9548,11 @@
+@@ -7623,6 +9561,11 @@
          ws_note_backdrop(opcode);   /* ...and its finite-backdrop veto */
      }
  
@@ -3575,7 +3588,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      /* Categorize for diagnostics */
      if (opcode <= 0x01) gp0_nop_count++;
      else if (opcode == 0x02) gp0_fill_count++;
-@@ -7715,7 +9645,7 @@
+@@ -7715,7 +9658,7 @@
              gp0_exec_mono_rect();
              break;
          case 0x64: case 0x65: case 0x66: case 0x67:
@@ -3584,7 +3597,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
              break;
          case 0x68: case 0x69: case 0x6A: case 0x6B:
              gp0_exec_mono_dot();
-@@ -7735,13 +9665,10 @@
+@@ -7735,13 +9678,10 @@
              uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
              int32_t x0, y0;
              parse_vertex(gp0_cmd_buf[1], &x0, &y0);
@@ -3600,7 +3613,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
              break;
          }
          case 0x7C: case 0x7D: case 0x7E: case 0x7F:
-@@ -7766,7 +9693,23 @@
+@@ -7766,7 +9706,23 @@
              int h = (gp0_cmd_buf[3] >> 16) & 0x1FF;
              if (w == 0) w = 0x400;
              if (h == 0) h = 0x200;
@@ -3624,7 +3637,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
              break;
          }
  
-@@ -8010,6 +9953,7 @@
+@@ -8010,6 +9966,7 @@
          polyline_has_prev = 0;
          gr_set_semi_transparency(polyline_semi_trans, (int)semi_transparency);
          gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
@@ -3632,7 +3645,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
          gp0_draw_count++;
          /* Record polyline header (variable-length body not captured;
           * just enough so per-frame stream shows the polyline existed). */
-@@ -8045,6 +9989,45 @@
+@@ -8045,6 +10002,45 @@
      g_exec_phase = prev_phase;
  }
  
@@ -3678,7 +3691,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  /* ---- GP1 write (0x1F801814 write) ---- */
  
  static void gp1_reset(void) {
-@@ -8091,8 +10074,10 @@
+@@ -8091,8 +10087,10 @@
      /* GP1(05h): Start of display area in VRAM
       * bits 0-9: X (in halfwords, 0-1023)
       * bits 10-18: Y (0-511) */
@@ -3691,7 +3704,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      ws_note_display_base(display_area_x);  /* learn the display buffer set (native-wide) */
      gpu_timeline_note(GTL_DISP_START, display_area_x, display_area_y);
  }
-@@ -8101,8 +10086,13 @@
+@@ -8101,8 +10099,13 @@
      /* GP1(06h): Horizontal display range
       * bits 0-11: X1
       * bits 12-23: X2 */
@@ -3707,7 +3720,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  }
  
  static void gp1_v_display_range(uint32_t val) {
-@@ -8112,6 +10102,10 @@
+@@ -8112,6 +10115,10 @@
      uint32_t y1 = val & 0x3FF;
      uint32_t y2 = (val >> 10) & 0x3FF;
      uint32_t h = (y2 > y1) ? (y2 - y1) : 0u;
@@ -3718,7 +3731,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      /* MotK intro→crawl retargets the band while staying in depth24. Stale
       * trailing RGB from the prior movie would flash for a frame or two —
       * reset the upload span and hold present (skip Swap) for 3 vblanks. */
-@@ -8134,14 +10128,22 @@
+@@ -8134,14 +10141,22 @@
       * bit 6: horizontal resolution 2 (0=normal, 1=368)
       * bit 7: "reverseflag" */
      uint32_t new_depth = (val >> 4) & 1;
@@ -3743,7 +3756,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      display_depth = new_depth;
      vertical_interlace = (val >> 5) & 1;
      /* GPUSTAT.13 holds the legacy constant 0 in progressive (see the vblank
-@@ -8285,8 +10287,10 @@
+@@ -8285,8 +10300,10 @@
      WH(vram_write_col); WH(vram_write_row); WU(vram_write_remaining);
      WI(vram_read_active); WH(vram_read_x); WH(vram_read_y); WH(vram_read_w); WH(vram_read_h);
      WH(vram_read_col); WH(vram_read_row);
@@ -3756,7 +3769,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      WU(s_d24_prev_disp_h);
  #undef WU
  #undef WI
-@@ -8320,14 +10324,13 @@
+@@ -8320,14 +10337,13 @@
      RH(vram_write_col); RH(vram_write_row); RU(vram_write_remaining);
      RI(vram_read_active); RH(vram_read_x); RH(vram_read_y); RH(vram_read_w); RH(vram_read_h);
      RH(vram_read_col); RH(vram_read_row);
@@ -3778,7 +3791,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  #undef RU
  #undef RI
  #undef RH
-@@ -8341,11 +10344,16 @@
+@@ -8341,11 +10357,16 @@
  }
  void gpu_snapshot_write(uint8_t *p) {
      PstW w; uint32_t n = gpu_snapshot_bytes();
@@ -3796,7 +3809,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  void gpu_cosim_dump(char *out, int cap) {
      if (!out || cap <= 0) return;
      char *p = out;
-@@ -8390,6 +10398,13 @@
+@@ -8390,6 +10411,13 @@
      if (len != gpu_snapshot_bytes()) return 0;
      pst_r_init(&r, p, len);
      if (!gpu_snap_parse(&r)) return 0;
@@ -3810,7 +3823,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      (void)psx_video_timing_set_pal((int)video_mode);
      ws_reset_scene_history();
      ws_scene_hold_reset(&s_ws_scene_hold);
-@@ -8406,6 +10421,10 @@
+@@ -8406,6 +10434,10 @@
       * on a stale draw area after savestate load. */
      gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
                       (int)draw_area_right, (int)draw_area_bottom);
@@ -3821,7 +3834,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      /* GP0(E1h) bit 9 is restored with the registers; the renderer only
       * learns it from E1, so push it now (else dithering keeps the pre-load
       * setting until the game's next E1). */
-@@ -8453,6 +10472,10 @@
+@@ -8453,6 +10485,10 @@
      WsSceneHold s_ws_scene_hold;
      uint32_t s_ws_fmv_frame_cache;
      int s_ws_fmv_cached;
@@ -3832,7 +3845,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  } GpuPassPresentationState;
  static GpuPassPresentationState s_pass_presentation;
  
-@@ -8524,6 +10547,13 @@
+@@ -8524,6 +10560,13 @@
      PASS_VALUE(s_ws_scene_hold);
      PASS_VALUE(s_ws_fmv_frame_cache);
      PASS_VALUE(s_ws_fmv_cached);
@@ -3846,7 +3859,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
  #undef PASS_VALUE
  }
  
-@@ -8573,6 +10603,7 @@
+@@ -8573,6 +10616,7 @@
      /* Target sync may classify the scene before render_pass.c restores RAM.
       * Do not retain history learned from the synthetic draw or that query. */
      gpu_pass_scene_transfer(1);
@@ -3854,7 +3867,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..144bd17a419a530da1ea53489b72720a
      s_pass_regs_len = 0;
  }
  
-@@ -8590,5 +10621,10 @@
+@@ -8590,5 +10634,10 @@
      return h;
  }
  

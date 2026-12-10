@@ -3,6 +3,7 @@
 
 #include "gpu_temporal_match.h"
 #include "gpu_temporal_sprite.h"
+#include "gte_pose.h"
 #include <string.h>
 
 /* A supplemental command can follow the screen overlay without extending the ordinary world's draw order. */
@@ -35,6 +36,7 @@ typedef struct GpuTemporalMeshStats {
     int departed_faces;
     int welded_corners;
     int twin_faces;
+    int camera_pose;
 } GpuTemporalMeshStats;
 
 #define GPU_TEMPORAL_MESH_VOTE_EPSILON (1.0 / 64.0)
@@ -50,8 +52,9 @@ typedef struct GpuTemporalMeshNode {
 typedef struct GpuTemporalMeshWorkspace {
     GpuTemporalMeshNode *nodes;
     int node_capacity;
-    GpuTemporalBuffer arrays, pair_tables, reverse_index;
+    GpuTemporalBuffer arrays, pair_tables, reverse_index, world_pairs, source_matches;
     GpuTemporalBuffer camera_samples, face_tables[2], corner_table, point_groups;
+    GpuTemporalBuffer sprite_cards, sprite_candidates;
 } GpuTemporalMeshWorkspace;
 
 static inline void gpu_temporal_mesh_workspace_release(GpuTemporalMeshWorkspace *work) {
@@ -59,11 +62,15 @@ static inline void gpu_temporal_mesh_workspace_release(GpuTemporalMeshWorkspace 
     free(work->arrays.data);
     free(work->pair_tables.data);
     free(work->reverse_index.data);
+    free(work->world_pairs.data);
+    free(work->source_matches.data);
     free(work->camera_samples.data);
     free(work->face_tables[0].data);
     free(work->face_tables[1].data);
     free(work->corner_table.data);
     free(work->point_groups.data);
+    free(work->sprite_cards.data);
+    free(work->sprite_candidates.data);
     memset(work, 0, sizeof(*work));
 }
 
@@ -90,8 +97,87 @@ typedef struct GpuTemporalCamera {
     int samples, inliers;
     int shift[3]; /* camera step in level units, see gpu_temporal_mesh_pairs */
     double scale; /* previous depth / current depth = denominator * scale */
-    int stationary;
+    int stationary, pose_exact, pose_seed;
 } GpuTemporalCamera;
+
+typedef struct GpuTemporalViewPose {
+    GteCameraPose pose;
+    double centre_x, centre_y, focal_x, focal_y, sine, cosine;
+    int full_yaw;
+} GpuTemporalViewPose;
+
+static inline int gpu_temporal_inverse3(const double a[3][3], double inverse[3][3]) {
+    const double det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) -
+                       a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+                       a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if (!(fabs(det) > 1e-9)) return 0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            const int r0 = (j + 1) % 3, r1 = (j + 2) % 3, c0 = (i + 1) % 3, c1 = (i + 2) % 3;
+            inverse[i][j] = (a[r0][c0] * a[r1][c1] - a[r0][c1] * a[r1][c0]) / det;
+        }
+    return 1;
+}
+
+static inline int gpu_temporal_view_matrix(const GpuTemporalViewPose *view, double rotation[3][3], double translation[3]) {
+    if (!view || !view->pose.sequence || !view->full_yaw || view->pose.squash_num <= 0 || view->pose.squash_den <= 0 ||
+        view->focal_x <= 1.0 || view->focal_y <= 1.0 || !isfinite(view->centre_x + view->centre_y + view->focal_x + view->focal_y) ||
+        fabs(view->sine * view->sine + view->cosine * view->cosine - 1.0) > 0.001 ||
+        fabs((double)view->pose.focal * view->pose.squash_num / view->pose.squash_den - view->focal_x) > 0.1 ||
+        fabs((double)view->pose.focal - view->focal_y) > 0.1 ||
+        fabs((double)view->pose.centre_y16 / 65536.0 - view->centre_y) > 0.1) return 0;
+    const int16_t *r = view->pose.rotation;
+    const int32_t *t = view->pose.translation;
+    for (int column = 0; column < 3; ++column) {
+        rotation[0][column] = (view->cosine * r[column] + view->sine * r[6 + column]) / 4096.0;
+        rotation[1][column] = r[3 + column] / 4096.0;
+        rotation[2][column] = (view->cosine * r[6 + column] - view->sine * r[column]) / 4096.0;
+    }
+    translation[0] = view->cosine * t[0] + view->sine * t[2];
+    translation[1] = t[1];
+    translation[2] = view->cosine * t[2] - view->sine * t[0];
+    return 1;
+}
+
+/* The exact model twins give the translation between the two GTE input coordinate systems. */
+static inline int gpu_temporal_camera_from_views(const GpuTemporalViewPose *before, const GpuTemporalViewPose *now,
+                                                  const int shift[3], GpuTemporalCamera *camera) {
+    double previous[3][3], current[3][3], inverse[3][3], old_translation[3], new_translation[3];
+    double relative[3][3], coefficients[3][4];
+    if (!gpu_temporal_view_matrix(before, previous, old_translation) ||
+        !gpu_temporal_view_matrix(now, current, new_translation) || !gpu_temporal_inverse3(current, inverse)) return 0;
+    const double basis[3][3] = {{320.0 / now->focal_x, 0.0, (160.0 - now->centre_x) / now->focal_x},
+                               {0.0, 240.0 / now->focal_y, (120.0 - now->centre_y) / now->focal_y},
+                               {0.0, 0.0, 1.0}};
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            relative[row][column] = 0.0;
+            for (int axis = 0; axis < 3; ++axis) relative[row][column] += previous[row][axis] * inverse[axis][column];
+        }
+        double delta = old_translation[row];
+        for (int axis = 0; axis < 3; ++axis)
+            delta += previous[row][axis] * shift[axis] - relative[row][axis] * new_translation[axis];
+        for (int column = 0; column < 3; ++column) {
+            coefficients[row][column] = 0.0;
+            for (int axis = 0; axis < 3; ++axis) coefficients[row][column] += relative[row][axis] * basis[axis][column];
+        }
+        coefficients[row][3] = delta / 256.0;
+    }
+    const double scale = coefficients[2][2];
+    if (!(scale > 0.1 && scale < 10.0)) return 0;
+    memset(camera, 0, sizeof(*camera));
+    for (int column = 0; column < 4; ++column) {
+        camera->m[column] = (before->focal_x * coefficients[0][column] + before->centre_x * coefficients[2][column]) / scale;
+        camera->m[4 + column] = (before->focal_y * coefficients[1][column] + before->centre_y * coefficients[2][column]) / scale;
+    }
+    camera->m[8] = coefficients[2][0] / scale;
+    camera->m[9] = coefficients[2][1] / scale;
+    camera->m[10] = coefficients[2][3] / scale;
+    camera->scale = scale;
+    for (int term = 0; term < GPU_TEMPORAL_CAMERA_TERMS; ++term)
+        if (!isfinite(camera->m[term])) return 0;
+    return 1;
+}
 
 /* Zero is the view axis, so the denominator stays positive up to a right-angle turn (from the corner it changed sign at 37 degrees). */
 static inline double gpu_temporal_camera_u(float x) { return ((double)x - 160.0) / 320.0; }
@@ -145,15 +231,7 @@ static inline int gpu_temporal_camera_invert(const GpuTemporalCamera *camera,
     const double t[3] = {(m[3] - 160.0 * m[10]) / 320.0, (m[7] - 120.0 * m[10]) / 240.0, m[10]};
     const double pixels[3] = {320.0, 240.0, 0.0}, centre[3] = {160.0, 120.0, 1.0};
     double b[3][3], shift[3], row[3][4];
-    const double det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) -
-                       a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
-                       a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if (!(fabs(det) > 1e-9) || !(camera->scale > 0.0)) return 0;
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) {
-            const int r0 = (j + 1) % 3, r1 = (j + 2) % 3, c0 = (i + 1) % 3, c1 = (i + 2) % 3;
-            b[i][j] = (a[r0][c0] * a[r1][c1] - a[r0][c1] * a[r1][c0]) / det;
-        }
+    if (!(camera->scale > 0.0) || !gpu_temporal_inverse3(a, b)) return 0;
     if (!(fabs(b[2][2]) > 1e-9)) return 0;
     for (int i = 0; i < 3; ++i)
         shift[i] = -camera->scale * (b[i][0] * t[0] + b[i][1] * t[1] + b[i][2] * t[2]);
@@ -214,7 +292,8 @@ typedef struct GpuTemporalCameraSamples {
 static inline int gpu_temporal_camera_pair_valid(const GpuTemporalTriangle *before,
                                                  const GpuTemporalTriangle *now) {
     double area_before, area_now, ratio;
-    if (!gpu_temporal_valid(before, NULL, NULL) || !gpu_temporal_valid(now, NULL, NULL)) return 0;
+    if (!gpu_temporal_valid(before, NULL, NULL) || !gpu_temporal_valid(now, NULL, NULL) ||
+        !gpu_temporal_same_actor(before,now)) return 0;
     area_before = gpu_temporal_area(before);
     area_now = gpu_temporal_area(now);
     if ((area_before < 0.0) != (area_now < 0.0)) return 0;
@@ -417,6 +496,11 @@ static inline int gpu_temporal_camera_search(const GpuTemporalCameraSamples *sam
         best_count = gpu_temporal_camera_count(best, samples, voters, 1.0, -1);
     }
     if (gpu_temporal_camera_refit(NULL, 0.0, samples, voters, trial, NULL)) {
+        if (voters == count && gpu_temporal_camera_count(trial, samples, count, GPU_TEMPORAL_CAMERA_TOLERANCE, count - 1) == count) {
+            memcpy(camera->m, trial, sizeof(camera->m));
+            camera->inliers = count;
+            return 1;
+        }
         agreeing = gpu_temporal_camera_count(trial, samples, voters, 1.0, best_count);
         if (agreeing > best_count) { best_count = agreeing; memcpy(best, trial, sizeof(best)); }
     }
@@ -462,7 +546,8 @@ static inline int gpu_temporal_camera_fit(
         const GpuTemporalTriangle *prev, int prev_n,
         const GpuTemporalTriangle *curr, int curr_n, const int *pairs,
         const int *trusted, const GpuTemporalCamera *prior,
-        GpuTemporalCamera *camera, GpuTemporalBuffer *scratch, int known_stationary) {
+        GpuTemporalCamera *camera, GpuTemporalBuffer *scratch, int known_stationary,
+        const GpuTemporalCamera *pose_hint, const int shift[3]) {
     GpuTemporalCameraSamples samples;
     double *store;
     const size_t room = (size_t)(curr_n > 0 ? curr_n : 0) * 3;
@@ -515,6 +600,49 @@ static inline int gpu_temporal_camera_fit(
             }
             memset(camera->m, 0, sizeof camera->m);
             camera->inliers = 0;
+        }
+    }
+    if (pose_hint && voters >= GPU_TEMPORAL_CAMERA_TRUSTED_CORNERS &&
+        gpu_temporal_camera_count(pose_hint->m, &samples, voters, 1.0, voters - 1) == voters) {
+        if (gpu_temporal_camera_count(pose_hint->m, &samples, count, 0.125, count - 1) == count) {
+            int confirmed = 0, depths_agree = 1;
+            for (int triangle = 0; triangle < curr_n && depths_agree; ++triangle) {
+                const int previous = pairs[triangle];
+                if (!trusted || trusted[triangle] != 1 || previous < 0 || previous >= prev_n ||
+                    !prev[previous].modelled || !curr[triangle].modelled) continue;
+                int exact = 1;
+                for (int vertex = 0; vertex < 3; ++vertex)
+                    for (int axis = 0; axis < 3; ++axis)
+                        exact &= prev[previous].model[vertex][axis] == curr[triangle].model[vertex][axis] + shift[axis];
+                if (!exact) continue;
+                for (int vertex = 0; vertex < 3; ++vertex) {
+                    const float depth = curr[triangle].depth[vertex], prior_depth = prev[previous].depth[vertex];
+                    if (!gpu_temporal_mesh_known_depth(depth) || !gpu_temporal_mesh_known_depth(prior_depth)) continue;
+                    double x, y, weight;
+                    if (!gpu_temporal_camera_project_h(pose_hint, curr[triangle].x[vertex], curr[triangle].y[vertex], depth,
+                                                       &x, &y, &weight) || weight <= 0.0 ||
+                        fabs(depth * weight - prior_depth) > 2.0 + 0.0001 * prior_depth) {
+                        depths_agree = 0;
+                        break;
+                    }
+                    ++confirmed;
+                }
+            }
+            if (depths_agree && confirmed >= GPU_TEMPORAL_CAMERA_MIN_INLIERS) {
+                *camera = *pose_hint;
+                camera->samples = camera->inliers = count;
+                camera->pose_exact = 1;
+                return 1;
+            }
+        }
+        /* A pose that explains all trusted corners permits a single full-sample refit, without searching hypotheses. */
+        double solved[GPU_TEMPORAL_CAMERA_TERMS];
+        if (gpu_temporal_camera_refit(NULL, 0.0, &samples, count, solved, NULL) &&
+            gpu_temporal_camera_count(solved, &samples, count, GPU_TEMPORAL_CAMERA_TOLERANCE, count - 1) == count) {
+            memcpy(camera->m, solved, sizeof camera->m);
+            camera->samples = camera->inliers = count;
+            camera->pose_seed = 1;
+            return 1;
         }
     }
     if (voters < GPU_TEMPORAL_CAMERA_TRUSTED_CORNERS) voters = count;
@@ -605,15 +733,30 @@ typedef struct GpuTemporalTwinEntry {
     int index, count, claim, spent;
 } GpuTemporalTwinEntry;
 
-static inline uint64_t gpu_temporal_twin_key(const GpuTemporalTriangle *triangle, const int *shift) {
+/* An ordered triangle's shape and material are invariant under a translation of its GTE input origin. */
+static inline uint64_t gpu_temporal_twin_shape(const GpuTemporalTriangle *triangle) {
+    if (triangle->model_shape) return triangle->model_shape;
     uint64_t key = triangle->material ^ UINT64_C(0x9E3779B97F4A7C15);
-    for (int vertex = 0; vertex < 3; ++vertex)
+    for (int vertex = 1; vertex < 3; ++vertex)
         for (int axis = 0; axis < 3; ++axis) {
-            key ^= (uint64_t)(uint32_t)(triangle->model[vertex][axis] + shift[axis]);
+            key ^= (uint64_t)(uint32_t)(triangle->model[vertex][axis] - triangle->model[0][axis]);
             key *= UINT64_C(0x100000001B3);
             key ^= key >> 29;
         }
     return key ? key : 1;
+}
+
+static inline uint64_t gpu_temporal_twin_key_at(uint64_t key, const int16_t anchor[3], const int *shift) {
+    for (int axis = 0; axis < 3; ++axis) {
+        key ^= (uint64_t)(uint32_t)(anchor[axis] + shift[axis]);
+        key *= UINT64_C(0x100000001B3);
+        key ^= key >> 29;
+    }
+    return key ? key : 1;
+}
+
+static inline uint64_t gpu_temporal_twin_key(const GpuTemporalTriangle *triangle, const int *shift) {
+    return gpu_temporal_twin_key_at(gpu_temporal_twin_shape(triangle), triangle->model[0], shift);
 }
 
 static inline int gpu_temporal_twin_same(const GpuTemporalTriangle *before,
@@ -630,6 +773,69 @@ static inline GpuTemporalTwinEntry *gpu_temporal_twin_find(GpuTemporalTwinEntry 
     unsigned slot = (unsigned)(key ^ (key >> 32)) & mask;
     while (table[slot].key && table[slot].key != key) slot = (slot + 1) & mask;
     return &table[slot];
+}
+
+static inline uint64_t gpu_temporal_world_key(const GpuTemporalTriangle *triangle) {
+    uint64_t key = gpu_temporal_twin_shape(triangle) ^ triangle->world_anchor;
+    key ^= key >> 30; key *= UINT64_C(0xbf58476d1ce4e5b9); key ^= key >> 27;
+    return key ? key : 1;
+}
+
+static inline int gpu_temporal_world_same(const GpuTemporalTriangle *before, const GpuTemporalTriangle *now) {
+    if (!now->world_anchor || before->world_anchor != now->world_anchor) return 0;
+    int shift[3];
+    for (int axis = 0; axis < 3; ++axis) shift[axis] = before->model[0][axis] - now->model[0][axis];
+    return gpu_temporal_twin_same(before, now, shift);
+}
+
+/* Exact world corners and ordered source edges identify a face before any screen-space search. */
+static inline int gpu_temporal_world_pairs_indexed(const GpuTemporalTriangle *prev, int prev_n,
+                                            const GpuTemporalTriangle *curr, int curr_n, int *matches,
+                                            GpuTemporalBuffer *storage, const GpuTemporalIndex *previous_index,
+                                            const GpuTemporalIndex *current_index) {
+    if (!matches || curr_n <= 0 || curr_n > GPU_TEMPORAL_MAX_TRIANGLES) return 0;
+    for (int triangle = 0; triangle < curr_n; ++triangle) matches[triangle] = -1;
+    if (!prev || !curr || prev_n <= 0 || prev_n > GPU_TEMPORAL_MAX_TRIANGLES) return 0;
+    unsigned capacity = 1;
+    while (capacity < (unsigned)prev_n * 2u) capacity <<= 1;
+    const size_t bytes = (size_t)capacity * sizeof(GpuTemporalTwinEntry);
+    GpuTemporalTwinEntry *table = (GpuTemporalTwinEntry *)gpu_temporal_reserve(storage, bytes);
+    if (!table) return 0;
+    memset(table, 0, bytes);
+    const unsigned mask = capacity - 1u;
+    for (int triangle = 0; triangle < prev_n; ++triangle) {
+        const GpuTemporalTriangle *face = &prev[triangle];
+        if (!face->world_anchor || !face->world || !face->modelled ||
+            (previous_index ? previous_index->cell_x[triangle]==INT_MIN : !gpu_temporal_valid(face, NULL, NULL))) continue;
+        const uint64_t key = gpu_temporal_world_key(face);
+        GpuTemporalTwinEntry *entry = gpu_temporal_twin_find(table, mask, key);
+        if (!entry->key) { entry->key = key; entry->index = triangle; }
+        ++entry->count;
+    }
+    int found = 0;
+    for (int triangle = 0; triangle < curr_n; ++triangle) {
+        const GpuTemporalTriangle *face = &curr[triangle];
+        if (!face->world_anchor || !face->world || !face->modelled ||
+            (current_index ? current_index->cell_x[triangle]==INT_MIN : !gpu_temporal_valid(face, NULL, NULL))) continue;
+        GpuTemporalTwinEntry *entry = gpu_temporal_twin_find(table, mask, gpu_temporal_world_key(face));
+        if (entry->count != 1 || !gpu_temporal_world_same(&prev[entry->index], face)) continue;
+        if (!entry->claim) {
+            entry->claim = triangle + 1;
+            matches[triangle] = entry->index;
+            ++found;
+        } else if (entry->claim > 0) {
+            matches[entry->claim - 1] = -1;
+            entry->claim = -1;
+            --found;
+        }
+    }
+    return found;
+}
+
+static inline int gpu_temporal_world_pairs(const GpuTemporalTriangle *prev, int prev_n,
+                                           const GpuTemporalTriangle *curr, int curr_n, int *matches,
+                                           GpuTemporalBuffer *storage) {
+    return gpu_temporal_world_pairs_indexed(prev,prev_n,curr,curr_n,matches,storage,NULL,NULL);
 }
 
 static inline void gpu_temporal_twin_index(GpuTemporalTwinEntry *faces, unsigned mask,
@@ -653,14 +859,25 @@ static inline void gpu_temporal_twin_index(GpuTemporalTwinEntry *faces, unsigned
 static inline int gpu_temporal_twin_count(GpuTemporalTwinEntry *table, unsigned mask,
                                           const GpuTemporalTriangle *prev,
                                           const GpuTemporalTriangle *curr, int curr_n,
-                                          const int *shift, const int *taken, int *slots, int pass) {
+                                          const int *shift, const int *taken, int *slots, int pass,
+                                          const uint64_t *shapes, const int *source_pairs) {
     const int claim = 2 * pass;
     int found = 0;
     for (int triangle = 0; triangle < curr_n; ++triangle) {
         if (slots) slots[triangle] = -1;
-        if (!curr[triangle].world || !curr[triangle].modelled) continue;
+        if (source_pairs && source_pairs[triangle] >= 0) {
+            const GpuTemporalTriangle *before = &prev[source_pairs[triangle]];
+            int agrees = 1;
+            for (int axis = 0; axis < 3; ++axis)
+                agrees &= before->model[0][axis] == curr[triangle].model[0][axis] + shift[axis];
+            found += agrees;
+            continue;
+        }
+        if (shapes ? !shapes[triangle] : (!curr[triangle].world || !curr[triangle].modelled)) continue;
         if (taken && taken[triangle] >= 0) continue;
-        GpuTemporalTwinEntry *entry = gpu_temporal_twin_find(table, mask, gpu_temporal_twin_key(&curr[triangle], shift));
+        const uint64_t key = shapes ? gpu_temporal_twin_key_at(shapes[triangle], curr[triangle].model[0], shift) :
+                                     gpu_temporal_twin_key(&curr[triangle], shift);
+        GpuTemporalTwinEntry *entry = gpu_temporal_twin_find(table, mask, key);
         if (entry->count != 1 || entry->spent ||
             !gpu_temporal_twin_same(&prev[entry->index], &curr[triangle], shift)) continue;
         if (entry->claim < claim) {
@@ -729,6 +946,7 @@ static inline int gpu_temporal_fog_twins(GpuTemporalTwinEntry *faces, unsigned m
     for (size_t index = 0; index < total; ++index) {
         model[index].world = model[index].world && model[index].modelled && model[index].model_material != 0;
         model[index].material = model[index].model_material;
+        model[index].model_shape = 0;
     }
     for (int triangle = 0; triangle < curr_n; ++triangle) {
         if (pairs[triangle] < 0) continue;
@@ -737,7 +955,7 @@ static inline int gpu_temporal_fog_twins(GpuTemporalTwinEntry *faces, unsigned m
     }
     memset(faces, 0, ((size_t)mask + 1u) * sizeof(*faces));
     gpu_temporal_twin_index(faces, mask, model, prev_n);
-    gpu_temporal_twin_count(faces, mask, model, now, curr_n, camera_shift, NULL, slots, 1);
+    gpu_temporal_twin_count(faces, mask, model, now, curr_n, camera_shift, NULL, slots, 1, NULL, NULL);
     for (int triangle = 0; triangle < curr_n; ++triangle) {
         if (slots[triangle] < 0) continue;
         const GpuTemporalTriangle *before = &prev[faces[slots[triangle]].index];
@@ -763,26 +981,57 @@ static inline int gpu_temporal_fog_twins(GpuTemporalTwinEntry *faces, unsigned m
 static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle *prev, int prev_n,
                                           const GpuTemporalTriangle *curr, int curr_n,
                                           const int *matches, int *pairs, int *trusted,
-                                          int *shift, const int *fog_shift, GpuTemporalBuffer *storage) {
+                                          int *shift, const int *fog_shift, GpuTemporalBuffer *storage,
+                                          const int *source_pairs) {
     typedef struct { uint64_t material; int before, now, index, used; } Entry;
     static const int zero[3] = {0, 0, 0};
     Entry *table;
     GpuTemporalTwinEntry *faces;
     GpuTemporalTwinCandidate candidates[GPU_TEMPORAL_TWIN_CANDIDATES];
     int candidate_count = 0, best_twins = 0, best_shift[3] = {0, 0, 0}, claim_pass = 0;
+    int modelled_before = 0, modelled_now = 0;
+    int source_shift[3] = {0, 0, 0}, source_count = 0, source_mixed = 0;
     unsigned mask = 1, face_mask = 1;
     for (int triangle = 0; triangle < curr_n; ++triangle) {
-        pairs[triangle] = matches[triangle];
-        trusted[triangle] = 0;
+        const int confirmed = source_pairs && source_pairs[triangle] >= 0;
+        pairs[triangle] = confirmed ? source_pairs[triangle] : matches[triangle];
+        trusted[triangle] = confirmed;
+        const int previous = pairs[triangle];
+        if (confirmed) {
+            int step[3];
+            for (int axis = 0; axis < 3; ++axis) step[axis] = prev[previous].model[0][axis] - curr[triangle].model[0][axis];
+            if (!source_count) memcpy(source_shift, step, sizeof step);
+            else source_mixed |= memcmp(source_shift, step, sizeof step) != 0;
+            ++source_count;
+        }
     }
     while (mask < (unsigned)(prev_n + curr_n) * 2u) mask <<= 1;
     while (face_mask < (unsigned)prev_n * 2u) face_mask <<= 1;
     const size_t table_bytes = (size_t)mask * sizeof(*table);
-    const size_t bytes = table_bytes + (size_t)face_mask * sizeof(*faces);
+    const size_t face_bytes = (size_t)face_mask * sizeof(*faces);
+    const size_t bytes = table_bytes + face_bytes + (size_t)curr_n * (sizeof(uint64_t) + 2 * sizeof(int)) +
+                         (source_pairs ? (size_t)prev_n : 0);
     table = (Entry *)gpu_temporal_reserve(storage, bytes);
     if (!table) return 0;
-    memset(table, 0, bytes);
+    memset(table, 0, table_bytes + face_bytes);
     faces = (GpuTemporalTwinEntry *)((char *)table + table_bytes);
+    uint64_t *shapes = (uint64_t *)((char *)faces + face_bytes);
+    int *world_slots = (int *)(shapes + curr_n), *object_slots = world_slots + curr_n;
+    uint8_t *reserved = source_pairs ? (uint8_t *)(object_slots + curr_n) : NULL;
+    if (reserved) {
+        memset(reserved, 0, (size_t)prev_n);
+        for (int triangle = 0; triangle < curr_n; ++triangle)
+            if (source_pairs[triangle] >= 0) reserved[source_pairs[triangle]] = 1;
+        for (int triangle = 0; triangle < curr_n; ++triangle)
+            if (source_pairs[triangle] < 0 && pairs[triangle] >= 0 && pairs[triangle] < prev_n && reserved[pairs[triangle]])
+                pairs[triangle] = -1;
+    }
+    for (int triangle = 0; triangle < prev_n; ++triangle)
+        modelled_before += prev[triangle].world && prev[triangle].modelled;
+    for (int triangle = 0; triangle < curr_n; ++triangle) {
+        shapes[triangle] = curr[triangle].world && curr[triangle].modelled ? gpu_temporal_twin_shape(&curr[triangle]) : 0;
+        modelled_now += shapes[triangle] != 0;
+    }
     --mask;
     --face_mask;
     for (int pass = 0; pass < 3; ++pass) {
@@ -797,7 +1046,9 @@ static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle
             while (table[slot].used && table[slot].material != list[triangle].material)
                 slot = (slot + 1) & mask;
             if (pass == 2) {
-                if (table[slot].before == 1 && table[slot].now == 1) {
+                if (table[slot].before == 1 && table[slot].now == 1 &&
+                    (!source_pairs || source_pairs[triangle] < 0) && (!reserved || !reserved[table[slot].index]) &&
+                    gpu_temporal_same_actor(&prev[table[slot].index], &curr[triangle])) {
                     pairs[triangle] = table[slot].index;
                     trusted[triangle] = 1;
                 }
@@ -811,7 +1062,50 @@ static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle
     }
 
     gpu_temporal_twin_index(faces, face_mask, prev, prev_n);
+    if (reserved) for (int previous = 0; previous < prev_n; ++previous)
+        if (reserved[previous])
+            gpu_temporal_twin_find(faces, face_mask, gpu_temporal_twin_key(&prev[previous], zero))->spent = 1;
     candidate_count = gpu_temporal_twin_candidates(prev, prev_n, curr, curr_n, pairs, candidates);
+    /* A unique source shape gives an exact proposed offset even when repeated textures defeated screen matching. */
+    if (!candidate_count && modelled_before && modelled_now) {
+        memset(table, 0, table_bytes);
+        for (int pass = 0; pass < 2; ++pass) {
+            const GpuTemporalTriangle *list = pass == 0 ? prev : curr;
+            const int count = pass == 0 ? prev_n : curr_n;
+            for (int triangle = 0; triangle < count; ++triangle) {
+                if (!list[triangle].world || !list[triangle].modelled) continue;
+                const uint64_t shape = pass == 0 ? gpu_temporal_twin_shape(&list[triangle]) : shapes[triangle];
+                unsigned slot = (unsigned)(shape ^ (shape >> 32)) & mask;
+                while (table[slot].used && table[slot].material != shape) slot = (slot + 1) & mask;
+                table[slot].used = 1; table[slot].material = shape;
+                if (pass == 0) { ++table[slot].before; table[slot].index = triangle; }
+                else ++table[slot].now;
+            }
+        }
+        for (int triangle = 0; triangle < curr_n; ++triangle) {
+            const uint64_t shape = shapes[triangle];
+            if (!shape) continue;
+            unsigned slot = (unsigned)(shape ^ (shape >> 32)) & mask;
+            while (table[slot].used && table[slot].material != shape) slot = (slot + 1) & mask;
+            if (table[slot].before != 1 || table[slot].now != 1) continue;
+            const int previous = table[slot].index;
+            int proposed[3], known = -1;
+            for (int axis = 0; axis < 3; ++axis) proposed[axis] = prev[previous].model[0][axis] - curr[triangle].model[0][axis];
+            if (!gpu_temporal_twin_same(&prev[previous], &curr[triangle], proposed)) continue;
+            for (int index = 0; index < candidate_count && known < 0; ++index)
+                if (!memcmp(candidates[index].shift, proposed, sizeof proposed)) known = index;
+            if (known < 0 && candidate_count < GPU_TEMPORAL_TWIN_CANDIDATES) {
+                known = candidate_count++;
+                memcpy(candidates[known].shift, proposed, sizeof proposed);
+                candidates[known].votes = 0;
+            }
+            if (known >= 0) ++candidates[known].votes;
+        }
+        int strongest = 0;
+        for (int index = 0; index < candidate_count; ++index)
+            if (candidates[index].votes > strongest) strongest = candidates[index].votes;
+        if (strongest < GPU_TEMPORAL_TWIN_MINIMUM) candidate_count = 0;
+    }
     /* No pair proposed a shift (fast turn, repeated textures): ask a few faces against each look-alike. */
     for (int triangle = 0, asked = 0; !candidate_count && triangle < curr_n && asked < 8; ++triangle) {
         if (!curr[triangle].world || !curr[triangle].modelled) continue;
@@ -830,7 +1124,13 @@ static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle
             candidates[candidate_count++].votes = 1;
         }
     }
-    for (int trial = -2; trial < GPU_TEMPORAL_TWIN_TRIALS; ++trial) {
+    const int source_seed = source_count >= GPU_TEMPORAL_TWIN_MINIMUM && !source_mixed;
+    if (source_seed) {
+        best_twins = gpu_temporal_twin_count(faces, face_mask, prev, curr, curr_n, source_shift, NULL, NULL, ++claim_pass, shapes, source_pairs);
+        memcpy(best_shift, source_shift, sizeof best_shift);
+    }
+    const int max_twins = modelled_before < modelled_now ? modelled_before : modelled_now;
+    for (int trial = -2; trial < GPU_TEMPORAL_TWIN_TRIALS && best_twins < max_twins; ++trial) {
         const int *proposed = zero;
         int twins;
         if (trial == -1) proposed = shift;
@@ -844,16 +1144,16 @@ static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle
             proposed = candidates[top].shift;
         }
         if ((trial > -2 && !memcmp(proposed, zero, sizeof(zero))) ||
-            (trial >= 0 && !memcmp(proposed, shift, sizeof(zero)))) continue;
-        twins = gpu_temporal_twin_count(faces, face_mask, prev, curr, curr_n, proposed, NULL, NULL, ++claim_pass);
+            (trial >= 0 && !memcmp(proposed, shift, sizeof(zero))) ||
+            (source_seed && !memcmp(proposed, source_shift, sizeof(zero)))) continue;
+        twins = gpu_temporal_twin_count(faces, face_mask, prev, curr, curr_n, proposed, NULL, NULL, ++claim_pass, shapes, source_pairs);
         if (twins > best_twins) { best_twins = twins; memcpy(best_shift, proposed, sizeof(best_shift)); }
     }
     if (best_twins >= GPU_TEMPORAL_TWIN_MINIMUM) {
-        int *world_slots = (int *)malloc((size_t)curr_n * 2 * sizeof(*world_slots));
-        if (world_slots) {
-            int *object_slots = world_slots + curr_n;
-            gpu_temporal_twin_count(faces, face_mask, prev, curr, curr_n, best_shift, NULL, world_slots, ++claim_pass);
+        {
+            gpu_temporal_twin_count(faces, face_mask, prev, curr, curr_n, best_shift, NULL, world_slots, ++claim_pass, shapes, source_pairs);
             for (int triangle = 0; triangle < curr_n; ++triangle) {
+                if (source_pairs && source_pairs[triangle] >= 0) continue;
                 if (curr[triangle].modelled) pairs[triangle] = -1, trusted[triangle] = 0;
                 if (world_slots[triangle] < 0) continue;
                 GpuTemporalTwinEntry *entry = &faces[world_slots[triangle]];
@@ -877,7 +1177,7 @@ static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle
                         near_camera &= rides || abs(proposed[axis] - best_shift[axis]) <= GPU_TEMPORAL_TWIN_OBJECT_REACH;
                     if (!near_camera || !memcmp(proposed, best_shift, sizeof(best_shift)) ||
                         gpu_temporal_twin_count(faces, face_mask, prev, curr, curr_n, proposed, pairs,
-                                                object_slots, ++claim_pass) <
+                                                object_slots, ++claim_pass, shapes, NULL) <
                             GPU_TEMPORAL_TWIN_OBJECT_MINIMUM) continue;
                     for (int triangle = 0; triangle < curr_n; ++triangle) {
                         if (object_slots[triangle] < 0) continue;
@@ -888,7 +1188,6 @@ static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle
                     }
                 }
             }
-            free(world_slots);
         }
         memcpy(shift, best_shift, sizeof(best_shift));
     } else {
@@ -905,7 +1204,7 @@ static inline int gpu_temporal_mesh_pairs(const GpuTemporalTriangle *prev, int p
         int *shift, const int *fog_shift) {
     GpuTemporalBuffer storage = {0};
     int twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted,
-                                                      shift, fog_shift, &storage);
+                                                      shift, fog_shift, &storage, NULL);
     free(storage.data);
     return twins;
 }
@@ -946,6 +1245,26 @@ typedef struct GpuTemporalSpritePair {
     int now, was;
 } GpuTemporalSpritePair;
 
+typedef struct GpuTemporalSpriteCard {
+    int first, actor;
+    double centre_x, centre_y;
+} GpuTemporalSpriteCard;
+
+static inline int gpu_temporal_compare_sprite_card(const void *left, const void *right) {
+    const GpuTemporalSpriteCard *a = (const GpuTemporalSpriteCard *)left, *b = (const GpuTemporalSpriteCard *)right;
+    return a->actor != b->actor ? (a->actor < b->actor ? -1 : 1) : a->first - b->first;
+}
+
+static inline int gpu_temporal_sprite_card_start(const GpuTemporalSpriteCard *cards, int count, int actor) {
+    int low = 0, high = count;
+    while (low < high) {
+        const int middle = low + (high - low) / 2;
+        if (cards[middle].actor < actor) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
 enum { GPU_TEMPORAL_POSE_MOTION = 4 };
 
 static inline int gpu_temporal_compare_sprite_pair(const void *left, const void *right) {
@@ -956,41 +1275,53 @@ static inline int gpu_temporal_compare_sprite_pair(const void *left, const void 
 
 /* Billboards are paired by place, not picture: pictures change per animation frame and look-alikes stand side by side.
  * Nearest pairs first, within its own size of where the camera puts the centre and at a like depth. */
-static inline void gpu_temporal_mesh_pair_sprites(
+static inline void gpu_temporal_mesh_pair_sprites_with_storage(
         const GpuTemporalTriangle *prev, int prev_n,
         const GpuTemporalTriangle *curr, int curr_n,
-        const GpuTemporalCamera *camera, int *pairs, int *trusted, int *reverse, GpuTemporalTriangle *from) {
-    GpuTemporalSpritePair *candidates;
-    size_t before = 0, now_count = 0;
-    int count = 0;
+        const GpuTemporalCamera *camera, int *pairs, int *trusted, int *reverse, GpuTemporalTriangle *from,
+        GpuTemporalBuffer *card_buffer, GpuTemporalBuffer *candidate_buffer) {
+    GpuTemporalSpritePair *candidates = NULL;
+    int before = 0, count = 0, card_count = 0;
     for (int triangle = 0; triangle < prev_n; ++triangle) before += prev[triangle].sprite != 0;
-    for (int triangle = 0; triangle < curr_n; ++triangle) now_count += curr[triangle].sprite != 0;
-    if (!before || !now_count) return;
-    candidates = (GpuTemporalSpritePair *)malloc(before * now_count * sizeof(*candidates));
-    if (!candidates) return;
+    if (!before) return;
+    GpuTemporalSpriteCard *cards = (GpuTemporalSpriteCard *)gpu_temporal_reserve(card_buffer, (size_t)before * sizeof(*cards));
+    if (!cards) return;
+    for (int triangle = 0; triangle < prev_n; ++triangle) {
+        GpuTemporalSpriteBox box;
+        if (!gpu_temporal_sprite_box(prev, prev_n, triangle, &box)) continue;
+        const GpuTemporalSpriteCard card = {triangle, prev[triangle].sprite & ~GPU_TEMPORAL_SPRITE_KEEP_ART,
+            (box.left + box.right) * 0.5, (box.top + box.bottom) * 0.5};
+        cards[card_count++] = card;
+    }
+    if (!card_count) return;
+    qsort(cards, (size_t)card_count, sizeof(*cards), gpu_temporal_compare_sprite_card);
     for (int triangle = 0; triangle < curr_n; ++triangle) {
-        GpuTemporalSpriteBox now, was;
+        GpuTemporalSpriteBox now;
         double px = 0.0, py = 0.0, reach;
         if (!gpu_temporal_sprite_box(curr, curr_n, triangle, &now) ||
             !gpu_temporal_camera_project(camera, (float)((now.left + now.right) * 0.5),
                                          (float)((now.top + now.bottom) * 0.5), curr[triangle].depth[0],
                                          &px, &py)) continue;
         reach = now.right - now.left > now.bottom - now.top ? now.right - now.left : now.bottom - now.top;
-        for (int previous = 0; previous < prev_n; ++previous) {
+        const int actor = curr[triangle].sprite & ~GPU_TEMPORAL_SPRITE_KEEP_ART;
+        for (int card = gpu_temporal_sprite_card_start(cards, card_count, actor);
+             card < card_count && cards[card].actor == actor; ++card) {
+            const int previous = cards[card].first;
             double dx, dy, ratio;
-            if (!gpu_temporal_sprite_box(prev, prev_n, previous, &was)) continue;
-            if ((prev[previous].sprite & ~GPU_TEMPORAL_SPRITE_KEEP_ART) !=
-                (curr[triangle].sprite & ~GPU_TEMPORAL_SPRITE_KEEP_ART)) continue;
             ratio = (double)prev[previous].depth[0] / curr[triangle].depth[0];
             if (ratio < GPU_TEMPORAL_SPRITE_DEPTH_RATIO || ratio > 1.0 / GPU_TEMPORAL_SPRITE_DEPTH_RATIO) continue;
-            dx = (was.left + was.right) * 0.5 - px;
-            dy = (was.top + was.bottom) * 0.5 - py;
+            dx = cards[card].centre_x - px;
+            dy = cards[card].centre_y - py;
             if (dx * dx + dy * dy > reach * reach) continue;
+            if (count >= GPU_TEMPORAL_MAX_TRIANGLES * 32) return;
+            candidates = (GpuTemporalSpritePair *)gpu_temporal_reserve(candidate_buffer, (size_t)(count + 1) * sizeof(*candidates));
+            if (!candidates) return;
             candidates[count].distance = dx * dx + dy * dy;
             candidates[count].now = triangle;
             candidates[count++].was = previous;
         }
     }
+    if (!count) return;
     qsort(candidates, (size_t)count, sizeof(*candidates), gpu_temporal_compare_sprite_pair);
     for (int index = 0; index < count; ++index) {
         const GpuTemporalSpritePair *pair = &candidates[index];
@@ -1033,7 +1364,16 @@ static inline void gpu_temporal_mesh_pair_sprites(
             }
         }
     }
-    free(candidates);
+}
+
+static inline void gpu_temporal_mesh_pair_sprites(
+        const GpuTemporalTriangle *prev, int prev_n, const GpuTemporalTriangle *curr, int curr_n,
+        const GpuTemporalCamera *camera, int *pairs, int *trusted, int *reverse, GpuTemporalTriangle *from) {
+    GpuTemporalBuffer cards = {0}, candidates = {0};
+    gpu_temporal_mesh_pair_sprites_with_storage(prev, prev_n, curr, curr_n, camera, pairs, trusted, reverse, from,
+                                                 &cards, &candidates);
+    free(cards.data);
+    free(candidates.data);
 }
 
 static inline int gpu_temporal_camera_projects(const GpuTemporalCamera *camera, const GpuTemporalTriangle *triangle,
@@ -1045,9 +1385,9 @@ static inline int gpu_temporal_camera_projects(const GpuTemporalCamera *camera, 
     return 1;
 }
 
-static inline int gpu_temporal_camera_coincides(const GpuTemporalTriangle *candidate, uint64_t material,
+static inline int gpu_temporal_camera_coincides(const GpuTemporalTriangle *candidate, const GpuTemporalTriangle *triangle,
                                                 const double px[3], const double py[3]) {
-    if (candidate->material != material || !candidate->world) return 0;
+    if (candidate->material != triangle->material || !candidate->world || !gpu_temporal_same_actor(candidate,triangle)) return 0;
     for (int vertex = 0; vertex < 3; ++vertex) {
         const double dx = candidate->x[vertex] - px[vertex];
         const double dy = candidate->y[vertex] - py[vertex];
@@ -1063,7 +1403,7 @@ static inline int gpu_temporal_camera_rematch(
     double px[3], py[3];
     if (!gpu_temporal_camera_projects(camera, triangle, px, py)) return -1;
     for (int candidate = 0; candidate < prev_n; ++candidate)
-        if (gpu_temporal_camera_coincides(&prev[candidate], triangle->material, px, py)) return candidate;
+        if (gpu_temporal_camera_coincides(&prev[candidate], triangle, px, py)) return candidate;
     return -1;
 }
 
@@ -1152,7 +1492,7 @@ static inline int gpu_temporal_camera_rematch_in(GpuTemporalFaceIndex *index, co
         for (int64_t row = first_row; row <= last_row; ++row) {
             const uint64_t bucket = gpu_temporal_face_bucket(triangle->material, column, row) & (uint64_t)index->mask;
             for (int face = index->head[bucket]; face >= 0; face = index->next[face])
-                if ((best < 0 || face < best) && gpu_temporal_camera_coincides(&faces[face], triangle->material, px, py))
+                if ((best < 0 || face < best) && gpu_temporal_camera_coincides(&faces[face], triangle, px, py))
                     best = face;
         }
     return best;
@@ -1484,7 +1824,8 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         GpuTemporalMeshStats *stats,
         GpuTemporalTriangle *departed_from, GpuTemporalTriangle *departed_to, int *departed,
         GpuTemporalCamera *prior, GpuTemporalMeshWorkspace *workspace, const int *fog_shift, int known_stationary,
-        float stationary_motion_floor) {
+        float stationary_motion_floor, const GpuTemporalViewPose *before_view, const GpuTemporalViewPose *now_view,
+        const int *source_pairs) {
     GpuTemporalMeshWorkspace local = {0};
     GpuTemporalMeshWorkspace *work = workspace ? workspace : &local;
     GpuTemporalMeshNode *nodes = NULL;
@@ -1500,7 +1841,8 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
     int vertex_count, has_camera = 0, has_forward = 0, twins = 0;
     int shift[3] = {0, 0, 0};
     unsigned corner_mask = 1;
-    GpuTemporalCamera camera, forward;
+    GpuTemporalCamera camera, forward, pose_hint;
+    int have_pose_hint = 0;
     GpuTemporalFaceIndex prev_faces, curr_faces;
     memset(&prev_faces, 0, sizeof(prev_faces));
     memset(&curr_faces, 0, sizeof(curr_faces));
@@ -1575,7 +1917,7 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
 
     if (prior) memcpy(shift, prior->shift, sizeof(shift));
     twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift,
-                                                 &work->pair_tables);
+                                                 &work->pair_tables, source_pairs);
     if (!gpu_temporal_mesh_weld_points(nodes, major, minor, order, trusted, point_count, &work->point_groups)) {
         /* Exact point unions already made by the fast path are idempotent. */
         gpu_temporal_mesh_weld_sorted_points(nodes, major, minor, order, spare, trusted, point_count);
@@ -1639,12 +1981,14 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
             nodes[root].held = 1;
         }
     }
+    if (!known_stationary && twins >= GPU_TEMPORAL_TWIN_MINIMUM && before_view && now_view)
+        have_pose_hint = gpu_temporal_camera_from_views(before_view, now_view, shift, &pose_hint);
     has_camera = gpu_temporal_camera_fit(prev, prev_n, curr, curr_n, pairs, trusted, prior, &camera, &work->camera_samples,
-                                         known_stationary);
+                                         known_stationary, have_pose_hint ? &pose_hint : NULL, shift);
     memcpy(camera.shift, shift, sizeof(shift));
     if (has_camera) {
-        const double scale = camera.stationary ? 1.0 : gpu_temporal_camera_depth_scale(&camera, prev, prev_n, curr, curr_n,
-                                                                                      pairs, trusted, &work->camera_samples);
+        const double scale = camera.stationary ? 1.0 : camera.pose_exact ? camera.scale :
+            gpu_temporal_camera_depth_scale(&camera, prev, prev_n, curr, curr_n, pairs, trusted, &work->camera_samples);
         if (scale > 0.0) {
             camera.scale = scale;
             has_forward = gpu_temporal_camera_invert(&camera, &forward);
@@ -1658,6 +2002,7 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
     if (stats) {
         stats->camera_samples = camera.samples;
         stats->camera_inliers = has_camera ? camera.inliers : 0;
+        stats->camera_pose = camera.pose_exact ? 2 : camera.pose_seed;
     }
     if (!has_camera) {
         if (fog_shift) for (int triangle = 0; triangle < curr_n; ++triangle) {
@@ -1673,7 +2018,8 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         for (int triangle = 0; triangle < prev_n; ++triangle) reverse[triangle] = -1;
         for (int triangle = 0; triangle < curr_n; ++triangle)
             if (pairs[triangle] >= 0 && pairs[triangle] < prev_n) reverse[pairs[triangle]] = triangle;
-        gpu_temporal_mesh_pair_sprites(prev, prev_n, curr, curr_n, &camera, pairs, trusted, reverse, from);
+        gpu_temporal_mesh_pair_sprites_with_storage(prev, prev_n, curr, curr_n, &camera, pairs, trusted, reverse, from,
+                                                     &work->sprite_cards, &work->sprite_candidates);
     }
     for (int triangle = 0; triangle < curr_n; ++triangle) {
         int previous = has_camera ? pairs[triangle] : matches[triangle];
@@ -1705,7 +2051,8 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         }
         if (has_camera && dynamic && !trusted[triangle]) {
             const int rematched = gpu_temporal_camera_rematch_in(&prev_faces, prev, prev_n, &camera, &curr[triangle]);
-            if (rematched >= 0) { previous = rematched; dynamic = 0; }
+            if (rematched >= 0 && (!source_pairs || reverse[rematched] < 0 ||
+                                  source_pairs[reverse[rematched]] != rematched)) { previous = rematched; dynamic = 0; }
         }
         if (dynamic && has_forward && !trusted[triangle]) {
             /* The past face still stands where the camera takes it: a look-alike, and the face itself is new. */
@@ -1974,7 +2321,7 @@ static inline int gpu_temporal_mesh_prepare_scene(
         GpuTemporalTriangle *departed_from, GpuTemporalTriangle *departed_to, int *departed,
         GpuTemporalCamera *prior, GpuTemporalMeshWorkspace *workspace, const int *fog_shift) {
     return gpu_temporal_mesh_prepare_scene_with_pose(prev, prev_n, curr, curr_n, matches, from, stats, departed_from,
-                                                      departed_to, departed, prior, workspace, fog_shift, 0, 0.0f);
+                                                      departed_to, departed, prior, workspace, fog_shift, 0, 0.0f, NULL, NULL, NULL);
 }
 
 static inline int gpu_temporal_mesh_prepare(
