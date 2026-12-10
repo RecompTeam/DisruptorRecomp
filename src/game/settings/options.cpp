@@ -315,7 +315,7 @@ constexpr Option option_list[] = {
     toggle<&Settings::has_ambient_occlusion, &Settings::ambient_occlusion>(
         "disruptor.ambient_occlusion", "Ambient occlusion", 1,
         "Shades corners and the floor under things", needs_geometry),
-    slider("disruptor.occlusion_reach", "Occlusion reach", 160,
+    slider("disruptor.occlusion_reach", "Occlusion reach", 100,
            "How far the shade spreads from corners and objects", 50, 160, Unit::none,
            saved<&Settings::has_occlusion_reach>, read<&Settings::occlusion_reach>,
            write<&Settings::has_occlusion_reach, &Settings::occlusion_reach>, needs_occlusion),

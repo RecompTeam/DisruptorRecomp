@@ -923,7 +923,10 @@ void log(const fs::path& folder) {
 void defaults_filled(const fs::path& folder) {
     const Settings empty;
     const Settings filled = disruptor::settings::with_defaults(empty);
-    require(filled.has_ambient_occlusion && filled.ambient_occlusion, "ambient occlusion starts enabled in the game");
+    require(filled.has_ambient_occlusion && filled.ambient_occlusion &&
+                empty.occlusion_reach == 100 && filled.has_occlusion_reach && filled.occlusion_reach == 100 &&
+                filled.has_occlusion_strength && filled.occlusion_strength == 100,
+            "ambient occlusion starts enabled with reach 100 and strength 100 percent");
     require(filled.has_enhanced_skyboxes && filled.enhanced_skyboxes, "skyboxes start enhanced in the game");
     require(empty.vertical_look && filled.has_vertical_look && filled.vertical_look, "vertical mouse look starts enabled");
     const Settings old_replay = disruptor::settings::with_defaults(empty, true);
@@ -955,6 +958,7 @@ void defaults_filled(const fs::path& folder) {
     option("disruptor.smooth_fade").set(chosen, 0);
     option("disruptor.horizontal_sensitivity").set(chosen, 300);
     option("disruptor.ambient_occlusion").set(chosen, 0);
+    option("disruptor.occlusion_reach").set(chosen, 130);
     option("disruptor.enhanced_skyboxes").set(chosen, 0);
     option("disruptor.vertical_look").set(chosen, 0);
     option("disruptor.mouse_wheel_switching").set(chosen, 0);
@@ -963,6 +967,7 @@ void defaults_filled(const fs::path& folder) {
     require(stored(kept, option("disruptor.smooth_fade")) == 0 && stored(kept, option("disruptor.horizontal_sensitivity")) == 300,
             "what the file names stays as it was");
     require(kept.has_ambient_occlusion && !kept.ambient_occlusion &&
+                kept.has_occlusion_reach && kept.occlusion_reach == 130 &&
                 kept.has_enhanced_skyboxes && !kept.enhanced_skyboxes &&
                 kept.has_vertical_look && !kept.vertical_look &&
                 kept.has_mouse_wheel_switching && !kept.mouse_wheel_switching &&

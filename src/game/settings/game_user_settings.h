@@ -91,7 +91,7 @@ struct GameUserSettings {
     bool has_language_discs = false; std::vector<std::string> language_discs;  // the ones named before, for a launcher to offer again
     bool has_hud_scale = false; int hud_scale = 100;
     bool has_ambient_occlusion = false; bool ambient_occlusion = true;
-    bool has_occlusion_reach = false; int occlusion_reach = 160;       // camera depth units, 50..160
+    bool has_occlusion_reach = false; int occlusion_reach = 100;       // camera depth units, 50..160
     bool has_occlusion_strength = false; int occlusion_strength = 100; // percent, 0..100
     bool has_smooth_fade = false; bool smooth_fade = false;
     bool has_dynamic_resolution = false; bool dynamic_resolution = false;

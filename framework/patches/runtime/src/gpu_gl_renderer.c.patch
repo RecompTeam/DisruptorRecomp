@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 5665d9760569b1b0d565f2f1635865c6acd31e4c..2fe5f017cdef70607413e8a368926cdf69dc1d8e 100644
+index 5665d9760569b1b0d565f2f1635865c6acd31e4c..2943dbcefbb19962459fffe4d19498aeb9c2a93d 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -2,12 +2,9 @@
@@ -1142,7 +1142,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..2fe5f017cdef70607413e8a368926cdf
 +static int           s_ssao = 0;
 +/* What s_ssao is made of: the player's switch, and a layer shown in the picture's place (1 shading, 2 depth, 3 normals, 4 fade). */
 +static int           s_ssao_on = 0, s_ssao_view = 0;
-+static float         s_ssao_radius = 160.0f, s_ssao_strength = 0.8f;
++static float         s_ssao_radius = 100.0f, s_ssao_strength = 0.8f;
 +static float         s_ssao_tilt = 0.35f;  /* the sine of the angle under which a joint between two faces is no corner: 20 degrees */
 +static GLuint        s_ssao_prog = 0, s_ssao_mix_prog = 0;
 +static GLuint        s_rim_prog = 0;  /* see grown_rims_erase */
