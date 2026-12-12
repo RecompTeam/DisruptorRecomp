@@ -503,9 +503,21 @@ require(
     in menu
     and "return stored(settings, *find_option(key)); };\n    gl_renderer_set_ddgi_environment(kDeveloperBuild);\n"
     in menu
-    and 'gl_renderer_set_ddgi_air(kDeveloperBuild && value("disruptor.air_light"));' in menu
+    and 'gl_renderer_set_ddgi_air(kDeveloperBuild && disruptor::settings::kAirLightControlsVisible && value("disruptor.air_light"));'
+    in function_body(menu, "apply_lighting")
+    and "inline constexpr bool kAirLightControlsVisible = false;" in read("src/game/settings/options.h")
+    and "    if constexpr (kDeveloperBuild && disruptor::settings::kAirLightControlsVisible) {\n"
+    '        gl_renderer_set_ddgi_air_open(value("disruptor.air_open"));\n'
+    '        gl_renderer_set_ddgi_air_haze(value("disruptor.air_haze") / 100.0f);\n'
+    '        gl_renderer_set_ddgi_air_sun(value("disruptor.air_sun") / 100.0f);\n'
+    '        gl_renderer_set_ddgi_air_lamps(value("disruptor.air_lamps") / 100.0f);\n'
+    '        gl_renderer_set_ddgi_air_shots(value("disruptor.air_shots") / 100.0f);\n'
+    "    }\n"
+    in function_body(menu, "apply_lighting")
+    and "    if constexpr (settings::kAirLightControlsVisible) {\n        bool air = gl_renderer_ddgi_air() != 0;"
+    in menu
     and '    mark("disruptor.shot_lights", gl_renderer_ddgi_lamps() != 0);\n#if DISRUPTOR_DEV_TOOLS\n' in menu
-    and '    mark("disruptor.air_shots", percent(gl_renderer_ddgi_air_shots()));\n#endif\n' in menu
+    and '        mark("disruptor.air_shots", percent(gl_renderer_ddgi_air_shots()));\n    }\n#endif\n' in menu
     and "        apply_diagnostic_view(kDeveloperBuild && settings.has_diagnostic_view &&\n" in menu
     and '#if DISRUPTOR_DEV_TOOLS\n    ImGui::Separator();\n    if (ImGui::Button("Record the screen")' in menu
     and "    ImGui::Separator();\n    draw_mission_select();\n#endif\n" in menu

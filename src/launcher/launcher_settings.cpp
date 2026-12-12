@@ -105,7 +105,7 @@ constexpr Placement placed[] = {
     {"disruptor.sun_lighting", Page::experimental, nullptr, 1},
     {"disruptor.sun_turn", Page::experimental, nullptr, 2},
     {"disruptor.sun_raise", Page::experimental, nullptr, 2},
-    {"disruptor.air_light", Page::experimental},
+    {"disruptor.air_light", Page::experimental, nullptr, 1},
     {"disruptor.air_open", Page::experimental, nullptr, 1},
     {"disruptor.air_haze", Page::experimental, nullptr, 1},
     {"disruptor.air_sun", Page::experimental, nullptr, 1},

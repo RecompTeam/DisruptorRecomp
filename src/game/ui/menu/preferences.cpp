@@ -186,14 +186,16 @@ void mark_lighting() {
     mark("disruptor.dynamic_shadows", gl_renderer_ddgi_shadows() != 0);
     mark("disruptor.shot_lights", gl_renderer_ddgi_lamps() != 0);
 #if DISRUPTOR_DEV_TOOLS
-    const auto percent = [](float amount) { return static_cast<int>(std::lround(amount * 100.0f)); };
     mark("disruptor.probe_lighting", gl_renderer_ddgi() != 0);
-    mark("disruptor.air_light", gl_renderer_ddgi_air() != 0);
-    mark("disruptor.air_open", gl_renderer_ddgi_air_open() != 0);
-    mark("disruptor.air_haze", percent(gl_renderer_ddgi_air_haze()));
-    mark("disruptor.air_sun", percent(gl_renderer_ddgi_air_sun()));
-    mark("disruptor.air_lamps", percent(gl_renderer_ddgi_air_lamps()));
-    mark("disruptor.air_shots", percent(gl_renderer_ddgi_air_shots()));
+    if constexpr (settings::kAirLightControlsVisible) {
+        const auto percent = [](float amount) { return static_cast<int>(std::lround(amount * 100.0f)); };
+        mark("disruptor.air_light", gl_renderer_ddgi_air() != 0);
+        mark("disruptor.air_open", gl_renderer_ddgi_air_open() != 0);
+        mark("disruptor.air_haze", percent(gl_renderer_ddgi_air_haze()));
+        mark("disruptor.air_sun", percent(gl_renderer_ddgi_air_sun()));
+        mark("disruptor.air_lamps", percent(gl_renderer_ddgi_air_lamps()));
+        mark("disruptor.air_shots", percent(gl_renderer_ddgi_air_shots()));
+    }
 #endif
 }
 
@@ -227,14 +229,14 @@ void apply_lighting(const PSXRecompV4::UserSettings &settings) {
     set_dynamic_shadows(shadows);
     gl_renderer_set_ddgi_lamps(shots);
     gl_renderer_set_ddgi(replay ? value("disruptor.probe_lighting") : shots);
-    if (kDeveloperBuild) {
+    if constexpr (kDeveloperBuild && disruptor::settings::kAirLightControlsVisible) {
         gl_renderer_set_ddgi_air_open(value("disruptor.air_open"));
         gl_renderer_set_ddgi_air_haze(value("disruptor.air_haze") / 100.0f);
         gl_renderer_set_ddgi_air_sun(value("disruptor.air_sun") / 100.0f);
         gl_renderer_set_ddgi_air_lamps(value("disruptor.air_lamps") / 100.0f);
         gl_renderer_set_ddgi_air_shots(value("disruptor.air_shots") / 100.0f);
     }
-    gl_renderer_set_ddgi_air(kDeveloperBuild && value("disruptor.air_light"));
+    gl_renderer_set_ddgi_air(kDeveloperBuild && disruptor::settings::kAirLightControlsVisible && value("disruptor.air_light"));
 }
 
 void apply_mission_sun(int mission, PSXRecompV4::SkyLightOffset offset) {

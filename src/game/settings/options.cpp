@@ -573,9 +573,7 @@ constexpr Option option_list[] = {
            write<&Settings::has_sun_raise, &Settings::sun_raise>, needs_sun),
     toggle<&Settings::has_air_light, &Settings::air_light>(
         "disruptor.air_light", "Light in the air", 0,
-        "Sunlight through openings shows in the level's haze\nLamps and shots glow in the air round them\n"
-        "Needs Dynamic shadows, Light from shots and blasts or Sky lighting",
-        needs_geometry),
+        "Soft shafts of light through windows and a faint glow around lamps", needs_geometry_shadows),
     toggle<&Settings::has_air_open, &Settings::air_open>(
         "disruptor.air_open", "Haze in the open", 0,
         "Sunlit air out in the open shows as haze\nOff: the sun shows only in air under cover, through openings", needs_air),
