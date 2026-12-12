@@ -498,7 +498,9 @@ Open **Experimental** in the launcher or in the game's settings.
   original 90°. Raise it to see more at the sides.
   Panini projection reduces stretching at wide angles and keeps the sky and level together.
 - **Dynamic shadows** adds shadows from level lights, including sunlight and
-  moonlight where available. Enemies, bodies and pickups cast shadows. Set
+  moonlight where available. Enemies, bodies and pickups cast shadows.
+  Nearby surfaces also catch the glow of lamps, lit panels and the exit pad in Training.
+  Watch for shifting orange light beside the lava on Io and in Dream, and a softer green glow along the river on Mars. Set
   `sun_lighting = false` under `[disruptor]` in `settings.toml` to turn off sunlight and moonlight while keeping other dynamic shadows.
 - **Light from shots and blasts** lights nearby surfaces as shots fly, hit or
   explode. Some of that light bounces onto nearby surfaces.

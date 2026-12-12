@@ -1,0 +1,204 @@
+/* Short-range light from the level's luminous surfaces, packed after the fitted lamps. */
+#ifndef PSXRECOMP_GPU_DDGI_EMITTERS_H
+#define PSXRECOMP_GPU_DDGI_EMITTERS_H
+
+#include "gpu_ddgi_fit.h"
+#include "gpu_world_texel.h"
+
+#define DDGI_EMITTER_CELL 1024
+#define DDGI_EMITTER_STRIDE 3
+#define DDGI_EMITTER_LIMIT 128
+
+#define DDGI_PANEL 0
+#define DDGI_LAVA 1
+#define DDGI_RIVER 2
+#define DDGI_PORTAL 3
+#define DDGI_PAD 4
+
+/* Fixed-point turns wrap with the game's tick counter, including UINT32_MAX to zero. */
+static inline float psx_ddgi_emitter_phase(uint32_t tick, int hz, float back) {
+    const uint32_t period = hz == 50 ? 800u : 960u;
+    const uint32_t step = (uint32_t)(((UINT64_C(1) << 32) + period / 2u) / period);
+    return (float)(((double)(tick * step) - (double)back * step) * (6.283185307179586 / 4294967296.0));
+}
+
+/* Animated tiles can be dark at load time. Match the same palettes and atlas families as the flow shader. */
+static inline int psx_ddgi_emitter_kind(const GpuDdgiTriangle *face, int mission) {
+    const uint16_t page = face->texpage;
+    const int u = face->uv[0][0], v = face->uv[0][1];
+    if (((page >> 7) & 3) != 1 || (u & 31) || (v & 31)) return DDGI_PANEL;
+    if (mission == 6 && face->clut == 264 * 64 + 20 && psx_mars_river_atlas_index(page, u, v) >= 0)
+        return DDGI_RIVER;
+    if ((mission == 9 && face->clut == 204 * 64 + 20 && psx_io_lava_atlas_index(page, u, v) >= 0) ||
+        (mission == 12 && face->clut == 228 * 64 + 20 && psx_dream_lava_atlas_index(page, u, v) >= 0))
+        return DDGI_LAVA;
+    /* The red strips above the entryway use the same picture at a different height. */
+    if (mission == 1 && face->clut == 0x3c14 && page == 0x9c && u == 0 && (v == 64 || v == 160) &&
+        face->world[0][1] == -3776.0f && face->world[1][1] == -3776.0f && face->world[2][1] == -3776.0f)
+        return DDGI_PAD;
+    return DDGI_PANEL;
+}
+
+/* The level reader emits pairs (0,1,2), (2,1,3). Sample the common diagonal so the ray ends on the source. */
+static inline int psx_ddgi_emitter(float *out, const GpuDdgiTriangle *pair, const float (*emission)[3], int mission) {
+    if (pair[0].flags != 1 || pair[1].flags != 1 || pair[0].clut != pair[1].clut ||
+        pair[0].texpage != pair[1].texpage ||
+        memcmp(pair[0].world[2], pair[1].world[0], sizeof pair[0].world[2]) ||
+        memcmp(pair[0].world[1], pair[1].world[1], sizeof pair[0].world[1])) return 0;
+    const int kind = psx_ddgi_emitter_kind(pair, mission);
+    float reach = 1180.0f;
+    float colour[3];
+    if (kind == DDGI_LAVA) {
+        colour[0] = 0.88f; colour[1] = 0.24f; colour[2] = 0.025f;
+        reach = 1140.0f;
+    } else if (kind == DDGI_RIVER) {
+        colour[0] = 0.06f; colour[1] = 0.52f; colour[2] = 0.025f;
+        reach = 1160.0f;
+    } else {
+        /* Io's banks are painted with the same orange highlights as the molten rock. */
+        if (mission == 9 && pair->clut == 0x3914) return 0;
+        float baked = 0.0f;
+        for (int vertex = 0; vertex < 3; ++vertex)
+            for (int half = 0; half < 2; ++half) {
+                const uint8_t *rgb = pair[half].colour[vertex];
+                baked += fmaxf(rgb[0], fmaxf(rgb[1], rgb[2]));
+            }
+        float peak = 0.0f;
+        for (int channel = 0; channel < 3; ++channel) {
+            colour[channel] = 0.5f * (emission[0][channel] + emission[1][channel]);
+            peak = fmaxf(peak, colour[channel]);
+        }
+        /* Bright stone in a dark room and ordinary metal under a bright lamp are both non-emitters. */
+        if (baked < 6.0f * 148.0f || peak < 0.045f) return 0;
+        const float gain = fminf(0.7f, 0.42f + peak) / peak;
+        for (int channel = 0; channel < 3; ++channel) colour[channel] *= gain;
+    }
+    float normals[2][3];
+    const float area0 = psx_ddgi_face_normal(pair, -1.0f, normals[0]);
+    const float area1 = psx_ddgi_face_normal(pair + 1, -1.0f, normals[1]);
+    const float area = 0.5f * (area0 + area1);
+    if (!(area > 256.0f && area <= 1024.0f * 1024.0f)) return 0;
+    float normal[3];
+    for (int axis = 0; axis < 3; ++axis)
+        normal[axis] = normals[0][axis] * area0 + normals[1][axis] * area1;
+    const float length = sqrtf(psx_ddgi_dot3(normal, normal));
+    if (!(length >= area) || !isfinite(length)) return 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        out[axis] = 0.5f * (pair->world[1][axis] + pair->world[2][axis]);
+        if (!isfinite(out[axis]) || fabsf(out[axis]) > 1.0e8f || !isfinite(colour[axis])) return 0;
+        out[4 + axis] = normal[axis] / length;
+        out[8 + axis] = colour[axis] * fminf(1.3f, sqrtf(area) / 512.0f);
+    }
+    out[3] = reach;
+    out[7] = (float)kind;
+    out[11] = 0.0f;
+    return 1;
+}
+
+/* Training's exit has two concentric twelve-piece rings. A single light above the pad reaches the surrounding floor. */
+static inline int psx_ddgi_portal(float *sources, int count) {
+    float centre[3] = {0.0f, 0.0f, 0.0f};
+    int pieces = 0;
+    for (int i = 0; i < count; ++i) {
+        const float *source = sources + i * DDGI_EMITTER_STRIDE * 4;
+        if (source[7] != DDGI_PAD) continue;
+        for (int axis = 0; axis < 3; ++axis) centre[axis] += source[axis];
+        ++pieces;
+    }
+    if (pieces != 24) return count;
+    for (int axis = 0; axis < 3; ++axis) centre[axis] /= (float)pieces;
+    for (int i = 0; i < count; ++i) {
+        const float *source = sources + i * DDGI_EMITTER_STRIDE * 4;
+        if (source[7] != DDGI_PAD) continue;
+        const float dx = source[0] - centre[0], dz = source[2] - centre[2];
+        if (source[1] != centre[1] || dx*dx + dz*dz > 512.0f*512.0f) return count;
+    }
+    int kept = 0;
+    for (int i = 0; i < count; ++i) {
+        float *source = sources + i * DDGI_EMITTER_STRIDE * 4;
+        if (source[7] == DDGI_PAD) continue;
+        if (kept != i) memcpy(sources + kept * DDGI_EMITTER_STRIDE * 4, source, DDGI_EMITTER_STRIDE * 4 * sizeof(float));
+        ++kept;
+    }
+    const float core[12] = {centre[0], centre[1] - 384.0f, centre[2], 1560.0f, 0, 0, 0, DDGI_PORTAL, 0.85f, 0.012f, 0.006f, 0};
+    memcpy(sources + kept * DDGI_EMITTER_STRIDE * 4, core, sizeof core);
+    return kept + 1;
+}
+
+/* A grid of prefix offsets and packed indices shares the level texture and its presentation lifetime. */
+static inline int psx_ddgi_pack_emitters(float *packed, int capacity, const GpuDdgiTriangle *tris,
+                                          const float (*emission)[3], int count, int mission) {
+    if (!packed || !tris || !emission || capacity < 2 || capacity > 1048576 ||
+        count < 2 || count > GPU_DDGI_LEVEL_TRIS) return 0;
+    int lo[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, hi[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
+    int sources = 0;
+    for (int i = 0; i + 1 < count; i += 2) {
+        float source[DDGI_EMITTER_STRIDE * 4];
+        if (!psx_ddgi_emitter(source, tris + i, emission + i, mission)) continue;
+        if (2 + (sources + 1) * DDGI_EMITTER_STRIDE > capacity) return 0;
+        memcpy(packed + 8 + sources++ * DDGI_EMITTER_STRIDE * 4, source, sizeof source);
+    }
+    if (!sources) return 0;
+    if (mission == 1) sources = psx_ddgi_portal(packed + 8, sources);
+    for (int i = 0; i < sources; ++i) {
+        const float *source = packed + 8 + i * DDGI_EMITTER_STRIDE * 4;
+        for (int axis = 0; axis < 3; ++axis) {
+            const int start = (int)floorf((source[axis] - source[3]) / DDGI_EMITTER_CELL);
+            const int end = (int)floorf((source[axis] + source[3]) / DDGI_EMITTER_CELL);
+            if (start < lo[axis]) lo[axis] = start;
+            if (end > hi[axis]) hi[axis] = end;
+        }
+    }
+    int dims[3], cells = 1;
+    const int head = 8 + sources * DDGI_EMITTER_STRIDE * 4;
+    for (int axis = 0; axis < 3; ++axis) {
+        dims[axis] = hi[axis] - lo[axis] + 1;
+        if (dims[axis] > (capacity * 4 - head - 1) / cells) return 0;
+        cells *= dims[axis];
+        packed[axis] = (float)lo[axis];
+        packed[4 + axis] = (float)dims[axis];
+    }
+    packed[3] = (float)sources;
+    packed[7] = (float)head;
+    float *offset = packed + head;
+    memset(offset, 0, (size_t)(cells + 1) * sizeof(float));
+    int end = head + cells + 1;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < sources; ++i) {
+            const float *source = packed + 8 + i * DDGI_EMITTER_STRIDE * 4;
+            int first[3], last[3];
+            for (int axis = 0; axis < 3; ++axis) {
+                first[axis] = (int)floorf((source[axis] - source[3]) / DDGI_EMITTER_CELL) - lo[axis];
+                last[axis] = (int)floorf((source[axis] + source[3]) / DDGI_EMITTER_CELL) - lo[axis];
+            }
+            for (int z = first[2]; z <= last[2]; ++z)
+                for (int y = first[1]; y <= last[1]; ++y)
+                    for (int x = first[0]; x <= last[0]; ++x) {
+                        const int coordinate[3] = {x, y, z};
+                        float distance2 = 0.0f, forward = 0.0f;
+                        for (int axis = 0; axis < 3; ++axis) {
+                            const float left = (float)(lo[axis] + coordinate[axis]) * DDGI_EMITTER_CELL - source[axis];
+                            const float right = left + DDGI_EMITTER_CELL;
+                            const float gap = fmaxf(0.0f, fmaxf(left, -right));
+                            distance2 += gap * gap;
+                            forward += source[4 + axis] * (source[4 + axis] >= 0.0f ? right : left);
+                        }
+                        /* Beyond 90% of the reach, the squared falloff is below the shader's 0.05 cutoff. */
+                        if (distance2 >= 0.81f * source[3] * source[3] || (forward <= 0.0f && source[7] != DDGI_PORTAL)) continue;
+                        const int cell = x + dims[0] * (y + dims[1] * z);
+                        if (!pass) {
+                            if (++offset[cell] > DDGI_EMITTER_LIMIT) return 0;
+                        } else packed[(int)--offset[cell]] = (float)i;
+                    }
+        }
+        if (!pass) for (int cell = 0; cell <= cells; ++cell) {
+            end += (int)offset[cell];
+            if (end > capacity * 4) return 0;
+            offset[cell] = (float)end;
+        }
+    }
+    while (end % 4) packed[end++] = 0.0f;
+    return end / 4;
+}
+
+#endif

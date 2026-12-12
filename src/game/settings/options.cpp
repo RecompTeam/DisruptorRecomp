@@ -543,7 +543,7 @@ constexpr Option option_list[] = {
            write<&Settings::has_probe_strength, &Settings::probe_strength>, needs_probes),
     toggle<&Settings::has_dynamic_shadows, &Settings::dynamic_shadows>(
         "disruptor.dynamic_shadows", "Dynamic shadows", 0,
-        "Enemies, bodies and pickups cast shadows from the level's lights\nIncludes sunlight and moonlight where available",
+        "Enemies, bodies and pickups cast shadows\nSunlight and moonlight reach open areas\nLamps, panels and glowing rivers light nearby surfaces",
         needs_geometry),
     slider("disruptor.shadow_strength", "Shadow strength", 180, "How dark the shadows from the level's lights are", 0, 400,
            Unit::percent, saved<&Settings::has_shadow_strength>, read<&Settings::shadow_strength>,

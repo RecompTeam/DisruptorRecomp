@@ -1,11 +1,93 @@
 #include "gpu_ddgi_lamp_grid.h"
+#include "gpu_ddgi_emitters.h"
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
 namespace {
+
+bool luminous_surfaces() {
+    GpuDdgiTriangle pair[2]{};
+    constexpr float points[4][3] = {{-256, 0, 256}, {-256, 0, -256}, {-768, 0, 256}, {-768, 0, -256}};
+    constexpr int corners[2][3] = {{0, 1, 2}, {2, 1, 3}};
+    for (int half = 0; half < 2; ++half) {
+        auto &face = pair[half];
+        face.flags = 1;
+        face.clut = 0x4214;
+        face.texpage = 0x9a;
+        face.uv[0][0] = 96;
+        face.uv[0][1] = 192;
+        for (int i = 0; i < 3; ++i) std::memcpy(face.world[i], points[corners[half][i]], sizeof points[0]);
+    }
+    constexpr float dark[2][3]{};
+    std::array<float, 4096> grid{};
+    const auto pack = [&](int mission, int capacity) {
+        return psx_ddgi_pack_emitters(grid.data(), capacity, pair, dark, 2, mission);
+    };
+    const int used = pack(6, 1024);
+    if (used <= 5 || grid[3] != 1 || grid[15] != DDGI_RIVER || grid[13] != -1 || grid[17] <= grid[16]) return false;
+    const int head = static_cast<int>(grid[7]);
+    const int width = static_cast<int>(grid[4]), height = static_cast<int>(grid[5]);
+    for (int z = -768; z <= 768; z += 128) {
+        for (int x = -1280; x <= 256; x += 128) {
+            const int column = static_cast<int>(std::floor(x / 1024.0f) - grid[0]);
+            const int layer = static_cast<int>(std::floor(z / 1024.0f) - grid[2]);
+            const int cell = head + column + width * (static_cast<int>(-grid[1]) - 1 + height * layer);
+            const int start = static_cast<int>(grid.at(cell)), end = static_cast<int>(grid.at(cell + 1));
+            const int radius2 = (x + 512) * (x + 512) + z * z;
+            if (radius2 < 960 * 960 && (end != start + 1 || end > used * 4 || grid.at(start) != 0)) return false;
+            if (grid.at(cell + width) != grid.at(cell + width + 1)) return false;
+        }
+    }
+    grid[used * 4 - 4] = -1;
+    if (pack(6, used - 1) || grid[used * 4 - 4] != -1 || pack(6, used) != used || pack(9, 1024)) return false;
+    pair[1].flags |= GPU_DDGI_TRI_MOVING;
+    if (pack(6, 1024)) return false;
+    pair[1].flags = 1;
+    constexpr float bright[2][3] = {{0.2f, 0.1f, 0.1f}, {0.25f, 0.2f, 0.1f}};
+    if (psx_ddgi_emitter(grid.data(), pair, bright, 1)) return false;
+    for (auto &face : pair) std::memset(face.colour, 190, sizeof face.colour);
+    if (!psx_ddgi_emitter(grid.data(), pair, bright, 1) || grid[7] != DDGI_PANEL) return false;
+    constexpr int crowded = 2 * (DDGI_EMITTER_LIMIT + 1);
+    std::array<GpuDdgiTriangle, crowded> faces{};
+    float emission[crowded][3]{};
+    for (int i = 0; i < crowded; ++i) {
+        faces[i] = pair[i % 2];
+        std::memcpy(emission[i], bright[i % 2], sizeof bright[0]);
+    }
+    if (!psx_ddgi_pack_emitters(grid.data(), 1024, faces.data(), emission, crowded - 2, 1) ||
+        psx_ddgi_pack_emitters(grid.data(), 1024, faces.data(), emission, crowded, 1)) return false;
+    pair[0].clut = 0x3314;
+    pair[0].texpage = 0x8e;
+    pair[0].uv[0][0] = 32;
+    pair[0].uv[0][1] = 224;
+    if (psx_ddgi_emitter_kind(pair, 9) != DDGI_LAVA || psx_ddgi_emitter_kind(pair, 12) != DDGI_PANEL) return false;
+    pair[0].clut = 0x3914;
+    pair[0].texpage = 0x9a;
+    pair[0].uv[0][0] = 64;
+    pair[0].uv[0][1] = 96;
+    return psx_ddgi_emitter_kind(pair, 12) == DDGI_LAVA;
+}
+
+bool exit_pad() {
+    float pieces[24 * 12]{};
+    for (int i = 0; i < 24; ++i) {
+        auto *source = pieces + i * 12;
+        source[0] = i % 2 ? -8200.0f : -8800.0f;
+        source[1] = -3776.0f;
+        source[2] = 42784.0f;
+        source[7] = DDGI_PAD;
+    }
+    if (psx_ddgi_portal(pieces, 23) != 23) return false;
+    pieces[1] += 128.0f;
+    if (psx_ddgi_portal(pieces, 24) != 24) return false;
+    pieces[1] -= 128.0f;
+    return psx_ddgi_portal(pieces, 24) == 1 && pieces[7] == DDGI_PORTAL && pieces[0] == -8500.0f &&
+           pieces[1] == -4160.0f && pieces[2] == 42784.0f;
+}
 
 bool grid_matches(const std::vector<float> &packed, const DdgiFit &fit, const std::array<float, 3> &point) {
     std::array<bool, DDGI_FIT_LAMPS> present{};
@@ -53,7 +135,22 @@ bool grid_matches(const std::vector<float> &packed, const DdgiFit &fit, const st
 } // namespace
 
 int main() {
+    if (!luminous_surfaces() || !exit_pad()) {
+        std::cerr << "invalid emitter selection, grid range or exit pad light\n";
+        return 1;
+    }
     DdgiFit fit{};
+    std::vector<float> packed(32768 * 4);
+    if (psx_ddgi_pack_lamp_grid(packed.data(), 32768, &fit) != DDGI_LAMP_GRID_META ||
+        psx_ddgi_pack_lamp_grid(packed.data(), 16, &fit) != 0) return 1;
+    for (int hz : {50, 60}) {
+        for (uint32_t end : {0u, static_cast<uint32_t>(16 * hz)}) {
+            const float previous = psx_ddgi_emitter_phase(end - 1u, hz, 0.0f);
+            const float interpolated = psx_ddgi_emitter_phase(end, hz, 1.0f);
+            if (std::abs(std::sin(previous) - std::sin(interpolated)) > 1e-6f ||
+                std::abs(std::cos(previous) - std::cos(interpolated)) > 1e-6f) return 1;
+        }
+    }
     fit.lamps = 5;
     for (int lamp = 0; lamp < fit.lamps; ++lamp) {
         fit.lamp[lamp].position[0] = 2700.0f * static_cast<float>(lamp) - 8000.0f;
@@ -62,7 +159,6 @@ int main() {
         fit.lamp[lamp].power = lamp == 4 ? 0.0f : 400000.0f * static_cast<float>(lamp + 1);
         fit.lamp[lamp].size = 400.0f;
     }
-    std::vector<float> packed(32768 * 4);
     const int used = psx_ddgi_pack_lamp_grid(packed.data(), 32768, &fit);
     if (used <= 15 || packed[1] != 4.0f) return 1;
     for (int x = -23000; x <= 18000; x += 527)

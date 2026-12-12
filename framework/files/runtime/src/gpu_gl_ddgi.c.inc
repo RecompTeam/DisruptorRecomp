@@ -3,6 +3,7 @@
  * distances in octahedral tiles. The picture is multiplied by the probes' light relative to its average. */
 #include "gpu_ddgi.h"
 #include "gpu_ddgi_bvh.h"
+#include "gpu_ddgi_emitters.h"
 #include "gpu_ddgi_fit.h"
 #include "gpu_ddgi_lamp_grid.h"
 #include "gpu_ddgi_partition.h"
@@ -569,7 +570,7 @@ static const char *DDGI_LAMP_FS =
     "layout(location = 1) out vec4 geo;  /* camera normal (0 for a sprite) and its depth */\n"
     "layout(location = 2) out vec4 air;  /* the light the air before it scatters toward the eye, linear */\n"
     "#define AIR_W " DDGI_STR(DDGI_AIR_W) "\n#define AIR_H " DDGI_STR(DDGI_AIR_H) "\n#define AIR_D " DDGI_STR(DDGI_AIR_D) "\n"
-    "uniform vec4 u_rect, u_size, u_eye;  /* the part shown, this target's size, the camera's world place */\n"
+    "uniform vec4 u_rect, u_size, u_eye;  /* target size, emitter grid offset and animation phase in u_size */\n"
     "uniform vec4 u_count;   /* casters, lamps, unused, the light every pixel has besides the lamps */\n"
     "uniform vec4 u_caster_grid;\n"
     "int low_bit(uint b){ int i=0; if((b&65535u)==0u){b>>=16u;i+=16;} if((b&255u)==0u){b>>=8u;i+=8;}\n"
@@ -734,6 +735,32 @@ static const char *DDGI_LAMP_FS =
     "  best = len - 2.0;\n"
     "  return u_level.x > 0.5 && (!require_current_level || u_level.y>0.5) &&\n"
     "    level_hit(o, d, 2.0, best, hu, hv, true, true) >= 0; }\n"
+    "int emitter_index(int base, int offset){ return int(fitted_at(base+offset/4)[offset&3]); }\n"
+    "vec3 spill_light(vec3 p, vec3 n, bool sprite){\n"
+    "  int base = int(u_size.z); vec4 origin = fitted_at(base), layout_info = fitted_at(base+1);\n"
+    "  vec3 cell = floor(p/" DDGI_STR(DDGI_EMITTER_CELL) ".0)-origin.xyz;\n"
+    "  if (any(lessThan(cell,vec3(0.0))) || any(greaterThanEqual(cell,layout_info.xyz))) return vec3(0.0);\n"
+    "  ivec3 c=ivec3(cell), dims=ivec3(layout_info.xyz); int head=int(layout_info.w)+c.x+dims.x*(c.y+dims.y*c.z);\n"
+    "  int first=emitter_index(base,head), end=emitter_index(base,head+1);\n"
+    "  vec3 light=vec3(0.0);\n"
+    "  for (int i=first; i<end; ++i) {\n"
+    "    int at=base+2+" DDGI_STR(DDGI_EMITTER_STRIDE) "*emitter_index(base,i);\n"
+    "    vec4 source=fitted_at(at); vec3 delta=source.xyz-p; float d2=dot(delta,delta);\n"
+    "    float fall=1.0-d2/(source.w*source.w); if (fall<=0.0) continue;\n"
+    "    vec4 face=fitted_at(at+1); bool core=face.w==" DDGI_STR(DDGI_PORTAL) ".0;\n"
+    "    float front=core ? sqrt(d2) : -dot(face.xyz,delta);\n"
+    "    if (front<=8.0) continue;\n"
+    "    float dist=sqrt(d2); float facing=sprite ? 0.6 : max(0.0,dot(n,delta)/dist);\n"
+    "    float weight=fall*fall*facing*smoothstep(8.0,68.0,front)*(0.4+0.6*front/dist);\n"
+    "    weight=max(0.0,weight-0.05);\n"
+    "    if (weight<=0.0 || blocked(p+n*3.0,source.xyz,false)) continue;\n"
+    "    if (face.w==" DDGI_STR(DDGI_LAVA) ".0 || face.w==" DDGI_STR(DDGI_RIVER) ".0) {\n"
+    "      vec3 q=mix(p,source.xyz,0.5); float time=u_size.w;\n"
+    "      float ripple=0.24*sin(dot(q,vec3(0.004,0.001,0.003))+time*7.0)+0.14*sin(dot(q,vec3(-0.002,0.003,0.006))-time*11.0);\n"
+    "      weight*=1.0+(face.w==" DDGI_STR(DDGI_LAVA) ".0 ? ripple : 0.55*ripple);\n"
+    "    } else if (core) weight*=1.0+0.18*sin(u_size.w*8.0);\n"
+    "    light+=fitted_at(at+2).rgb*weight; }\n"
+    "  return light/(1.0+light); }\n"
     "uniform sampler2D u_air, u_airshot;\n"
     "/* The air atlas: layer y of the volume at x + y*AIR_W; c in cells, centres at .5. Two taps, x kept off the tiles' edges. */\n"
     "vec4 air_fetch(sampler2D t, vec3 c){\n"
@@ -886,6 +913,11 @@ static const char *DDGI_LAMP_FS =
     "    vec3 albedo = texture(u_tex, uv).rgb, material;\n"
     "    if (!sprite && mesh_receiver(u_eye.xyz, p, 200.0, 100.0, material)) albedo = material;\n"
     "    added *= pow(albedo, vec3(2.2)); }\n"
+    "  float headroom=1.0-max(surface.r,max(surface.g,surface.b));\n"
+    "  if (u_size.z>0.0 && !emissive && headroom>0.06) {\n"
+    "    vec3 spill=spill_light(p,n,sprite);\n"
+    "    vec3 base=clamp(surface.rgb,0.0,1.0);\n"
+    "    added+=spill*(0.035+0.84*base)*(1.0-base)*smoothstep(0.06,0.32,headroom); }\n"
     "  frag = any(isnan(vec4(added, shadow))) || any(isinf(vec4(added, shadow))) ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(added, shadow); }\n";
 
 typedef struct {
@@ -923,6 +955,7 @@ typedef struct DdgiFrame {
     float sun_detail_weight[2];
     uint64_t sun_detail_stamp[2];
     float ambient;               /* the fit's light every surface has besides the lamps */
+    float emitter_phase;
     float centre_y, focal;       /* the projection's centre row (a vertical look moves it off the middle) and its focal */
     int air;                     /* the air volume this frame reads, -1 for none */
     float air_box[4];            /* its corner and cell */
@@ -1322,6 +1355,7 @@ static int s_ddgi_source_count;
 static uint64_t s_ddgi_level_retry_at;  /* under the staging mutex, a failed snapshot may be replaced */
 static uint64_t s_ddgi_row_versions[DDGI_LEVEL_ROWS], s_ddgi_uploaded_rows[2], s_ddgi_uploaded_nodes[2];
 static float s_ddgi_lamp_staging[DDGI_LAMP_GRID_ROWS * 1024 * 4];
+static int s_ddgi_emitter_base, s_ddgi_emitter_bank[2], s_ddgi_incoming_mission;
 static int s_ddgi_lamp_texels, s_ddgi_lamp_count[2];
 static uint64_t s_ddgi_lamp_version, s_ddgi_uploaded_lamps[2];
 static int s_ddgi_level_staged_faces, s_ddgi_level_staged_nodes, s_ddgi_level_staged_generation;
@@ -1411,6 +1445,7 @@ static int ddgi_level_main(void *opaque) {
             s_ddgi_level_emission_fresh = 0;
         }
         const int count = s_ddgi_level_incoming_count, generation = s_ddgi_level_generation;
+        const int mission = s_ddgi_incoming_mission;
         s_ddgi_level_incoming_count = -1;
         /* Under the lock: the next hand-over is copied into the faces before. */
         const int same = count > 0 && count == s_ddgi_level_made_count && generation == s_ddgi_level_made_generation &&
@@ -1457,6 +1492,13 @@ static int ddgi_level_main(void *opaque) {
                                s_ddgi_sun_asked[3] > -0.5f, s_ddgi_sun_asked[3] > 0.5f ? s_ddgi_sun_asked : NULL, &s_ddgi_fit_made,
                                &s_ddgi_fit_work);
             s_ddgi_lamp_texels = psx_ddgi_pack_lamp_grid(s_ddgi_lamp_staging, DDGI_LAMP_GRID_ROWS * 1024, &s_ddgi_fit_made);
+            /* A full grid keeps the fitted lamps and the original texture allocation. */
+            const int extra = s_ddgi_lamp_texels > 0 ? psx_ddgi_pack_emitters(s_ddgi_lamp_staging + s_ddgi_lamp_texels * 4,
+                DDGI_LAMP_GRID_ROWS * 1024 - s_ddgi_lamp_texels, s_ddgi_level, (const float (*)[3])s_ddgi_level_emission, count, mission) : 0;
+            s_ddgi_emitter_base = extra ? s_ddgi_lamp_texels : 0;
+            s_ddgi_lamp_texels += extra;
+            if (getenv("PSX_DDGI") && extra)
+                fprintf(stderr, "lighting: %d luminous surfaces in %d texels\n", (int)s_ddgi_lamp_staging[4*s_ddgi_emitter_base+3], extra);
             const int padding = (1024 - s_ddgi_lamp_texels % 1024) % 1024;
             memset(s_ddgi_lamp_staging + s_ddgi_lamp_texels * 4, 0, (size_t)padding * 4 * sizeof(float));
             ++s_ddgi_lamp_version;
@@ -1595,6 +1637,7 @@ static int ddgi_submit_level(const GpuDdgiTriangle *tris, int count, int materia
         memcpy(s_ddgi_sun_asked_incoming, s_ddgi_sun_asked_game, sizeof s_ddgi_sun_asked_incoming);
         s_ddgi_level_emission_fresh = 1;
     }
+    s_ddgi_incoming_mission = s_ddgi_mission_game;
     s_ddgi_level_incoming_count = count;
     SDL_CondBroadcast(s_ddgi_level_cond);
     SDL_UnlockMutex(s_ddgi_level_mutex);
@@ -1714,6 +1757,7 @@ static void ddgi_level_update(void) {
         s_ddgi_uploaded_nodes[target] = s_ddgi_topology_version;
         s_ddgi_uploaded_lamps[target] = s_ddgi_lamp_version;
         s_ddgi_lamp_count[target] = (int)s_ddgi_lamp_staging[1];
+        s_ddgi_emitter_bank[target] = s_ddgi_emitter_base;
     }
     SDL_LockMutex(s_ddgi_level_mutex);
     /* A level change while uploading leaves this BVH unused, a level of no faces leaves none. */
@@ -2896,6 +2940,7 @@ static void ddgi_update(float cy) {
         else psx_ddgi_caster_grid(&now->grid, shot->scene_ok ? &shot->scene : NULL, &now->scene, now->eye);
         if (shot->scene_ok) now->scene = shot->scene;
         else memset(&now->scene, 0, sizeof now->scene);
+        now->emitter_phase = psx_ddgi_emitter_phase(now->scene.tick, now->scene.tick_hz, 0.0f);
         now->sun_map_bank = -1;
         now->sun_map_revision = now->level >= 0 ? s_ddgi_level_revision : 0;
         now->ambient = s_ddgi_fit_now.samples ? s_ddgi_fit_now.ambient : 0.03f;
@@ -3129,8 +3174,9 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
         if (f->scene.lamp[i].dynamic && f->scene.lamp[i].weight > 0.0f && f->scene.lamp[i].power > 0.0f) { has_shots = 1; break; }
     /* The warped screen position cannot reconstruct a receiver for the sun map. */
     const int sky = !teleport_warp && ddgi_sun_active() && f->sun[3] > 0.0f;
+    const int emitters = !teleport_warp && s_ddgi_shadows && level >= 0 ? s_ddgi_emitter_bank[level] : 0;
     if (!s_ddgi_lamp_view && !s_ddgi_light_view && !s_ddgi_air_ends && s_ddgi_air_set[0] <= 0.0f &&
-        s_ddgi_air_set[4] <= 0.5f && !has_shots && !probe &&
+        s_ddgi_air_set[4] <= 0.5f && !has_shots && !probe && !emitters &&
         !(s_ddgi_shadows && (f->scene.casters || sky))) return;
     if (thread && s_ddgi_shared_fence) gz_wait(1, s_ddgi_shared_fence);
     if (thread && probe && probe->ready) gz_wait(1, probe->ready);
@@ -3348,7 +3394,7 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     const float fog_length = s_fade_step * (float)s_fade_rows;
     p_glUniform4f(ctx->la.fog, s_fade_start, fog_length, s_fade_side, s_fade_rows > 1 && fog_length > 0.0f ? 1.0f : 0.0f);
     p_glUniform4f(ctx->la.rect, u0, v0, u1, v1);
-    p_glUniform4f(ctx->la.size, (float)lw, (float)lh, 0.0f, 0.0f);
+    p_glUniform4f(ctx->la.size, (float)lw, (float)lh, (float)emitters, f->emitter_phase);
     p_glUniform4f(ctx->la.eye, f->eye[0], f->eye[1], f->eye[2], 0.0f);
     p_glUniform4f(ctx->la.count, (float)caster_count, (float)lamp_count, (float)fitted, f->ambient * s_ddgi_shadow_fill);
     p_glUniform4f(ctx->la.caster_grid, (float)f->grid.origin[0], (float)f->grid.origin[1], (float)f->grid.origin[2],
@@ -3510,6 +3556,9 @@ static void ddgi_present_between(const DdgiFrame *before, const DdgiFrame *after
     if (before->scene.epoch != after->scene.epoch) { shown->valid = 0; return; }
     if (before->pose == after->pose) return;
     const float keep = 1.0f - (alpha < 0.0f ? 0.0f : alpha);
+    const uint32_t ticks = after->scene.tick - before->scene.tick;
+    if (after->scene.tick_hz > 0 && after->scene.tick_hz == before->scene.tick_hz && ticks <= 6u)
+        shown->emitter_phase = psx_ddgi_emitter_phase(after->scene.tick, after->scene.tick_hz, keep * (float)ticks);
     psx_ddgi_camera_between(before->rows, before->offset, after->rows, after->offset, keep, shown->rows, shown->offset,
                             shown->back, shown->eye);
     float sum = 0.0f;
