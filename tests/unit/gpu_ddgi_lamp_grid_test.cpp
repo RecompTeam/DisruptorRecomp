@@ -51,6 +51,10 @@ bool luminous_surfaces() {
     if (psx_ddgi_emitter(grid.data(), pair, bright, 1)) return false;
     for (auto &face : pair) std::memset(face.colour, 190, sizeof face.colour);
     if (!psx_ddgi_emitter(grid.data(), pair, bright, 1) || grid[7] != DDGI_PANEL) return false;
+    pair[0].clut = pair[1].clut = 0x3f14;
+    constexpr float cold[2][3] = {{0.10f, 0.15f, 0.32f}, {0.10f, 0.15f, 0.32f}};
+    if (!psx_ddgi_emitter(grid.data(), pair, cold, 7) || grid[3] != 1400.0f || grid[10] < 4.0f * grid[8]) return false;
+    if (!psx_ddgi_emitter(grid.data(), pair, cold, 8) || grid[3] != 1180.0f || grid[10] > 4.0f * grid[8]) return false;
     constexpr int crowded = 2 * (DDGI_EMITTER_LIMIT + 1);
     std::array<GpuDdgiTriangle, crowded> faces{};
     float emission[crowded][3]{};

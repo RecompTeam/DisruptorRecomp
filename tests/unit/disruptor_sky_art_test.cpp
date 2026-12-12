@@ -44,6 +44,27 @@ int main() {
     if (!jupiter->tiled || jupiter->medium != SKY_ATMOSPHERE_JUPITER_STREAMS || jupiter->celestial != 1 ||
         jupiter->horizon[0] != 23.f / 31.f || jupiter->horizon[1] != 18.f / 31.f ||
         jupiter->horizon[2] != 21.f / 31.f || jupiter->zenith[2] >= jupiter->horizon[2]) return 1;
+    std::array<unsigned char, SKY_VEIL_SIDE * SKY_VEIL_SIDE> veil{};
+    const float overhead[] = {0.f, -1.f, 0.f};
+    const auto transmission = [&](uint32_t tick) {
+        return sky_transmission(sky_surface(4), veil.data(), overhead, jupiter->upper_scale, tick);
+    };
+    if (transmission(0) != 1.f) return 1;
+    // At overhead and phase zero, the four corners of the repeating field have equal weight.
+    veil.back() = 255;
+    if (fabsf(transmission(0) - .915f) > 1e-5f || transmission(0) != transmission(SKY_ATMOSPHERE_CYCLE) ||
+        fabsf(transmission(UINT32_MAX) - transmission(0)) > .002f || transmission(SKY_ATMOSPHERE_CYCLE / 2) != 1.f)
+        return 1;
+    veil.fill(255);
+    if (fabsf(transmission(1234) - .66f) > 1e-5f) return 1;
+    for (int level = -1; level <= 16; ++level) {
+        const auto *sky = sky_atmosphere_profile(level);
+        const auto *surface = sky_surface(level);
+        if (!!sky != !!surface) return 1;
+        if (!surface) continue;
+        const float dim = sky_transmission(surface, veil.data(), overhead, sky->upper_scale, UINT32_MAX);
+        if (!(dim >= .65f && dim <= 1.f && surface->fill[3] > 0.f && surface->fill[3] <= .1f)) return 1;
+    }
     const int32_t corridor[] = {2576, 2724, 1760}, other_floor[] = {2576, 3200, 1760};
     if (!jupiter_window_deck(corridor) || jupiter_window_deck(other_floor)) return 1;
     const SkyAtmosphereProfile *triton = sky_atmosphere_profile(5);

@@ -460,8 +460,8 @@ static const char *DDGI_MIX_FS =
     "uniform sampler2D u_flat_mask; uniform int u_flat_valid;\n"
     "uniform vec4 u_ao_grid, u_span, u_uv_rect; /* AO grid ratios and native-pixel UV step */\n"
     SSAO_SCALE_MIX_GLSL
-    "uniform vec4 u_sky_light;\n"
-    "uniform vec4 u_lit;  /* lamps, lamps alone, air alone, air texture */\n"
+    "uniform vec4 u_sky_light, u_sky_fill;\n"
+    "uniform vec4 u_lit;  /* lamps, lamps alone, air alone, extra buffer (1 air, 2 sky weights) */\n"
     "uniform vec4 u_fog;  /* the game's fog as in the lamp pass */\n"
     PRESENT_UI_SAMPLE
     DDGI_GLOW_FROM_MARK DDGI_GLOW_SAMPLES
@@ -497,7 +497,7 @@ static const char *DDGI_MIX_FS =
     "  float d = cam(uv);\n"
     "  float fd = flat_surf(uv);\n"
     "  vec3 n = fd > 0.0 ? surface_normal(uv, fd) : vec3(0.0);\n"
-    "  vec4 sum = vec4(0.0); float ws = 0.0; sky_air = vec4(0.0);\n"
+    "  vec4 sum = vec4(0.0); float ws = 0.0, coverage = 0.0; sky_air = vec4(0.0);\n"
     "  for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {\n"
     "    ivec2 q = clamp(base + ivec2(x, y), ivec2(0), ivec2(size) - 1);\n"
     "    vec4 g = texelFetch(u_lamp_geo, q, 0);\n"
@@ -508,21 +508,29 @@ static const char *DDGI_MIX_FS =
     "      if (dot(n, n) > 0.5 && dot(g.xyz, g.xyz) > 0.5) w *= pow(max(dot(n, g.xyz), 0.0), 8.0) + 1e-4; }\n"
     "    else if ((d > 0.0) != (g.w > 0.0)) w *= 1e-3;\n"
     "    sum += texelFetch(u_lamps, q, 0)*w;\n"
-    "    if (u_lit.w > 0.5) sky_air += texelFetch(u_lamp_air, q, 0)*w;\n"
+    "    if (u_lit.w > 0.5) {\n"
+    "      vec4 extra=texelFetch(u_lamp_air,q,0); sky_air+=extra*w;\n"
+    "      if (u_lit.w>1.5) coverage+=step(0.0001,extra.r+extra.b); }\n"
     "    ws += w; }\n"
     "  if (ws < 1e-6) { sky_air = vec4(0.0); return vec4(0.0,0.0,0.0,1.0); }\n"
     "  sky_air /= ws;\n"
+    "  /* Diffuse sky covers an area. A narrow shaft of direct light can pass through a slit. */\n"
+    "  if (u_lit.w>1.5) sky_air.rgb*=smoothstep(3.0,6.0,coverage);\n"
     "  return sum/ws; }\n"
     "/* The fog's share of a pixel cannot be taken out of it (the game's vertex light scales the fog colour too, and a\n"
     "   * subtraction flattened half-fogged walls), so the lamps' factor and light fade out with the fog instead. */\n"
     "vec3 lamped(vec4 scene, vec3 gain, vec4 lamp, float f, vec4 sky_air){\n"
     "  vec3 c = scene.rgb;\n"
-    "  float a = mix(1.0, lamp.a >= 0.2 ? min(lamp.a, 2.0) : (lamp.a < 0.2 ? 0.2 : 1.0), 1.0 - f);\n"
+    "  vec3 a = vec3(mix(1.0, lamp.a >= 0.2 ? min(lamp.a, 2.0) : (lamp.a < 0.2 ? 0.2 : 1.0), 1.0 - f));\n"
+    "  if (u_lit.w>1.5) {\n"
+    "    vec3 weights=sky_air.rgb*(1.0-f);\n"
+    "    a=a*(1.0-weights.b)+u_sky_fill.rgb*weights.r;\n"
+    "    sky_air.rgb=weights.g*mix(u_sky_fill.rgb,u_sky_light.rgb,0.45)*0.45; }\n"
     "  vec3 added = lamp.rgb*(1.0 - f) + sky_air.rgb;\n"
     "  float sky_gain = sky_air.a*u_sky_light.w*(1.0 - f);\n"
     "  /* Shade the receiver without the known neutral share of the flash. Put that light back once. */\n"
     "  vec3 glow = vec3(0.0);\n"
-    "  if (a != 1.0 || any(notEqual(gain, vec3(1.0))) || any(notEqual(added, vec3(0.0))) || sky_gain > 0.0) {\n"
+    "  if (any(notEqual(a,vec3(1.0))) || any(notEqual(gain, vec3(1.0))) || any(notEqual(added, vec3(0.0))) || sky_gain > 0.0) {\n"
     "    vec4 light = scene_glow(v_uv, scene, sky_gain > 0.0);\n"
     "    if (light.a >= 0.0) {\n"
     "      glow = min(max(c, vec3(0.0)), vec3(light.a));\n"
@@ -670,6 +678,7 @@ static const char *DDGI_LAMP_FS =
     "  return mix(upright < 1.0 ? hidden_far(p, dir, angle, i) : 0.0, upright > 0.0 ? picture_hides(p, dir, angle, 1e9, i, false) : 0.0, upright); }\n"
     "uniform sampler2D u_sunmap, u_skymap;\n"
     "uniform vec4 u_sunrow0, u_sunrow1, u_sunrow2, u_sunlook;  /* light, shade, spread, has maps */\n"
+    "uniform vec4 u_sky_fill; /* diffuse sky colour and the distant haze fraction */\n"
     "uniform vec4 u_skyrow[23];  /* five sky maps, two detail projections, moving coverage and detail blend weights */\n"
     "/* Compare against the receiver plane at each texel, so a bias for grazing angles cannot reach through a roof. */\n"
     "float map_lit(sampler2D map, vec4 r0, vec4 r1, vec4 r2, vec3 p, vec3 n, float facing, float tile, float res, float spread){\n"
@@ -680,6 +689,16 @@ static const char *DDGI_LAMP_FS =
     "  vec2 slope = vec2(dot(n,r0.xyz)/dot(r0.xyz,r0.xyz), dot(n,r1.xyz)/dot(r1.xyz,r1.xyz))/(res*max(facing,0.12));\n"
     "  float bias = clamp(0.15/(res*length(r0.xyz)), 3.0, 10.0);\n"
     "  vec2 base = floor(origin), f = origin-base;\n"
+    "  /* A wider tent on local sun tiles keeps the blocker edge soft without widening the depth bias. */\n"
+    "  if (u_sky_fill.w>0.0 && tile>=5.0) {\n"
+    "    float sum=0.0;\n"
+    "    for (int y=-1; y<=2; ++y) for (int x=-1; x<=2; ++x) {\n"
+    "      vec2 offset=vec2(x,y), tap=clamp(base+offset,vec2(0.0),vec2(res-1.0));\n"
+    "      vec2 weight=2.0-abs(offset-f);\n"
+    "      float plane=clamp(dot(slope,tap-origin),-128.0,128.0);\n"
+    "      float depth=texelFetch(map,ivec2(tile*res+tap.x,tap.y),0).r;\n"
+    "      sum+=weight.x*weight.y*smoothstep(-bias,0.0,(depth-q.z)/dz-plane+bias); }\n"
+    "    return sum*(1.0/16.0); }\n"
     "  float lit = 0.0;\n"
     "  for (int k = 0; k < 4; ++k) {\n"
     "    vec2 side = vec2(float(k & 1),float(k >> 1));\n"
@@ -769,7 +788,7 @@ static const char *DDGI_LAMP_FS =
     "  vec2 size = vec2(float(AIR_W*AIR_H), float(AIR_D));\n"
     "  return mix(texture(t, vec2(c.x + l0*float(AIR_W), c.z)/size), texture(t, vec2(c.x + l1*float(AIR_W), c.z)/size), f); }\n"
     "uniform vec4 u_airbox, u_airlook, u_airtint;  /* the air volume's corner and cell; density a 1000 units, sun, steps, far; the fog's hue */\n"
-    "uniform vec4 u_airmode;  /* 1 for haze in the open, the sun's forward lobe g */\n"
+    "uniform vec4 u_airmode;  /* haze in the open, forward lobe g, pack sky weights */\n"
     "/* The light the air between the eye and p scatters toward it, each step as much as the game's fog leaves of it there: the\n"
     "   sun by its map at the step (from the volume's cells it lit a corridor exact casts leave dark), lamps and shots by the volume. */\n"
     "vec3 air_light(vec3 p, float depth_end, vec2 uv){\n"
@@ -877,8 +896,9 @@ static const char *DDGI_LAMP_FS =
     "    shadow = 1.0 - clamp(u_shadow.x*shade + u_shadow.y*(1.0 - open), 0.0, u_shadow.z); }\n"
     "  /* Where the sun is on it lights the world: brighter wherever it reaches, under a canopy's edge or through a window too; the\n"
     "   * shade, with the casters' shadows, only under the open sky, so a room keeps the game's own light. */\n"
-    "  if (u_sun.w > 0.0 && u_sunlook.w > 0.5) {\n"
-    "    float facing = sprite ? 0.7 : dot(n, u_sun.xyz), vis = 0.0;\n"
+    "  vec3 atmosphere=vec3(0.0);\n"
+    "  if (u_sunlook.w > 0.5 && (u_sun.w > 0.0 || u_sky_fill.w > 0.0)) {\n"
+    "    float facing = u_sun.w>0.0 ? (sprite ? 0.7 : dot(n, u_sun.xyz)) : 0.0, vis = 0.0;\n"
     "    if (facing > 0.0) {\n"
     "      vis = sun_visibility(p, n, facing);\n"
     "      if (!sprite) for (uvec2 scan=near; (scan.x|scan.y)!=0u && vis>0.0;)\n"
@@ -886,9 +906,19 @@ static const char *DDGI_LAMP_FS =
     "    float direct = u_sunlook.x*max(facing, 0.0)*vis;\n"
     "    float shade_amount = u_sunlook.y*(1.0 - vis);\n"
     "    float open = shade_amount > 0.0 || u_sun_colour.w > 0.0 ? sky_seen(p, n, sprite) : 0.0;\n"
-    "    if (direct>0.0 && open<0.05 && vis<0.9999 && sun_blocked(p+n*4.0)) direct=0.0;\n"
+    "    if (direct>0.0 && open<0.05 && (vis<0.9999 || u_sky_fill.w>0.0) && sun_blocked(p+n*4.0)) direct=0.0;\n"
     "    float darken = shade_amount*open;\n"
-    "    if (dot(u_sun_colour.rgb, vec3(1.0)) > 0.0) {\n"
+    "    if (u_sky_fill.w>0.0) {\n"
+    "      float mist=u_sky_fill.w*open*smoothstep(2200.0,10500.0,length(p-u_eye.xyz));\n"
+    "      float fill=u_sun_colour.w*open, shade=(1.0-darken)*(1.0-mist);\n"
+    "      /* With no air volume, keep the separate weights for the full-resolution material. */\n"
+    "      if (u_airmode.z>0.5) air=vec4(fill,mist,1.0-shade,direct);\n"
+    "      else {\n"
+    "        shadow*=shade;\n"
+    "        if (u_airtint.w<1.5) air.a=direct;\n"
+    "        if (!emissive) atmosphere=u_sky_fill.rgb*fill*pow(max(surface.rgb,vec3(0.0)),vec3(2.2));\n"
+    "        atmosphere+=mist*mix(u_sky_fill.rgb,u_sun_colour.rgb,0.45)*0.45; }\n"
+    "    } else if (dot(u_sun_colour.rgb, vec3(1.0)) > 0.0) {\n"
     "      shadow *= 1.0 - darken;\n"
     "      if (u_airtint.w < 1.5) air.a = direct + u_sun_colour.w*open;\n"
     "    } else shadow *= 1.0 + direct - darken; }\n"
@@ -913,6 +943,7 @@ static const char *DDGI_LAMP_FS =
     "    vec3 albedo = texture(u_tex, uv).rgb, material;\n"
     "    if (!sprite && mesh_receiver(u_eye.xyz, p, 200.0, 100.0, material)) albedo = material;\n"
     "    added *= pow(albedo, vec3(2.2)); }\n"
+    "  added+=atmosphere;\n"
     "  float headroom=1.0-max(surface.r,max(surface.g,surface.b));\n"
     "  if (u_size.z>0.0 && !emissive && headroom>0.06) {\n"
     "    vec3 spill=spill_light(p,n,sprite);\n"
@@ -935,7 +966,7 @@ typedef struct {
 typedef struct {
     GLint nodes, tris, vram, rect, size, eye, count, shadow, caster, lamp, level_nodes, level_tris, sun, sun_colour, level, fog,
         cast, mask, sunmap, sunrow0, sunrow1, sunrow2, sunlook, skymap, skyrow, air, airshot, airbox, airlook, airtint, airmode,
-        caster_grid;
+        caster_grid, sky_fill;
 } DdgiLampUniforms;
 /* A camera, the BVH drawn under it and its casters and lights: what one context shows. */
 typedef struct DdgiFrame {
@@ -952,6 +983,7 @@ typedef struct DdgiFrame {
     uint64_t sun_map_revision;
     float sun[4], sun_colour[4]; /* as the shaders' u_sun and u_sun_colour, the fit's weight 0 for no sun */
     float sun_look[3];
+    float sky_fill[4];
     float sun_detail_weight[2];
     uint64_t sun_detail_stamp[2];
     float ambient;               /* the fit's light every surface has besides the lamps */
@@ -982,7 +1014,7 @@ typedef struct {
     DdgiLampUniforms la;
     GLint mix_lamps, mix_lit, mix_fog, mix_geo, mix_air, mix_ao_grid;
     GLint mix_glow_ms, mix_glow_snapshot, mix_glow_source;
-    GLint mix_sky_light;
+    GLint mix_sky_light, mix_sky_fill;
     GLuint lamp_tex, lamp_fbo, cast_tex, mask_tex, geo_tex, air_tex;
     int lamp_w, lamp_h, lamp_ready, lamp_air;
     int mask_valid, mask_words;
@@ -1041,6 +1073,9 @@ static void ddgi_authored_sky_direction(int level, float light[4]) {
 #endif
 static int ddgi_sun_active(void) {
     return s_ddgi_shadows && s_ddgi_sun && (s_ddgi_sun_found || s_ddgi_sky_light.light_scale > 0.0f);
+}
+static int ddgi_diffuse_sky(void) {
+    return s_ddgi_shadows && s_ddgi_sun && s_ddgi_sky_light.light_scale == 0.0f && s_ddgi_sky_light.fill_scale > 0.0f;
 }
 static float s_ddgi_shadow_strength = 1.8f, s_ddgi_contact = 1.0f, s_ddgi_lamp_strength = 1.5f;
 static DdgiContext s_ddgi_ctx[2]; /* the frame loop's context, the in-between presenter's */
@@ -2090,8 +2125,10 @@ static int ddgi_render_sun_maps(DdgiSunMaps *set, const DdgiFrame *frame, int re
                                               {-0.70710678f, -0.70710678f, 0.0f},
                                               {0.0f, -0.70710678f, 0.70710678f},
                                               {0.0f, -0.70710678f, -0.70710678f}};
-    if (ddgi_sunmap_update(set, 0, frame->sun, frame->level, NULL) < 0) return 0;
-    if (replace_atlas) ddgi_reserve_sun_detail(set);
+    if (frame->sun[3] > 0.0f) {
+        if (ddgi_sunmap_update(set, 0, frame->sun, frame->level, NULL) < 0) return 0;
+        if (replace_atlas) ddgi_reserve_sun_detail(set);
+    }
     for (int k = 0; k < DDGI_SKY_MAPS; ++k)
         if (ddgi_sunmap_update(set, 1 + k, sky[k], frame->level, NULL) < 0) return 0;
     return 1;
@@ -2108,18 +2145,21 @@ static void ddgi_update_sun_maps(DdgiFrame *frame) {
     const float key[5] = {frame->sun[0], frame->sun[1], frame->sun[2], (float)frame->level, (float)s_ddgi_level_faces_built};
     int bank = s_ddgi_sun_set;
     DdgiSunMaps *set = &s_ddgi_sun_maps[bank];
-    const int current = ddgi_sunmap_matches(set, 0, key, sizeof key);
+    const int directional = frame->sun[3] > 0.0f;
+    const int anchor = directional ? 0 : 1;
+    const int current = directional ? ddgi_sunmap_matches(set, 0, key, sizeof key)
+                                    : set->ready[1] && set->revision[1] == s_ddgi_level_revision;
     if (current) frame->sun_map_bank = bank;
-    if (s_interp_enabled && set->ready[0] && (!current || ddgi_detail_retry_ready(set, &s_ddgi_sun_maps[bank ^ 1]))) {
+    if (s_interp_enabled && set->ready[anchor] && (!current || (directional && ddgi_detail_retry_ready(set, &s_ddgi_sun_maps[bank ^ 1])))) {
         bank ^= 1;
         set = &s_ddgi_sun_maps[bank];
     }
     const int replace_atlas = !s_interp_enabled || bank != s_ddgi_sun_set || !set->ready[0];
     if (!ddgi_render_sun_maps(set, frame, replace_atlas)) return;
-    if (current && bank != s_ddgi_sun_set && set->sky_tiles != DDGI_SUN_DETAIL_LAST) return;
+    if (directional && current && bank != s_ddgi_sun_set && set->sky_tiles != DDGI_SUN_DETAIL_LAST) return;
     s_ddgi_sun_set = bank;
     frame->sun_map_bank = bank;
-    if (set->sky_tiles != DDGI_SUN_DETAIL_LAST) return;
+    if (!directional || set->sky_tiles != DDGI_SUN_DETAIL_LAST) return;
     /* Snap in light space on every sunlit level. The shader blends to the coarse map at the edge. */
     const int tile = ddgi_sunmap_update(set, set->detail_latest, frame->sun, frame->level, frame->eye);
     if (tile >= DDGI_SUN_DETAIL) {
@@ -2132,8 +2172,9 @@ static void ddgi_update_sun_maps(DdgiFrame *frame) {
 static const DdgiSunMaps *ddgi_sun_maps_for(const DdgiFrame *frame) {
     if (!frame->sun_map_revision || frame->sun_map_bank < 0) return NULL;
     const DdgiSunMaps *set = &s_ddgi_sun_maps[frame->sun_map_bank];
-    if (memcmp(set->key[0], frame->sun, 3 * sizeof(float))) return NULL;
-    for (int m = 0; m <= DDGI_SKY_MAPS; ++m)
+    const int directional = frame->sun[3] > 0.0f;
+    if (directional && memcmp(set->key[0], frame->sun, 3 * sizeof(float))) return NULL;
+    for (int m = directional ? 0 : 1; m <= DDGI_SKY_MAPS; ++m)
         if (!set->ready[m] || set->revision[m] != frame->sun_map_revision) return NULL;
     return set;
 }
@@ -2153,7 +2194,7 @@ static void ddgi_mover_coverage(DdgiFrame *frame, const GpuDdgiTriangle *current
         const GpuDdgiTriangle *now = i < frame->moving_count ? &current[i] : NULL;
         if (old && now && !memcmp(old, now, sizeof *old)) continue;
         if (!frame->movers.active) memset(frame->movers.bits, 0, sizeof frame->movers.bits);
-        for (int map = 0; map < DDGI_MOVER_MAPS; ++map) {
+        for (int map = frame->sun[3] > 0.0f ? 0 : 1; map < DDGI_MOVER_MAPS; ++map) {
             if (old) psx_ddgi_cover_mover(&frame->movers, map, maps->rows[map], old);
             if (now) psx_ddgi_cover_mover(&frame->movers, map, maps->rows[map], now);
         }
@@ -2948,6 +2989,7 @@ static void ddgi_update(float cy) {
             now->scene.lamp[now->scene.lamps++] = now->scene.muzzle[i];
         memset(now->sun, 0, sizeof now->sun);
         memset(now->sun_colour, 0, sizeof now->sun_colour);
+        memset(now->sky_fill, 0, sizeof now->sky_fill);
         now->movers.active = 0;
         memset(now->sun_detail_weight, 0, sizeof now->sun_detail_weight);
         memset(now->sun_detail_stamp, 0, sizeof now->sun_detail_stamp);
@@ -2956,12 +2998,24 @@ static void ddgi_update(float cy) {
         now->sun_look[0] = s_ddgi_sun_light * (authored ? profile->light_scale : 1.0f);
         now->sun_look[1] = s_ddgi_sun_shade * (authored ? profile->shade_scale : 1.0f);
         now->sun_look[2] = authored ? profile->spread : 1.0f;
-        if (sun && (!authored || now->level >= 0)) {
-            ddgi_sun_direction(profile, ddgi_current_sun_offset(), s_ddgi_fit_now.sun_dir, now->sun);
-            now->sun[3] = authored ? 1.0f : s_ddgi_fit_now.sun;
-            if (authored) {
+        const int diffuse_only = ddgi_diffuse_sky();
+        if ((sun || diffuse_only) && now->level >= 0) {
+            if (!diffuse_only) {
+                ddgi_sun_direction(profile, ddgi_current_sun_offset(), s_ddgi_fit_now.sun_dir, now->sun);
+                now->sun[3] = authored ? 1.0f : s_ddgi_fit_now.sun;
+            } else {
+                now->sun_look[0] = now->sun_look[1] = 0.0f;
+            }
+            if (authored || diffuse_only) {
                 memcpy(now->sun_colour, profile->colour, sizeof profile->colour);
                 now->sun_colour[3] = s_ddgi_sun_light*profile->fill_scale;
+#ifdef PSX_HAS_GAME_HOST
+                if (profile->fill_scale > 0.0f) {
+                    const float through = cloud_surface_light(s_ddgi_mission, now->sun, now->scene.tick, now->sky_fill);
+                    if (diffuse_only) now->sun_colour[3] *= through;
+                    else now->sun_look[0] *= through;
+                }
+#endif
             }
             ddgi_update_sun_maps(now);
             ddgi_mover_coverage(now, now->moving_count ? tris + count - now->moving_count : NULL);
@@ -3089,6 +3143,7 @@ static DdgiContext *ddgi_context(int thread) {
     ctx->mix_glow_snapshot = ddgi_uniform(ctx->mix_prog, "u_glow_snapshot");
     ctx->mix_glow_source = ddgi_uniform(ctx->mix_prog, "u_glow_source");
     ctx->mix_sky_light = ddgi_uniform(ctx->mix_prog, "u_sky_light");
+    ctx->mix_sky_fill = ddgi_uniform(ctx->mix_prog, "u_sky_fill");
     ctx->mix_flat_mask = ddgi_uniform(ctx->mix_prog, "u_flat_mask");
     ctx->mix_flat_valid = ddgi_uniform(ctx->mix_prog, "u_flat_valid");
     const GLuint l = ctx->lamp_prog;
@@ -3102,7 +3157,7 @@ static DdgiContext *ddgi_context(int thread) {
                                  ddgi_uniform(l, "u_sunrow2"), ddgi_uniform(l, "u_sunlook"), ddgi_uniform(l, "u_skymap"),
                                  ddgi_uniform(l, "u_skyrow"), ddgi_uniform(l, "u_air"), ddgi_uniform(l, "u_airshot"),
                                  ddgi_uniform(l, "u_airbox"), ddgi_uniform(l, "u_airlook"), ddgi_uniform(l, "u_airtint"),
-                                 ddgi_uniform(l, "u_airmode"), ddgi_uniform(l, "u_caster_grid")};
+                                 ddgi_uniform(l, "u_airmode"), ddgi_uniform(l, "u_caster_grid"), ddgi_uniform(l, "u_sky_fill")};
     ctx->built = 1;
     return ctx;
 }
@@ -3173,7 +3228,8 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     if (s_ddgi_lamps) for (int i = 0; i < f->scene.lamps; ++i)
         if (f->scene.lamp[i].dynamic && f->scene.lamp[i].weight > 0.0f && f->scene.lamp[i].power > 0.0f) { has_shots = 1; break; }
     /* The warped screen position cannot reconstruct a receiver for the sun map. */
-    const int sky = !teleport_warp && ddgi_sun_active() && f->sun[3] > 0.0f;
+    const int sky = !teleport_warp && ((ddgi_sun_active() && f->sun[3] > 0.0f) ||
+                                      (ddgi_diffuse_sky() && f->sky_fill[3] > 0.0f));
     const int emitters = !teleport_warp && s_ddgi_shadows && level >= 0 ? s_ddgi_emitter_bank[level] : 0;
     if (!s_ddgi_lamp_view && !s_ddgi_light_view && !s_ddgi_air_ends && s_ddgi_air_set[0] <= 0.0f &&
         s_ddgi_air_set[4] <= 0.5f && !has_shots && !probe && !emitters &&
@@ -3331,7 +3387,8 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     p_glActiveTexture(PSXGL_TEXTURE0 + DDGI_SUN_UNIT);
     const DdgiSunMaps *sun_maps = sky ? ddgi_sun_maps_for(f) : NULL;
     const int maps = sun_maps != NULL;
-    glBindTexture(GL_TEXTURE_2D, maps ? sun_maps->texture[0] : 0);
+    const int directional = maps && f->sun[3] > 0.0f;
+    glBindTexture(GL_TEXTURE_2D, directional ? sun_maps->texture[0] : 0);
     p_glActiveTexture(PSXGL_TEXTURE0 + DDGI_SKY_UNIT);
     glBindTexture(GL_TEXTURE_2D, maps ? sun_maps->texture[1] : 0);
     p_glActiveTexture(PSXGL_TEXTURE0);
@@ -3357,6 +3414,7 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
         p_glUniform4fv(ctx->la.skyrow, DDGI_ATLAS_UNIFORMS, &sky_rows[0][0]);
     }
     p_glUniform4f(ctx->la.sunlook, f->sun_look[0], f->sun_look[1], f->sun_look[2], maps ? 1.0f : 0.0f);
+    p_glUniform4fv(ctx->la.sky_fill, 1, f->sky_fill);
     p_glActiveTexture(PSXGL_TEXTURE0 + 5);
     glBindTexture(GL_TEXTURE_2D, f->air >= 0 ? s_ddgi_air_tex[f->air] : 0);
     p_glActiveTexture(PSXGL_TEXTURE0 + 1);
@@ -3370,13 +3428,15 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     const float air_density = f->air >= 0 || maps ? s_ddgi_air_set[0] : 0.0f;
     const char *dump_path = getenv("PSX_DDGI_AIR_DUMP"), *dump_at = getenv("PSX_DDGI_AIR_DUMP_AT");
     const int sky_target = maps && (f->sun_colour[0] + f->sun_colour[1] + f->sun_colour[2]) > 0.0f && !s_ddgi_air_ends;
-    const int air_target = air_density > 0.0f || (dump_path && dump_at) || sky_target;
+    const int sky_weights = sky_target && f->sky_fill[3] > 0.0f && air_density <= 0.0f &&
+                            !s_ddgi_lamp_view && s_ddgi_air_set[4] <= 0.5f && !(dump_path && dump_at);
+    const int air_target = sky_weights ? 2 : (air_density > 0.0f || (dump_path && dump_at) || sky_target);
     if (ctx->lamp_air != air_target) {
         p_glBindFramebuffer(PSXGL_FRAMEBUFFER, ctx->lamp_fbo);
         p_glDrawBuffers(air_target ? 3 : 2, targets);
         ctx->lamp_air = air_target;
     }
-    p_glUniform4f(ctx->la.airlook, air_density, maps ? s_ddgi_air_set[1] : 0.0f, 24.0f,
+    p_glUniform4f(ctx->la.airlook, air_density, directional ? s_ddgi_air_set[1] : 0.0f, 24.0f,
                   fminf(air_far, 12000.0f));
     /* The fog's colour gives the air its hue, at the same brightness. */
     const float clear_lum = 0.2126f * s_clear_rgb[0] + 0.7152f * s_clear_rgb[1] + 0.0722f * s_clear_rgb[2];
@@ -3384,7 +3444,7 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     if (s_clear_known && clear_lum > 0.02f)
         for (int k = 0; k < 3; ++k) tint[k] = 0.5f + 0.5f * s_clear_rgb[k] / clear_lum;
     p_glUniform4f(ctx->la.airtint, tint[0], tint[1], tint[2], s_ddgi_air_ends ? 2.0f : 1.0f);
-    p_glUniform4f(ctx->la.airmode, s_ddgi_air_open_now ? 1.0f : 0.0f, 0.25f, 0.0f, 0.0f);
+    p_glUniform4f(ctx->la.airmode, s_ddgi_air_open_now ? 1.0f : 0.0f, 0.25f, (float)sky_weights, 0.0f);
     p_glUniform1i(ctx->la.level_nodes, 10);
     p_glUniform1i(ctx->la.level_tris, 11);
     p_glUniform4f(ctx->la.level, level >= 0 ? 1.0f : 0.0f, level >= 0 && f->moving_complete ? 1.0f : 0.0f,
@@ -3435,13 +3495,13 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
                 const float far_air = s_fade_rows > 1 && s_fade_step > 0.0f ? s_fade_start + s_fade_step * (float)s_fade_rows : 8000.0f;
                 fprintf(out, "air %d %d eye %.3f %.3f %.3f sun %.6f %.6f %.6f density %.6f sun_strength %.4f steps 24 far %.1f "
                         "fog %.3f %.3f %.4f %d box %.1f %.1f %.1f %.1f level %d ends %d tint %.4f %.4f %.4f\n", lw, lh, f->eye[0], f->eye[1], f->eye[2],
-                        f->sun[0], f->sun[1], f->sun[2], s_ddgi_air_set[0], maps ? s_ddgi_air_set[1] : 0.0f,
+                        f->sun[0], f->sun[1], f->sun[2], s_ddgi_air_set[0], directional ? s_ddgi_air_set[1] : 0.0f,
                         fminf(far_air, 12000.0f), s_fade_start, fog_length, s_fade_side, s_fade_rows > 1 && fog_length > 0.0f,
                         f->air_box[0], f->air_box[1], f->air_box[2], f->air_box[3], f->level, s_ddgi_air_ends, tint[0], tint[1], tint[2]);
                 fwrite(pixels, sizeof(float) * 4u, (size_t)lw * (size_t)lh, out);
                 const float empty[3][4] = {0};
                 fwrite(maps ? sun_maps->rows[0] : empty, sizeof empty, 1, out);
-                float *map = maps ? (float *)malloc(sizeof(float) * DDGI_SUNMAP * DDGI_SUNMAP) : NULL;
+                float *map = directional ? (float *)malloc(sizeof(float) * DDGI_SUNMAP * DDGI_SUNMAP) : NULL;
                 if (map) {
                     p_glActiveTexture(PSXGL_TEXTURE0 + DDGI_SUN_UNIT);
                     glGetTexImage(GL_TEXTURE_2D, 0, 0x1902 /* GL_DEPTH_COMPONENT */, GL_FLOAT, map);
@@ -3528,8 +3588,11 @@ static int ddgi_mix_begin(int thread, GLuint color, GLuint depth, DdgiGlow glow,
     p_glUniform1i(ctx->mix_flat_valid, ctx->flat_ready);
     p_glUniform4f(ctx->mix_sky_light, ctx->frame.sun_colour[0], ctx->frame.sun_colour[1], ctx->frame.sun_colour[2],
                   s_ddgi_air_ends || glow.source == DDGI_GLOW_UNAVAILABLE ? 0.0f : 1.0f);
+    if (ctx->lamp_air == 2) p_glUniform4fv(ctx->mix_sky_fill, 1, ctx->frame.sky_fill);
+    /* A ray endpoint dump holds world coordinates, not scattered light. */
+    const int endpoints = s_ddgi_air_ends && ctx->frame.sky_fill[3] > 0.0f;
     p_glUniform4f(ctx->mix_lit, 1.0f, s_ddgi_lamp_view ? 1.0f : 0.0f, s_ddgi_air_set[4] > 0.5f ? 1.0f : 0.0f,
-                  ctx->lamp_air ? 1.0f : 0.0f);
+                  endpoints ? 0.0f : (float)ctx->lamp_air);
     const float fog_length = s_fade_step * (float)s_fade_rows;
     p_glUniform4f(ctx->mix_fog, s_fade_start, fog_length, s_fade_side, s_fade_rows > 1 && fog_length > 0.0f ? 1.0f : 0.0f);
     p_glUniform4f(ctx->mu.uv_rect, u0, v0, u1, v1);
@@ -3571,6 +3634,11 @@ static void ddgi_present_between(const DdgiFrame *before, const DdgiFrame *after
         memcpy(shown->eye, nearer->eye, sizeof shown->eye);
     }
     shown->centre_y = before->centre_y * keep + after->centre_y * (1.0f - keep);
+    if (before->sky_fill[3] > 0.0f && after->sky_fill[3] > 0.0f && ticks <= 6u) {
+        shown->sun_look[0] += keep * (before->sun_look[0] - after->sun_look[0]);
+        shown->sun_colour[3] += keep * (before->sun_colour[3] - after->sun_colour[3]);
+        for (int i = 0; i < 3; ++i) shown->sky_fill[i] += keep * (before->sky_fill[i] - after->sky_fill[i]);
+    }
     if (before->sun_map_bank == after->sun_map_bank && before->sun_map_revision == after->sun_map_revision &&
         !memcmp(before->sun, after->sun, sizeof after->sun)) {
         if (before->sun_detail_stamp[0] == after->sun_detail_stamp[0]) {

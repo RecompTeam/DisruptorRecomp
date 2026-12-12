@@ -30,13 +30,19 @@ constexpr uint32_t kTextureTable = 0x8007162Cu;
 constexpr uint32_t kTextureCount = 0x800717B4u;
 
 /* Panorama u is minus the heading in turns, and heading zero faces +x. */
-constexpr GpuDdgiSkyLight kGauntletSun{301.0f, 30.0f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1};
-constexpr GpuDdgiSkyLight kFactorySun{49.0f, 49.0f, {1.0f, 0.82f, 0.51f}, 0.55f, 0.45f, 2.6f, 0.0f, 1};
-constexpr GpuDdgiSkyLight kRooftopsSun{132.0f, 26.0f, {0.96f, 0.98f, 1.0f}, 0.80f, 0.60f, 1.5f, 0.0f, 1};
-constexpr GpuDdgiSkyLight kJupiterSun{26.2376f, 45.6823f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1};
-constexpr GpuDdgiSkyLight kTritonMoon{328.0f, 18.0f, {0.46f, 0.66f, 1.0f}, 0.40f, 0.10f, 1.15f, 0.28f, 1};
-constexpr GpuDdgiSkyLight kMissionSixSun{48.63f, 32.26f, {1.0f, 0.83f, 0.57f}, 0.62f, 0.55f, 1.8f, 0.0f, 1};
-constexpr GpuDdgiSkyLight kPrisonMoon{132.0f, 41.0f, {0.54f, 0.61f, 0.92f}, 0.32f, 0.10f, 1.6f, 0.18f, 1};
+constexpr GpuDdgiSkyLight kGauntletSun{301.0f, 30.0f, {1.0f, 0.94f, 0.83f}, 0.81f, 0.55f, 1.5f, 0.46f, 1};
+constexpr GpuDdgiSkyLight kFactorySun{49.0f, 49.0f, {1.0f, 0.82f, 0.51f}, 0.58f, 0.44f, 2.6f, 0.44f, 1};
+constexpr GpuDdgiSkyLight kRooftopsSun{132.0f, 26.0f, {1.0f, 0.88f, 0.71f}, 0.93f, 0.62f, 1.5f, 0.43f, 1};
+constexpr GpuDdgiSkyLight kJupiterSun{26.2376f, 45.6823f, {1.0f, 0.53f, 0.35f}, 1.05f, 0.58f, 2.1f, 0.82f, 1};
+constexpr GpuDdgiSkyLight kTritonMoon{328.0f, 18.0f, {0.45f, 0.73f, 1.0f}, 0.54f, 0.23f, 1.15f, 0.58f, 1};
+constexpr GpuDdgiSkyLight kMissionSixSun{48.63f, 32.26f, {1.0f, 0.69f, 0.43f}, 0.78f, 0.48f, 2.0f, 0.53f, 1};
+constexpr GpuDdgiSkyLight kPrisonMoon{132.0f, 41.0f, {0.54f, 0.61f, 0.92f}, 0.46f, 0.24f, 1.6f, 0.32f, 1};
+/* Diffuse profiles use only sky visibility. Their horizon colour tints the distance. */
+constexpr GpuDdgiSkyLight kAntarcticaSky{0, 0, {0.70f, 0.83f, 1.0f}, 0, 0, 1, 0.52f, 0};
+constexpr GpuDdgiSkyLight kIoSky{0, 0, {0.94f, 0.50f, 0.12f}, 0, 0, 1, 0.35f, 0};
+constexpr GpuDdgiSkyLight kOrbitSky{0, 0, {0.18f, 0.45f, 0.91f}, 0, 0, 1, 0.56f, 0};
+constexpr GpuDdgiSkyLight kDreamSky{0, 0, {0.91f, 0.07f, 0.035f}, 0, 0, 1, 0.68f, 0};
+constexpr GpuDdgiSkyLight kFortressSky{0, 0, {0.42f, 0.37f, 0.63f}, 0, 0, 1, 0.58f, 0};
 
 const GpuDdgiSkyLight *sky_light(int mission) {
     switch (mission) {
@@ -46,7 +52,12 @@ const GpuDdgiSkyLight *sky_light(int mission) {
         case 4: return &kJupiterSun;
         case 5: return &kTritonMoon;
         case 6: return &kMissionSixSun;
+        case 8: return &kAntarcticaSky;
+        case 9: return &kIoSky;
+        case 11: return &kOrbitSky;
+        case 12: return &kDreamSky;
         case 14: return &kPrisonMoon;
+        case 15: return &kFortressSky;
         default: return nullptr;
     }
 }
@@ -102,13 +113,15 @@ void world_draw(CPUState *cpu, uint32_t) {
                             psx_video_timing_is_pal() ? 50 : 60);
     }
     disruptor::ddgi_level::begin_moving_frame(gte_pose_current_sequence());
-    /* A light authored to the panorama sits over the baked lights, so it takes no part in their fit. */
+    /* Training and Jupiter keep their daylight terms in the fit so the indoor lamps retain their baked shares. */
     const GpuDdgiSkyLight *profile = sky_light(loaded_mission);
     const bool authored = profile && profile->light_scale > 0.0f;
     /* Reactor, Antarctica, Io, Orbiting Habitat, Dream and Fortress. */
     const bool sun_blocked = (loaded_mission >= 7u && loaded_mission <= 9u) || loaded_mission == 11u ||
                              loaded_mission == 12u || loaded_mission == 15u;
-    const int asked = !gl_renderer_ddgi_sun() || authored || sun_blocked ? -1 : loaded_mission == 1u ? 1 : 0;
+    const bool retain_daylight = profile == &kGauntletSun || profile == &kJupiterSun;
+    const int asked = !gl_renderer_ddgi_sun() || (authored && !retain_daylight) || sun_blocked
+                          ? -1 : loaded_mission == 1u ? 1 : 0;
     gl_renderer_ddgi_sun_ask(asked, 35.0f, 50.0f);
     disruptor::ddgi_level::publish_if_changed();
 }

@@ -49,8 +49,10 @@ static inline int psx_ddgi_emitter(float *out, const GpuDdgiTriangle *pair, cons
     float reach = 1180.0f;
     float colour[3];
     if (kind == DDGI_LAVA) {
-        colour[0] = 0.88f; colour[1] = 0.24f; colour[2] = 0.025f;
-        reach = 1140.0f;
+        colour[0] = mission == 9 ? 1.08f : 0.88f;
+        colour[1] = mission == 9 ? 0.30f : 0.24f;
+        colour[2] = 0.025f;
+        reach = mission == 9 ? 1350.0f : 1140.0f;
     } else if (kind == DDGI_RIVER) {
         colour[0] = 0.06f; colour[1] = 0.52f; colour[2] = 0.025f;
         reach = 1160.0f;
@@ -72,6 +74,16 @@ static inline int psx_ddgi_emitter(float *out, const GpuDdgiTriangle *pair, cons
         if (baked < 6.0f * 148.0f || peak < 0.045f) return 0;
         const float gain = fminf(0.7f, 0.42f + peak) / peak;
         for (int channel = 0; channel < 3; ++channel) colour[channel] *= gain;
+        /* Reactor has no open sky. Separate the cold rings from the warm service lights. */
+        if (mission == 7 && pair->clut == 0x3f14 && colour[2] > 1.25f * colour[0]) {
+            colour[0] *= 0.72f;
+            colour[1] *= 1.12f;
+            colour[2] *= 1.32f;
+            reach = 1400.0f;
+        } else if (mission == 7 && pair->clut == 0x3914 && colour[0] > colour[1]) {
+            colour[1] *= 0.75f;
+            colour[2] *= 0.60f;
+        }
     }
     float normals[2][3];
     const float area0 = psx_ddgi_face_normal(pair, -1.0f, normals[0]);

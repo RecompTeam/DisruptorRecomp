@@ -228,7 +228,10 @@ require(
     in function_body(lighting, "static void ddgi_capture_set(void)")
     and "const int probes = ddgi_probes_enabled(), sun = ddgi_sun_active();" in update
     and "if (probes && now->valid) ddgi_probe_update(now);" in update
-    and "const int sky = !teleport_warp && ddgi_sun_active() && f->sun[3] > 0.0f;" in lamp
+    and "const int sky = !teleport_warp && ((ddgi_sun_active() && f->sun[3] > 0.0f)" in lamp
+    and "(ddgi_diffuse_sky() && f->sky_fill[3] > 0.0f)" in lamp
+    and "return s_ddgi_shadows && s_ddgi_sun &&" in function_body(lighting, "static int ddgi_diffuse_sky(void)")
+    and "directional ? s_ddgi_air_set[1] : 0.0f" in lamp
     and "f->sun[2], sky ? f->sun[3] : 0.0f);" in lamp
     and "f->sun_colour[2], sky ? f->sun_colour[3] : 0.0f);" in lamp,
     "each child uses its parent in world capture, render updates and the display of retained frames",
@@ -248,7 +251,7 @@ require(
     and "m <= DDGI_SKY_MAPS; ++m)" in sun_map_select
     and "!set->ready[m] || set->revision[m] != frame->sun_map_revision" in sun_map_select
     and "&s_ddgi_sun_maps[frame->sun_map_bank]" in sun_map_select
-    and "!current || ddgi_detail_retry_ready(set, &s_ddgi_sun_maps[bank ^ 1])" in sun_map_write
+    and "!current || (directional && ddgi_detail_retry_ready(set, &s_ddgi_sun_maps[bank ^ 1]))" in sun_map_write
     and "bank ^= 1;" in sun_map_write
     and "if (!ddgi_render_sun_maps(set, frame, replace_atlas)) return;" in sun_map_write
     and "frame->sun_map_bank = bank;" in sun_map_write

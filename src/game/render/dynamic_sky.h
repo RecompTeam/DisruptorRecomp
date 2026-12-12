@@ -1,5 +1,7 @@
 #pragma once
 
+#include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 
 enum {
@@ -82,10 +84,64 @@ static inline float sky_atmosphere_phase(uint32_t prior, uint32_t current, float
     return sky_phase_for_cycle(prior, current, alpha, SKY_ATMOSPHERE_CYCLE);
 }
 
+enum { SKY_VEIL_SIDE = 32 };
+
 /* Bounds of the enclosed floor with the three observation windows, in the game's camera coordinates. */
 static inline int jupiter_window_deck(const int32_t eye[3]) {
     return eye[0] >= 2480 && eye[0] <= 3840 && eye[1] >= 2624 && eye[1] < 2880 &&
            eye[2] >= 1660 && eye[2] <= 3570;
+}
+
+typedef struct {
+    float fill[4]; /* diffuse RGB, maximum distance haze */
+    float height, cosine, sine, scale_x, scale_y, wind_x, wind_y, absorption;
+} SkySurface;
+
+/* The wind and projection follow each upper layer in dynamic_sky_glsl.h. Indices are loaded levels. */
+static inline const SkySurface *sky_surface(int level) {
+    static const SkySurface surfaces[16] = {
+        { {0}, 0 },
+        {{.64f,.77f,.95f,.035f}, .019f,1,0,.83f*1.35f,1.28f*1.35f,-2,3,.18f},
+        {{.84f,.72f,.28f,.082f}, .019f,1,0,.83f*1.35f,1.28f*1.35f,-2,3,.29f},
+        {{.47f,.65f,.97f,.043f}, .050f,.93969f,.34202f,.80f,2.60f,-7,2,.25f},
+        {{.66f,.19f,.93f,.085f}, .085f,.866025f,.5f,.62f,2.40f,-5,1,.34f},
+        {{.25f,.58f,.96f,.012f}, .065f,.93969f,-.34202f,.82f,2.15f,-3,1,.15f},
+        {{.98f,.39f,.21f,.057f}, .085f,.92388f,-.38268f,.75f,3.40f,-9,1,.28f},
+        { {0}, 0 },
+        {{.57f,.78f,1.0f,.074f}, .055f,.965926f,.258819f,.80f,2.35f,-6,2,.24f},
+        {{.93f,.43f,.16f,.055f}, .019f,1,0,.83f*1.35f,1.28f*1.35f,-2,3,.17f},
+        { {0}, 0 },
+        {{.23f,.58f,1.0f,.001f}, 0},
+        {{.96f,.12f,.25f,.040f}, 0},
+        { {0}, 0 },
+        {{.38f,.37f,.85f,.009f}, .085f,.93969f,.34202f,.86f,1.55f,-4,1,.22f},
+        {{.33f,.78f,.61f,.038f}, .105f,.866025f,.5f,.72f,2.15f,7,-3,.34f},
+    };
+    return (unsigned)level < 16u && surfaces[level].fill[3] > 0.f ? &surfaces[level] : NULL;
+}
+
+static inline float sky_transmission(const SkySurface *layer, const unsigned char *veil, const float light[3],
+                                     float scale, uint32_t tick) {
+    if (layer->height <= 0.f) return 1.f;
+    const float up = fmaxf(0.f, -light[1]);
+    const float shell = 2.f + layer->height;
+    const float projection = shell * scale / (sqrtf(up * up + layer->height * shell) + up);
+    const float phase = sky_atmosphere_phase(tick, tick, 1.f);
+    const float side = (float)SKY_VEIL_SIDE;
+    const float x = layer->cosine * light[0] - layer->sine * light[2];
+    const float z = layer->sine * light[0] + layer->cosine * light[2];
+    const float u = (x * projection * layer->scale_x + layer->wind_x * phase) * side - .5f;
+    const float v = (z * projection * layer->scale_y + layer->wind_y * phase) * side - .5f;
+    const float left = floorf(u), top = floorf(v);
+    float density = 0.f;
+    for (int row = 0; row < 2; ++row) {
+        const unsigned y = (unsigned)((int)top + row) & (SKY_VEIL_SIDE - 1);
+        for (int column = 0; column < 2; ++column) {
+            const unsigned x = (unsigned)((int)left + column) & (SKY_VEIL_SIDE - 1);
+            density += (row ? v-top : 1.f-(v-top)) * (column ? u-left : 1.f-(u-left)) * veil[y * SKY_VEIL_SIDE + x];
+        }
+    }
+    return 1.f - layer->absorption * (density / 255.f);
 }
 
 static inline float sky_orbit_phase(uint32_t prior, uint32_t current, float alpha) {

@@ -17,6 +17,7 @@ extern const size_t disruptor_sky_orbit_earth_size;
 typedef struct {
     GLuint texture;
     int attempted, orbit;
+    unsigned char veil[SKY_VEIL_SIDE * SKY_VEIL_SIDE];
 } CloudField;
 
 typedef struct {
@@ -90,6 +91,8 @@ static void cloud_field_prepare(CloudField *field) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, field->orbit ? GL_CLAMP_TO_EDGE : GL_REPEAT);
         for (int level = 0; ; ++level) {
             glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            if (!field->orbit && width == SKY_VEIL_SIDE && height == SKY_VEIL_SIDE)
+                for (int i = 0; i < width * height; ++i) field->veil[i] = pixels[4*i+3];
             if (width == 1 && height == 1) break;
             const int half_width = width > 1 ? width/2 : 1, half_height = height > 1 ? height/2 : 1;
             const int right = width > 1 ? 4 : 0, below = height > 1 ? 4*width : 0;
@@ -125,6 +128,22 @@ static int cloud_field_bind(CloudField *field, int orbit) {
     if (field->texture) glBindTexture(GL_TEXTURE_2D, field->texture);
     p_glActiveTexture((GLenum)active);
     return field->texture != 0;
+}
+
+static float cloud_surface_light(int level, const float sun[3], uint32_t tick, float fill[4]) {
+    const SkyAtmosphereProfile *profile = sky_atmosphere_profile(level);
+    const SkySurface *layer = sky_surface(level);
+    if (!profile || !layer) return 1.f;
+    memcpy(fill, layer->fill, sizeof layer->fill);
+    if (!psx_game_enhanced_skyboxes() || !s_cloud_game.texture || s_cloud_game.orbit)
+        return 1.f - .5f * layer->absorption;
+    if (profile->medium == SKY_ATMOSPHERE_DREAM_STORM) {
+        const float pulse = sinf(6.2831853f * 3.f * sky_dream_phase(tick, tick, 1.f));
+        fill[2] += .10f * pulse;
+        return .88f + .12f * pulse;
+    }
+    const float zenith[3] = {0,-1,0};
+    return sky_transmission(layer, s_cloud_game.veil, profile->celestial ? sun : zenith, profile->upper_scale, tick);
 }
 
 static void cloud_disable(CloudUniforms *uniforms) {
