@@ -286,6 +286,22 @@ void ask_open(browser::Place place) {
     g_asked = OpenRequest{place, generation};
 }
 
+// Only the emulation thread can invoke the game's sound routine.
+void note_pause_open(uint64_t generation) {
+    std::scoped_lock lock(g_mutex);
+    g_pause_browser.shown(generation);
+}
+
+void note_pause_move(uint64_t generation) {
+    std::scoped_lock lock(g_mutex);
+    g_pause_browser.moved(generation);
+}
+
+browser::PauseCue take_pause_cue() {
+    std::scoped_lock lock(g_mutex);
+    return g_pause_browser.take_cue();
+}
+
 void note_context(browser::Place place) {
     std::scoped_lock lock(g_mutex);
     g_context[static_cast<size_t>(place)] = Clock::now();

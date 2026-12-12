@@ -18,6 +18,8 @@ namespace disruptor::state_browser {
 
 inline constexpr int kSlots = 11, kColumns = 4, kRows = 3;
 
+enum class PauseCue { none, opened, moved };
+
 /* Changes are serialized by the screen's mutex; the native draw hook only reads the current owner. */
 class PauseGeneration {
 public:
@@ -34,12 +36,31 @@ public:
     bool release(uint64_t owner = 0) {
         if (owner && !owns(owner)) return false;
         active_.store(0);
+        shown_ = opening_ = false;
+        moves_ = 0;
         return true;
+    }
+
+    void shown(uint64_t owner) {
+        if (owns(owner) && !shown_) shown_ = opening_ = true;
+    }
+
+    void moved(uint64_t owner) {
+        if (owns(owner) && shown_) ++moves_;
+    }
+
+    PauseCue take_cue() {
+        if (std::exchange(opening_, false)) return PauseCue::opened;
+        if (!moves_) return PauseCue::none;
+        --moves_;
+        return PauseCue::moved;
     }
 
 private:
     std::atomic<uint64_t> active_{0};
     uint64_t next_ = 0;
+    bool shown_ = false, opening_ = false;
+    unsigned moves_ = 0;
 };
 
 enum class Word {

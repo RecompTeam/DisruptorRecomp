@@ -83,12 +83,25 @@ void test_pause_generation() {
     browser::PauseGeneration pauses;
     const uint64_t first = pauses.acquire();
     expect(pauses.owns(first) && pauses.acquire() == 0, "only one pause browser can own the panel at a time");
+    pauses.moved(first);
+    expect(pauses.take_cue() == browser::PauseCue::none, "no confirmation or slot sound until the UI can open");
     expect(pauses.release() && !pauses.owns(first), "context loss cancels the open browser");
     const uint64_t second = pauses.acquire();
+    pauses.shown(first);
+    expect(pauses.take_cue() == browser::PauseCue::none, "a late callback cannot confirm a discarded request");
+    pauses.shown(second);
+    pauses.shown(second);
+    pauses.moved(second);
+    pauses.moved(second);
+    expect(pauses.take_cue() == browser::PauseCue::opened && pauses.take_cue() == browser::PauseCue::moved &&
+               pauses.take_cue() == browser::PauseCue::moved && pauses.take_cue() == browser::PauseCue::none,
+           "one opening cue and two quick moves survive until the next ticks");
+    pauses.moved(second);
     expect(second != first && pauses.owns(second) && !pauses.owns(first),
            "a poll of the old open browser detects a newer request even when both use the same pause scene");
     expect(!pauses.release(first) && pauses.owns(second), "closing the stale view cannot release the new request's panel");
     expect(pauses.release(second) && pauses.active() == 0, "the current view can release the panel normally");
+    expect(pauses.take_cue() == browser::PauseCue::none, "closing drops a pending move");
 }
 
 void test_front_end() {

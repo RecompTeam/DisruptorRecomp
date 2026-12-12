@@ -92,6 +92,9 @@ void note_ask_refused();
 void publish_pause_row(std::vector<Run> runs);
 void note_mission_names(const std::array<std::string, 13> &names);
 void ask_open(state_browser::Place place);
+void note_pause_open(uint64_t generation);
+void note_pause_move(uint64_t generation);
+state_browser::PauseCue take_pause_cue();
 void note_context(state_browser::Place place);
 
 /* The screen's side. While it is asked and not yet ready to open it holds the input already. LOAD GAME is the screen's

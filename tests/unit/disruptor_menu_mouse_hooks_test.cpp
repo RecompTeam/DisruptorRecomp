@@ -63,6 +63,8 @@ int g_title_blocked = 0;
 int g_pause_opens = 0, g_fonts = 0, g_menu_fonts = 0, g_finished = 0, g_refused = 0;
 int g_pause_releases = 0;
 bool g_pause_panel_hidden = false;
+disruptor::state_browser::PauseGeneration g_pause_browser;
+std::vector<uint32_t> g_cues;
 int g_options_opens = 0;
 bool g_screen_ready = false;
 std::vector<disruptor::state_screen::Run> g_runs;
@@ -131,6 +133,12 @@ int psx_mod_register_function_entry_plugin(const char *, uint32_t address, PSXMo
 }
 
 uint32_t psx_mod_read_word(uint32_t address) { return g_words[address]; }
+uint32_t psx_mod_call_guest(CPUState *cpu, uint32_t function, uint32_t resume, uint32_t cue, uint32_t, uint32_t, uint32_t) {
+    expect(cpu && function == 0x80012A0Cu && ((cue == 27u && resume == 0x800395B4u) ||
+           (cue == 28u && resume == 0x80039730u)), "use the game's pause sounds and return sites");
+    g_cues.push_back(cue);
+    return 0;
+}
 void psx_mod_write_word(uint32_t address, uint32_t value) { g_words[address] = value; }
 uint8_t psx_mod_read_byte(uint32_t address) {
     if (address >= pointer::kGlyphWidths && address < pointer::kGlyphWidths + 64u) return 10u;
@@ -165,14 +173,16 @@ void note_ask_refused() { ++g_refused; }
 bool screen_ready() { return g_screen_ready; }
 void note_mission_names(const std::array<std::string, 13> &) {}
 void ask_open(state_browser::Place place) {
-    if (place == state_browser::Place::pause) {
-        ++g_pause_opens;
-        g_pause_panel_hidden = true;
-    }
+    if (place != state_browser::Place::pause || g_pause_panel_hidden) return;
+    ++g_pause_opens;
+    g_pause_panel_hidden = true;
+    g_pause_browser.acquire();
 }
+state_browser::PauseCue take_pause_cue() { return g_pause_browser.take_cue(); }
 bool pause_panel_hidden() { return g_pause_panel_hidden; }
 void release_pause_panel(uint64_t) {
     g_pause_panel_hidden = false;
+    g_pause_browser.release();
     ++g_pause_releases;
 }
 void note_context(state_browser::Place) {}
@@ -390,6 +400,7 @@ void test_closed_gates(bool replaying) {
 
 /* The pause menu in play: its lines in the small font, 8 a glyph here, the tick reading its buttons before they are drawn. */
 void test_pause(bool replaying) {
+    g_cues.clear();
     g_words[rows::kScreen] = 0u;
     g_bytes[rows::kPauseState] = rows::kPaused;
     g_words[rows::kPauseAsks] = 0u;
@@ -414,6 +425,8 @@ void test_pause(bool replaying) {
     tick();
     lines();
     expect(g_words[rows::kPauseCursor] == (replaying ? 0u : 1u), "a second tick and the draw leave it");
+    expect(replaying ? g_cues.empty() : g_cues == std::vector<uint32_t>{27u},
+           "moving the pointer onto another line sounds once, and a stationary pointer stays silent");
     expect(disruptor_menu_buttons(1, 0) == (replaying ? 0u : rows::kCross) && disruptor_menu_buttons(0, 0) == 0u &&
                disruptor_menu_buttons(0, 1) == 0u, "only the left button selects ABORT");
     disruptor_menu_buttons(0, 0);
@@ -568,6 +581,7 @@ void test_load_game(bool replaying) {
 }
 
 void test_pause_row(bool replaying) {
+    g_cues.clear();
     g_pointer = false;
     disruptor_states_row_reset();
     g_bytes[rows::kPauseState] = rows::kPaused;
@@ -585,6 +599,8 @@ void test_pause_row(bool replaying) {
     tick();
     expect(g_words[kPadBefore] == kDown && g_words[rows::kPauseCursor] == 0u,
            "Down from RESUME comes onto the pause's row: the press is marked down a frame before");
+    tick();
+    expect(g_cues == std::vector<uint32_t>{27u}, "the two rows sharing the resume cursor sound once per move");
     const CPUState resume = pause_line_at(rows::kResumeDrawn, 106u, "RESUME", 0);
     expect(g_words[resume.gpr[29] + 16u] == 0u && resume.gpr[7] == 106u, "RESUME is not lit while the row is, and stands at 106");
     expect(!g_runs.empty() && g_fonts > 0 && g_runs.front().y >= 120, "the row is given to the host to draw under RESUME in the pause's font");
@@ -593,6 +609,29 @@ void test_pause_row(bool replaying) {
     tick();
     expect(g_words[kPadBefore] == kChoice && g_pause_opens == (replaying ? 0 : 1), "a choice on it opens the screen, the game never sees it");
     expect(g_pause_panel_hidden == !replaying, "only an accepted pause browser request hides the panel");
+    expect(g_cues == std::vector<uint32_t>{27u}, "a pending request does not yet sound");
+    if (!replaying) {
+        g_cues.clear();
+        g_words[kPadBefore] = 0u;
+        tick();
+        expect(g_cues.empty(), "an already open state browser cannot play another confirmation");
+        const auto owner = g_pause_browser.active();
+        g_pause_browser.shown(owner);
+        g_pause_browser.moved(owner);
+        g_pause_browser.moved(owner);
+        tick();
+        tick();
+        tick();
+        tick();
+        expect(g_cues == std::vector<uint32_t>{28u, 27u, 27u}, "the browser opens once and sounds both moves between ticks");
+    } else {
+        g_cues.clear();
+        disruptor_states_row_reset();
+        g_words[kPadNow] = kDown | kChoice;
+        g_words[kPadBefore] = 0u;
+        tick();
+        expect(g_cues == std::vector<uint32_t>{27u}, "a replay moves even when the simultaneous choice opens no browser");
+    }
     g_words[kPadNow] = kUp;
     g_words[kPadBefore] = 0u;
     tick();
@@ -606,8 +645,10 @@ void test_pause_row(bool replaying) {
            "OPTIONS opens only the hint and consumes the original volume directions");
     g_words[rows::kPauseAsks] = 1u;
     g_words[kPadNow] = 0u;
+    g_cues.clear();
     tick();
     expect(g_runs.empty(), "while ABORT asks there is no row");
+    expect(g_cues.empty(), "the guest handles its own abort dialog sound");
     g_words[rows::kPauseAsks] = 0u;
     g_title_blocked = 1;
     g_finished = 0;

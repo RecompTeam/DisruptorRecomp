@@ -26,6 +26,9 @@ struct Ui {
     Phase phase = Phase::closed;
     browser::Model model;
     uint64_t pause_generation = 0;
+    int last_slot = 0;
+    browser::Ask last_question = browser::Ask::none;
+    bool last_answer = false;
     std::array<screen::Card, browser::kSlots> cards{};
     std::array<unsigned, browser::kSlots> textures{};
     std::array<bool, browser::kSlots> renew{};
@@ -91,6 +94,9 @@ void open(Ui &ui, browser::Place place, uint64_t generation = 0) {
     ui.model = {};
     ui.model.place = place;
     ui.pause_generation = generation;
+    ui.last_slot = ui.model.cursor;
+    ui.last_question = ui.model.asking;
+    ui.last_answer = ui.model.yes;
     if (place == browser::Place::front_end) {
         ui.model.cursor = 0;
         for (int slot = 0; slot < browser::kGameSlots; ++slot)
@@ -107,6 +113,7 @@ void open(Ui &ui, browser::Place place, uint64_t generation = 0) {
     remember_held_triggers(ui);
     ui.pointed.reset();
     ui.opened = Clock::now();
+    if (place == browser::Place::pause) screen::note_pause_open(generation);
 }
 
 void close(Ui &ui) {
@@ -299,9 +306,20 @@ browser::FrontLayout front_shape(int width, int height) {
     return browser::front_layout(width, top, unit, display_aspect());
 }
 
+void report_pause_move(Ui &ui) {
+    if (ui.model.place != browser::Place::pause || ui.phase != Phase::open) return;
+    const bool changed_answer = ui.model.asking != browser::Ask::none && ui.last_question == ui.model.asking &&
+                                ui.last_answer != ui.model.yes;
+    if (ui.last_slot != ui.model.cursor || changed_answer) screen::note_pause_move(ui.pause_generation);
+    ui.last_slot = ui.model.cursor;
+    ui.last_question = ui.model.asking;
+    ui.last_answer = ui.model.yes;
+}
+
 void press(Ui &ui, browser::Key key) {
     if (ui.phase != Phase::open || ui.waiting || ui.fade.holds()) return;
     act(ui, ui.model.press(key, slots_of(ui), games_of(ui)));
+    report_pause_move(ui);
 }
 
 void click(Ui &ui, bool right) {
@@ -335,6 +353,7 @@ void click(Ui &ui, bool right) {
                          ? browser::front_cell_at(front_shape(width, height), ui.back, px, py)
                          : browser::card_at(browser::layout(width, height, display_aspect(), ui.model.loads_refused), px, py);
     act(ui, ui.model.click(cell, slots_of(ui), games_of(ui)));
+    report_pause_move(ui);
 }
 
 /* The game's own shade of an item by its colour index, 128 its colours as they are; a chosen one blinks as the game's. */
@@ -977,7 +996,10 @@ void draw_state_browser(int width, int height) {
     if (disruptor_mouse_menu_pointer(&x, &y, &pixels_wide, &pixels_high)) pointer = std::pair{static_cast<float>(x), static_cast<float>(y)};
     ImDrawList *draw = ImGui::GetForegroundDrawList();
     if (ui.model.place == browser::Place::front_end) draw_front(draw, ui, width, height, pointer, language);
-    else draw_pause(draw, ui, width, height, pointer, language);
+    else {
+        draw_pause(draw, ui, width, height, pointer, language);
+        report_pause_move(ui);
+    }
     if (pointer) draw_arrow_at(pointer->first, pointer->second, width, height);
     draw_dark();
 }
