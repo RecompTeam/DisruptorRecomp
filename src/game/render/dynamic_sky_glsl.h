@@ -6,6 +6,7 @@
     "uniform vec4 u_cloud_frame, u_cloud_focal, u_cloud_lens, u_cloud_motion, u_cloud_palette;\n" \
     "uniform vec4 u_cloud_horizon, u_cloud_zenith, u_cloud_dark, u_cloud_lit, u_cloud_light;\n" \
     "uniform vec4 u_cloud_haze;\n" \
+    "uniform vec4 u_deck_eye;\n" \
     "vec3 cloud_world_from_view(vec3 ray){\n" \
     "  return normalize(vec3(u_cloud_focal.z*ray.z+u_cloud_focal.w*ray.x,-ray.y,\n" \
     "                        u_cloud_focal.w*ray.z-u_cloud_focal.z*ray.x));\n" \
@@ -15,6 +16,16 @@
     "  vec3 ray=u_cloud_lens.w>0.5 ? camera_ray(vec2(pixel.x,pixel.y-120.),u_cloud_focal.xy,u_cloud_lens.xyz)\n" \
     "    : vec3(pixel.x/u_cloud_focal.x,(pixel.y-u_cloud_frame.z)/u_cloud_focal.y,1.);\n" \
     "  return cloud_world_from_view(ray);\n" \
+    "}\n" \
+    "/* Project to each window's reveal in game space. The opaque jambs trim the small overlap. */\n" \
+    "bool deck_opening(vec2 offset,vec2 slope,float depth,float forward){\n" \
+    "  return forward>0. && depth>=0. && all(lessThan(abs(offset*forward+slope*depth),vec2(142.,76.)*forward));\n" \
+    "}\n" \
+    "bool deck_window(vec3 ray){\n" \
+    "  vec3 eye=u_deck_eye.xyz;\n" \
+    "  return deck_opening(eye.zy-vec2(2168.,2780.),ray.zy,eye.x-2516.,-ray.x) ||\n" \
+    "         deck_opening(eye.xy-vec2(3368.,2780.),ray.xy,eye.z-1700.,-ray.z) ||\n" \
+    "         deck_opening(eye.xy-vec2(2984.,2780.),ray.xy,3532.-eye.z,ray.z);\n" \
     "}\n" \
     "vec2 cloud_plane(vec3 ray,float height,float scale){\n" \
     "  float up=max(ray.y,0.);\n" \

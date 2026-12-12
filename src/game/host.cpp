@@ -319,6 +319,16 @@ int psx_game_draw_heading(int top) {
     return disruptor_draw_camera(top, -1, nullptr, nullptr);
 }
 
+int psx_game_jupiter_deck_view(int top, int32_t camera[4], int *yaw, uint32_t *tick) {
+    if (!sky_level_visible(4u)) return 0;
+    int64_t draw_tick = psx_mod_read_word(disruptor::stock_frames::kTicks);
+    const int heading = sky_draw_camera(top, psx_mod_read_byte(0x80077624u), camera, &draw_tick);
+    if (!jupiter_window_deck(camera)) return 0;
+    *yaw = heading;
+    *tick = static_cast<uint32_t>(draw_tick);
+    return 1;
+}
+
 int psx_game_sky_atmosphere_view(int top, int *yaw, uint32_t *tick, int *clut_x, int *clut_y) {
     if (!psx_mod_game_started() || psx_mod_read_byte(0x800715FCu) == 0x18u) return 0;
     const uint8_t mission = psx_mod_read_byte(0x80071354u);

@@ -20,7 +20,7 @@ typedef struct {
 } CloudField;
 
 typedef struct {
-    GLint field, frame, focal, lens, motion, palette, horizon, zenith, dark, lit, light, haze, fog;
+    GLint field, frame, focal, lens, motion, palette, horizon, zenith, dark, lit, light, haze, deck, fog;
     int enabled, fog_enabled;
 } CloudUniforms;
 
@@ -49,6 +49,7 @@ static CloudUniforms cloud_uniform_locations(GLuint program) {
         p_glGetUniformLocation(program, "u_cloud_lit"),
         p_glGetUniformLocation(program, "u_cloud_light"),
         p_glGetUniformLocation(program, "u_cloud_haze"),
+        p_glGetUniformLocation(program, "u_deck_eye"),
         p_glGetUniformLocation(program, "u_sky_fog"), 0, 0
     };
 }
@@ -128,6 +129,7 @@ static int cloud_field_bind(CloudField *field, int orbit) {
 
 static void cloud_disable(CloudUniforms *uniforms) {
     if (uniforms->enabled) p_glUniform4f(uniforms->motion, 0.f, 0.f, 0.f, 0.f);
+    if (uniforms->enabled) p_glUniform4f(uniforms->deck, 0.f, 0.f, 0.f, 0.f);
     uniforms->enabled = 0;
 }
 
@@ -145,7 +147,9 @@ static void cloud_uniforms(CloudUniforms *uniforms, CloudField *field,
     if (uniforms->motion < 0) return;
     const SkyAtmosphereProfile *profile = allowed ? sky_atmosphere_profile(current->atmosphere) : NULL;
     const int orbit = profile && profile->medium == SKY_ATMOSPHERE_ORBIT_EARTH;
-    if (!profile || !cloud_field_bind(field,orbit)) {
+    const int deck = current->atmosphere == 4 && jupiter_window_deck(current->camera);
+    const int sky = profile && cloud_field_bind(field,orbit);
+    if (!sky && !deck) {
         cloud_disable(uniforms);
         return;
     }
@@ -157,14 +161,28 @@ static void cloud_uniforms(CloudUniforms *uniforms, CloudField *field,
     const float horizon = prior->horizon+alpha*(current->horizon-prior->horizon);
     const PsxCameraProjection lens = view_lens(current->camera_mode,(float)width,horizon,focal_x,focal_y);
     const float part = fminf(fmaxf(alpha,0.f),1.f);
-    const float phase = orbit ? sky_orbit_phase(prior->atmosphere_tick,current->atmosphere_tick,part)
-        : profile->medium == SKY_ATMOSPHERE_DREAM_STORM ? sky_dream_phase(prior->atmosphere_tick,current->atmosphere_tick,part)
-        : sky_atmosphere_phase(prior->atmosphere_tick,current->atmosphere_tick,part);
     p_glUniform1i(uniforms->field, CLOUD_FIELD_UNIT);
     p_glUniform4f(uniforms->frame, .5f*width, (float)top, horizon, (float)scale);
     p_glUniform4f(uniforms->focal, (float)lens.focal_x, (float)lens.focal_y, cosf(heading), sinf(heading));
     p_glUniform4f(uniforms->lens, (float)lens.sine,(float)lens.cosine,(float)lens.compression,
                   current->camera_mode != PSX_CAMERA_LEGACY ? 1.f : 0.f);
+    float eye[3] = {0};
+    if (deck) {
+        const int blend = jupiter_window_deck(prior->camera);
+        for (int axis=0;axis<3;++axis) {
+            eye[axis]=(float)current->camera[axis];
+            if (blend) eye[axis]+=(1.f-part)*((float)prior->camera[axis]-eye[axis]);
+        }
+    }
+    p_glUniform4f(uniforms->deck,eye[0],eye[1],eye[2],(float)deck);
+    if (!sky) {
+        p_glUniform4f(uniforms->motion,0.f,0.f,0.f,0.f);
+        uniforms->enabled=1;
+        return;
+    }
+    const float phase = orbit ? sky_orbit_phase(prior->atmosphere_tick,current->atmosphere_tick,part)
+        : profile->medium == SKY_ATMOSPHERE_DREAM_STORM ? sky_dream_phase(prior->atmosphere_tick,current->atmosphere_tick,part)
+        : sky_atmosphere_phase(prior->atmosphere_tick,current->atmosphere_tick,part);
     p_glUniform4f(uniforms->motion, phase,(float)profile->level,profile->lower_scale,profile->upper_scale);
     p_glUniform4f(uniforms->palette, (float)current->atmosphere_clut_x,(float)current->atmosphere_clut_y,
                   profile->blend_from,profile->blend_to);
@@ -183,7 +201,7 @@ static void cloud_scene_uniforms(GLuint program, CloudUniforms *uniforms, CloudF
                         int width, int top, int scale, float focal_x, float focal_y, int fog) {
     const SkyAtmosphereProfile *profile = sky_atmosphere_profile(current->atmosphere);
     const int allowed = profile && (fog || (profile->tiled && current->atmosphere_clut_x >= 0 && current->atmosphere_clut_y >= 0));
-    if (uniforms->motion < 0 || (!allowed && !uniforms->enabled)) return;
+    if (uniforms->motion < 0 || (!allowed && !uniforms->enabled && current->atmosphere!=4)) return;
     GLint active;
     glGetIntegerv(0x8B8D, &active);
     p_glUseProgram(program);

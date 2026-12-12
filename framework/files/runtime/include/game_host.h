@@ -51,6 +51,7 @@ enum { PSX_FACTORY_SMOKE_CYCLE = 1024 };
 int psx_game_enhanced_skyboxes(void);
 int psx_game_camera_projection_mode(void);
 int psx_game_draw_heading(int top);
+int psx_game_jupiter_deck_view(int top, int32_t camera[4], int *yaw, uint32_t *tick);
 int psx_game_draw_camera_pose(int top, GteCameraPose *pose);
 int psx_game_teleport_warp_active(void);
 int psx_game_night_sky_view(int top, int32_t camera[4], int *balcony);

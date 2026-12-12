@@ -186,6 +186,11 @@ static NightView night_view(int color, int height, int top) {
         if (!enhanced && result.smoke_tick < 0) result.view = -1;
     }
     if (color == 0x49EF && enhanced) result.view = psx_game_rooftops_sky_view(top, result.camera);
+    if ((result.atmosphere == 0 || result.atmosphere == 4) &&
+        psx_game_jupiter_deck_view(top,result.camera,&result.atmosphere_yaw,&result.atmosphere_tick)) {
+        if (!result.atmosphere) result.atmosphere_clut_x = result.atmosphere_clut_y = -1;
+        result.atmosphere = 4;
+    }
     return result;
 }
 

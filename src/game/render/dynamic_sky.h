@@ -82,6 +82,12 @@ static inline float sky_atmosphere_phase(uint32_t prior, uint32_t current, float
     return sky_phase_for_cycle(prior, current, alpha, SKY_ATMOSPHERE_CYCLE);
 }
 
+/* Bounds of the enclosed floor with the three observation windows, in the game's camera coordinates. */
+static inline int jupiter_window_deck(const int32_t eye[3]) {
+    return eye[0] >= 2480 && eye[0] <= 3840 && eye[1] >= 2624 && eye[1] < 2880 &&
+           eye[2] >= 1660 && eye[2] <= 3570;
+}
+
 static inline float sky_orbit_phase(uint32_t prior, uint32_t current, float alpha) {
     return sky_phase_for_cycle(prior, current, alpha, SKY_ORBIT_CYCLE);
 }

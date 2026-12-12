@@ -44,6 +44,8 @@ int main() {
     if (!jupiter->tiled || jupiter->medium != SKY_ATMOSPHERE_JUPITER_STREAMS || jupiter->celestial != 1 ||
         jupiter->horizon[0] != 23.f / 31.f || jupiter->horizon[1] != 18.f / 31.f ||
         jupiter->horizon[2] != 21.f / 31.f || jupiter->zenith[2] >= jupiter->horizon[2]) return 1;
+    const int32_t corridor[] = {2576, 2724, 1760}, other_floor[] = {2576, 3200, 1760};
+    if (!jupiter_window_deck(corridor) || jupiter_window_deck(other_floor)) return 1;
     const SkyAtmosphereProfile *triton = sky_atmosphere_profile(5);
     if (triton->medium != SKY_ATMOSPHERE_TRITON_NITROGEN || triton->tiled || triton->celestial != 2 ||
         triton->horizon[0] != 4.f / 31.f || triton->horizon[1] != 5.f / 31.f || triton->horizon[2] != 6.f / 31.f ||
