@@ -335,6 +335,8 @@ target_link_libraries(psx-runtime PRIVATE disruptor-movies)
 disruptor_stage_hd_codec(psx-runtime)
 if(DISRUPTOR_DEV_TOOLS)
     target_compile_definitions(psx-runtime PRIVATE DISRUPTOR_DEV_TOOLS=1)
+    set_property(SOURCE "${PSXRECOMP_ROOT}/runtime/src/gpu_gl_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        PSX_SHOWN_CAPTURE_INDICES=1)
     add_executable(disruptor-sky-grow "${CMAKE_CURRENT_SOURCE_DIR}/tools/sky_grow/sky_grow.cpp")
     target_include_directories(disruptor-sky-grow PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()

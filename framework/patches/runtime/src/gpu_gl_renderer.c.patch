@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089736db8c6 100644
+index 5665d9760569b1b0d565f2f1635865c6acd31e4c..54219100cd40e9bfc972580ee63eed7e3b8dbba7 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -2,12 +2,9 @@
@@ -13590,7 +13590,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
      if (s_interp_valid == 0) {
          s_interp_cur = dst;
          s_interp_valid = 1;
-@@ -8102,2673 +9180,1559 @@
+@@ -8102,2673 +9180,1617 @@
          s_interp_cur = dst;
          s_interp_valid = 2;
      }
@@ -14188,10 +14188,38 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
 +static uint8_t *s_shown_pixels = NULL;
 +static struct ShownMeta { uint64_t tick; float alpha; int kind; int script; int logged; int placed[7]; } *s_shown_meta = NULL;
 +
++#ifdef PSX_SHOWN_CAPTURE_INDICES
++/* Presentation indices count actual swaps, including intermediate pictures. */
++static int s_shown_gaps[2000];
++static uint64_t s_shown_cycles[2000];
++static uint64_t s_shown_presents[2000];
++static int shown_schedule(const char *indices, int first, int count) {
++    memset(s_shown_gaps, 0, (size_t)count * sizeof *s_shown_gaps);
++    if (!indices) return 1;
++    int previous = 0;
++    for (int i = 0; i < count; ++i) {
++        int index = 0;
++        if (*indices < '0' || *indices > '9') return 0;
++        do {
++            if (index > 99999999) return 0;
++            index = index * 10 + (*indices++ - '0');
++        } while (*indices >= '0' && *indices <= '9');
++        if (i ? index <= previous : index != first) return 0;
++        if (i) s_shown_gaps[i] = index - previous - 1;
++        previous = index;
++        if (i + 1 < count && *indices++ != ',') return 0;
++    }
++    return *indices == 0;
++}
++#endif
++
 +int gl_renderer_record_shown(const char *folder, int skip, int count, int width) {
 +    GL_RT_SYNC(__func__);
 +    if (!folder || !folder[0] || strlen(folder) >= sizeof s_shown_dir || count <= 0 || count > 2000 || width < 160 ||
 +        width > 3840 || s_shown_left > 0) return 0;
++#ifdef PSX_SHOWN_CAPTURE_INDICES
++    if (!shown_schedule(getenv("PSX_GL_SHOWN_DUMP_INDICES"), skip, count)) return 0;
++#endif
 +    snprintf(s_shown_dir, sizeof s_shown_dir, "%s", folder);
 +    s_shown_width = width;
 +    s_shown_skip = skip > 0 ? skip : 0;
@@ -14205,6 +14233,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
 +static void shown_write(void) {
 +    char path[640];
 +    FILE *list;
++    int complete = 1;
 +    snprintf(path, sizeof path, "%s/shown.csv", s_shown_dir);
 +    list = fopen(path, "wb");
 +    if (list) fprintf(list, "index,kind,alpha,microseconds,faces,camera_samples,camera_inliers,carried,held,conflicting,departed,script,logged\n");
@@ -14216,8 +14245,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
 +            fprintf(file, "P6\n%d %d\n255\n", s_shown_w, s_shown_h);
 +            for (int y = s_shown_h - 1; y >= 0; --y)
 +                fwrite(s_shown_pixels + ((size_t)i * s_shown_h + y) * s_shown_w * 3, 1, (size_t)s_shown_w * 3, file);
-+            fclose(file);
-+        }
++            if (ferror(file)) complete = 0;
++            if (fclose(file)) complete = 0;
++        } else complete = 0;
 +        if (list)
 +            fprintf(list, "%d,%s,%.3f,%.0f,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", i,
 +                    s_shown_meta[i].kind == 2 ? "drawn" : s_shown_meta[i].kind ? "between" : "frame", s_shown_meta[i].alpha,
@@ -14225,7 +14255,27 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
 +                    s_shown_meta[i].placed[0], s_shown_meta[i].placed[1], s_shown_meta[i].placed[2], s_shown_meta[i].placed[3],
 +                    s_shown_meta[i].placed[4], s_shown_meta[i].placed[5], s_shown_meta[i].placed[6], s_shown_meta[i].script, s_shown_meta[i].logged);
 +    }
-+    if (list) fclose(list);
++    if (list) {
++        if (ferror(list)) complete = 0;
++        if (fclose(list)) complete = 0;
++    } else complete = 0;
++#ifdef PSX_SHOWN_CAPTURE_INDICES
++    if (complete && getenv("PSX_GL_SHOWN_RECEIPT_V2")) {
++        char ready[640];
++        snprintf(path, sizeof path, "%s/shown.pending", s_shown_dir);
++        snprintf(ready, sizeof ready, "%s/shown.complete", s_shown_dir);
++        FILE *receipt = fopen(path, "wb");
++        if (receipt) {
++            for (int i = 0; i < s_shown_count; ++i)
++                if (fprintf(receipt, "%llu %.9g %llu\n", (unsigned long long)s_shown_cycles[i], s_shown_meta[i].alpha,
++                            (unsigned long long)s_shown_presents[i]) < 0)
++                    complete = 0;
++            if (!fclose(receipt) && complete) rename(path, ready);
++        }
++    }
++#else
++    (void)complete;
++#endif
 +    free(s_shown_pixels);
 +    free(s_shown_meta);
 +    s_shown_pixels = NULL;
@@ -14481,6 +14531,11 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
 +    }
 +    shown_read(source, x, y, ww, wh, s_shown_w, s_shown_h, s_shown_pixels + (size_t)s_shown_count * s_shown_w * s_shown_h * 3);
 +    s_shown_meta[s_shown_count].tick = SDL_GetPerformanceCounter();
++#ifdef PSX_SHOWN_CAPTURE_INDICES
++    s_shown_cycles[s_shown_count] = kind == 1 ? s_interp_shown_cycle : rth_replaying() ? s_rthx_cycle : psx_get_cycle_count();
++    /* Native presents enter the ring before capture. The interpolating presenter commits after its swap. */
++    s_shown_presents[s_shown_count] = kind == 0 ? s_pres_seq - 1u : s_pres_seq;
++#endif
 +    s_shown_meta[s_shown_count].alpha = alpha;
 +    s_shown_meta[s_shown_count].kind = kind;
 +    s_shown_meta[s_shown_count].script = script;
@@ -14500,6 +14555,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
 +#endif
 +    ++s_shown_count;
 +    if (--s_shown_left == 0) shown_write();
++#ifdef PSX_SHOWN_CAPTURE_INDICES
++    else s_shown_skip = s_shown_gaps[s_shown_count];
++#endif
 +}
 +
 +static uint64_t shown_log_session(void) {
@@ -17751,7 +17809,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
          gl_perf_present_exit(0);
          present_dirty_rect(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1, 0);
          present_force_consumed();
-@@ -10776,28 +10740,25 @@
+@@ -10776,28 +10798,25 @@
          s_last_dx = disp_x; s_last_dy = disp_y; s_last_dw = w; s_last_dh = h;
          return;
      }
@@ -17796,7 +17854,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
      gl_perf_present_exit(0);
      present_dirty_rect(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1, 0);
      present_force_consumed();
-@@ -10813,20 +10774,19 @@
+@@ -10813,20 +10832,19 @@
   * produced by the mirror; this leaves them untouched. One FBO->FBO blit,
   * x-translated by the reveal offset. No-op when s_wide_fast is off (then the
   * mirror drew the full surface, as before). Shared by both present paths. */
@@ -17828,7 +17886,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
      /* Copy the canonical framebuffer column into the wide surface CENTRE over the
       * FULL VRAM height, not just the current display band [disp_y, disp_y+disp_h].
       * The wide surface holds BOTH vertical double-buffer bands (Ape flips
-@@ -10835,47 +10795,18 @@
+@@ -10835,47 +10853,18 @@
       * column makes the wide CENTRE bit-identical to what the full mirror would
       * have drawn there for every band, so nothing the present reads is ever left
       * black. The margins (x outside the centre) are untouched. */
@@ -17881,7 +17939,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
  }
  
  /* GPU-direct native-wide present: blit the displayed buffer's wide FBO straight
-@@ -10884,687 +10815,255 @@
+@@ -10884,687 +10873,255 @@
   * disp_y+disp_h] region into the letterbox, V-flipped like present_vram (FBO y
   * bottom-origin → window top). Returns 0 if there's no wide surface for base_x
   * (caller falls back). disp_x is the displayed buffer base (the wide-surface key). */
@@ -18777,7 +18835,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
  }
  
  static const GpuRenderBackend GL_BACKEND = {
-@@ -11573,9 +11072,31 @@
+@@ -11573,9 +11130,31 @@
      .set_texture_filter = glb_set_texture_filter, .texture_filter = glb_texture_filter,
      .set_semi_transparency = glb_set_semi_transparency, .set_mask_bits = glb_set_mask_bits,
      .set_texture_window = glb_set_texture_window, .set_color_modulation = glb_set_color_modulation,
@@ -18810,7 +18868,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..0ac5c4291dd259ff73e9bdeedc523089
      .fill_rect = glb_fill_rect, .copy_rect = glb_copy_rect,
      .draw_flat_triangle = glb_draw_flat_triangle, .draw_gouraud_triangle = glb_draw_gouraud_triangle,
      .draw_textured_triangle = glb_draw_textured_triangle,
-@@ -11589,3517 +11110,46 @@
+@@ -11589,3517 +11168,46 @@
      .set_draw_area = glb_set_draw_area, .get_draw_area = glb_get_draw_area,
      .set_draw_offset = glb_set_draw_offset,
      .wide_configure = glb_wide_configure,
