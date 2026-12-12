@@ -107,13 +107,16 @@ static constexpr std::string_view temporal_world_pipeline = "336d8d0fc743b8f76db
 static constexpr std::string_view lighting_scene_pipeline = "8bd590ecd3beaad01d94f9c9241d183b02c40a7cf31d1844c9f12d29e2e88b8b";
 // The final actor row comparisons change renderer admission, not the serialized machine layout.
 static constexpr std::string_view sprite_clip_pipeline = "661520a00343d510133dbc102db658c5afc276cff935602abd2de43c77192954";
+// Adjacent picture bounds live only in the transient sprite tags and draw commands.
+static constexpr std::string_view impact_art_pipeline = "f70d6b3e49d0def3308523114a8f6e6be6cb51dd90849dd6add6376cb3f6e41a";
 static bool frame_state_layout(std::string_view id) {
     return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline ||
         id == camera_projection_pipeline || id == camera_frame_pipeline || id == projected_light_pipeline ||
         id == actor_material_pipeline || id == projected_size_pipeline || id == projected_visibility_pipeline ||
         id == relocated_visibility_pipeline || id == projected_backdrop_pipeline || id == blast_animation_pipeline ||
         id == drain_animation_pipeline || id == drain_source_animation_pipeline || id == blast_wave_pipeline ||
-        id == menu_light_pipeline || id == temporal_world_pipeline || id == lighting_scene_pipeline || id == sprite_clip_pipeline;
+        id == menu_light_pipeline || id == temporal_world_pipeline || id == lighting_scene_pipeline || id == sprite_clip_pipeline ||
+        id == impact_art_pipeline;
 }
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {

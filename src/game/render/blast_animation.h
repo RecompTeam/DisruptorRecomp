@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/render/shot_lights.h"
+#include "mod_memory.h"
 
 #include <algorithm>
 #include <array>
@@ -98,6 +99,9 @@ bool load(const Memory &memory, const shot_lights::Appearance &shot, uint32_t ba
 
 template <class Memory>
 bool matches_packet(const Memory &memory, uint32_t packet, const Picture &picture) {
+    // Extended draws put the same FT4 in the GPU packet arena instead of main RAM.
+    if ((packet & 3u) || (!shot_lights::in_ram(packet, 40u) && !psx_mod_gpu_dma_memory_contains(packet, 40u)))
+        return false;
     const uint32_t opcode = memory.word(packet + 4u) >> 24;
     if (opcode != 0x2eu && opcode != 0x2fu) return false;
     const uint32_t uv0 = memory.word(packet + 12u), uv1 = memory.word(packet + 20u);

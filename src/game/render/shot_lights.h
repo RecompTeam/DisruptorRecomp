@@ -99,10 +99,12 @@ template <class Memory>
     return power_by_remaining_tick[remaining - 3u];
 }
 
+inline constexpr uint32_t kShockKey = 0x6e3e8da5u;
 inline constexpr Light kLights[] = {
     {0x746B8DC4u, 10.0f, 4.0f}, /* the robot's bolt: kind 4 on mission 9 (capsule 1792805320) and at level byte 4 (1792808933) */
     {0x2CCAD423u, 8.0f, 1.0f}, /* the green enemy bolt in capsule 1795906032 */
     {0x3A4EBF69u, 4.0f, 1.0f}, /* the flying robot's bolt in capsule 1796054349 */
+    {kShockKey, 0.18f, 0.22f}, /* Five bolts share the same discharge. */
 };
 
 inline bool in_ram(uint32_t address, uint32_t bytes) {

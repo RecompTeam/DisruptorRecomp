@@ -58,7 +58,9 @@ require(
 """
     in renderer
     and "    int visual_flags = take_visual_triangle(xs, ys, px, py, pq, pz, pid);\n"
-    "    PsxTurnCorner cut[PSX_TURN_CLIP_MAX];\n"
+    "    const int sprite = s_geometry_correction && s_sprite_depth > 0.0f && (visual_flags & 3) == 1;\n"
+    in renderer
+    and "    PsxTurnCorner cut[PSX_TURN_CLIP_MAX];\n"
     "    const int near_face = s_near_set;\n"
     "    const int banded = s_next_band, canonical = !banded || s_next_band_target == GR_COLUMN_BOTH;\n"
     "    const int near_only = banded && s_next_band_target == GR_COLUMN_NEAR_ONLY;\n"
@@ -67,7 +69,7 @@ require(
     "    if (!canonical && (!g_wide_cur || cut_corners == 0 || (near_only && !near_face))) return;\n"
     "    const float whole_q[3] = {pq[0], pq[1], pq[2]};\n"
     "    turned_perspective(px, pq, visual_flags);\n"
-    in renderer
+    in between(renderer, "int visual_flags = take_visual_triangle(xs, ys, px, py, pq, pz, pid);", "\n}\n")
     and renderer.count("turned_perspective(px, pq, visual_flags);") == 1,
     "every textured triangle with exact corners has its weights turned by the turn the picture is drawn under",
 )

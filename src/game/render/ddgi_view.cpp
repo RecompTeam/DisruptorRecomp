@@ -4,6 +4,7 @@
 #include "game/render/ddgi_level.h"
 #include "game/render/impact_indicator.h"
 #include "game/render/lighting_objects.h"
+#include "game/render/shock_animation.h"
 #include "gpu_ddgi.h"
 #include "gpu.h"
 #include "gpu_render.h"
@@ -103,14 +104,14 @@ void world_draw(CPUState *cpu, uint32_t) {
     const bool mars = mission == 6u && loaded && flow_layout(150u, 6);
     const bool io = mission == 8u && loaded_mission == 9u && flow_layout(0u, 9);
     const int material_mission = dream ? 12 : io ? 9 : (factory || mars || mission == 13u ? mission : 0);
-    gl_renderer_set_level_materials(material_mission,
-                                    factory || dream || mars || io ? psx_mod_read_word(disruptor::stock_frames::kTicks) : 0u);
+    const auto tick = psx_mod_read_word(disruptor::stock_frames::kTicks);
+    const auto strip = disruptor::shock_animation::strip(disruptor::Guest{});
+    gl_renderer_set_level_materials(material_mission, tick, strip);
     gl_renderer_set_ddgi_mission(loaded_mission);
     if (gl_renderer_ddgi_shadows() || gl_renderer_ddgi_lamps()) {
         disruptor::lighting_objects::capture(gte_pose_current_sequence(), loaded_mission, gl_renderer_ddgi_shadows(),
                                             gl_renderer_ddgi_lamps());
-        gpu_ddgi_note_world(gte_pose_current_sequence(), psx_mod_read_word(disruptor::stock_frames::kTicks),
-                            psx_video_timing_is_pal() ? 50 : 60);
+        gpu_ddgi_note_world(gte_pose_current_sequence(), tick, psx_video_timing_is_pal() ? 50 : 60, strip);
     }
     disruptor::ddgi_level::begin_moving_frame(gte_pose_current_sequence());
     /* Training and Jupiter keep their daylight terms in the fit so the indoor lamps retain their baked shares. */

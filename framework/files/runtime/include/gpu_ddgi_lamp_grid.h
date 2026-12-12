@@ -5,7 +5,7 @@
 
 #include <stdlib.h>
 
-#define DDGI_LAMP_GRID_ROWS 64
+#define DDGI_LAMP_GRID_ROWS 72 /* Mars uses 70797 texels with diffuse returns. */
 #define DDGI_LAMP_GRID_CELL 4096
 #define DDGI_LAMP_GRID_META 3
 #define DDGI_LAMP_GRID_STRIDE 3

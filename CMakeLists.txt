@@ -669,7 +669,7 @@ disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     disruptor_unit_test(disruptor_object_steps tests/unit/disruptor_object_steps_test.cpp)
     disruptor_unit_test(disruptor_stock_frames tests/unit/disruptor_stock_frames_test.cpp)
     disruptor_unit_test(disruptor_list_message tests/unit/disruptor_list_message_test.cpp RUNTIME_HEADERS)
-    disruptor_unit_test(disruptor_shot_lights tests/unit/disruptor_shot_lights_test.cpp)
+    disruptor_unit_test(disruptor_shot_lights tests/unit/disruptor_shot_lights_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_psionic_change tests/unit/disruptor_psionic_change_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_sprite_depth tests/unit/disruptor_sprite_depth_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_billboard_aspect tests/unit/disruptor_billboard_aspect_test.cpp RUNTIME_HEADERS)

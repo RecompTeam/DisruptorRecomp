@@ -1,12 +1,19 @@
 #include "game/render/shot_lights.h"
 #include "game/render/blast_animation.h"
 #include "game/render/drain_animation.h"
+#include "game/render/shock_animation.h"
+#include "game/render/shock_strip.h"
+#include "game/render/impact_animation.h"
 
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
 #include <span>
+
+extern "C" int psx_mod_gpu_dma_memory_contains(uint32_t address, uint32_t bytes) {
+    return psx_mod_gpu_dma_aperture_offset_for(address, bytes, 0x00483d40u, nullptr);
+}
 
 namespace {
 
@@ -27,7 +34,7 @@ struct Memory {
     std::map<uint32_t, uint8_t> bytes;
     mutable int outside = 0;
     uint32_t byte(uint32_t address) const {
-        if (!in_game_memory(address)) {
+        if (!in_game_memory(address) && !psx_mod_gpu_dma_memory_contains(address, 1u)) {
             ++outside;
             return 0xFFu;
         }
@@ -105,6 +112,84 @@ void select_frame(Memory &memory, uint32_t index, uint32_t stage, uint32_t count
     memory.put(kEffectPacket + 20u, right | (picture.v() << 8) | (picture.page() << 16));
     memory.put(kEffectPacket + 28u, picture.u() | (bottom << 8));
     memory.put(kEffectPacket + 36u, right | (bottom << 8));
+}
+
+void shock_keeps_each_spark_in_its_own_sequence() {
+    namespace shock = disruptor::shock_animation;
+    namespace frames = disruptor::blast_animation;
+    constexpr uint32_t description[] = {kEffectPictures, 0u, 88u, 0u, 0xffffffb0u, 64u, 32u, 64u, 0x0220f00au,
+                                        0x13010000u, 0x13121110u, 0x0d070100u, 0x101010c8u, 0x101010c8u};
+    Memory memory = shot(14u, description);
+    memory.put(kEffectPictures, 0x102000a9u);
+    memory.put(kEffectPictures + 4u, 0x08010000u);
+    memory.put(kEffectPictures + 8u, 0x40c8u);
+    expect(shock::strip(memory) == 0x102000a9u && !shock::strip(effect(false)), "only Shock supplies the strip");
+    const int across[] = {180, 180, 199}, down[] = {0, 63, 0};
+    expect(shock_segment(shock::strip(memory), 0xa9, 512, 64, across, down) &&
+               !shock_segment(shock::strip(memory), 0xa9, 512, 65, across, down) && gain(memory, kRecord) == 0.18f,
+           "only the active strip matches and five bolts share the light");
+    for (uint32_t index = 11; index <= 18; ++index) {
+        const uint32_t offset = (index - 1u) % 6u;
+        const uint32_t address = kEffectPictures + 16u * index;
+        memory.put(address, 0x102000aau);
+        memory.put(address + 4u, 0x01010048u + (offset % 2u) * 20u + (offset / 2u) * 5120u);
+        memory.put(address + 8u, 0x1414u);
+    }
+    const auto sample = [&](uint32_t index) {
+        select_frame(memory, index, 3u, 0u, 255u);
+        return shock::spark(memory, appearance(memory, kRecord), kRecord, kEffectPictures + index * 16u, kEffectPacket, 15u);
+    };
+    const auto first = sample(13u), last = sample(18u);
+    expect(gain(memory, kRecord) == 0.22f && first && (first->previous & frames::kLocationMask) == 0x48au &&
+               (first->next & frames::kLocationMask) == 0x5cau && last && last->fade_ticks == 1u &&
+               (last->next & frames::kLocationMask) == 0x285cau, "spark blends neighbours and fades at the last picture");
+    expect(!sample(12u), "a valid picture from another stage is rejected");
+    expect(sample(13u) && !shock::spark(memory, appearance(memory, kRecord), kRecord, kEffectPictures + 13u * 16u,
+                                       0x801ffffcu, 15u) && !memory.outside, "an invalid packet is never read");
+    memory.put(kEffectPictures + 16u * 14u, 0u);
+    expect(!sample(13u), "a corrupt neighbour leaves the original spark alone");
+}
+
+void impact_sizes_follow_the_selected_stage() {
+    namespace impact = disruptor::impact_animation;
+    constexpr uint32_t description[] = {kEffectPictures, 0u, 16u, 0u, 25u, 18u, 192u, 192u, 0x3c194021u,
+                                        0x25030001u, 0x3d3d3dffu, 0x190d0100u, 0x30303020u, 0x30303020u};
+    Memory memory = shot(2u, description);
+    for (uint32_t index = 25; index < 28; ++index) {
+        const uint32_t picture = kEffectPictures + 16u * index;
+        memory.put(picture, 0x222000adu);
+        memory.put(picture + 4u, 0x01010000u | (index == 25 ? 32u : index == 26 ? 41u : 59u));
+        memory.put(picture + 8u, index == 25 ? 0x0a09u : index == 26 ? 0x1212u : 0x1c1bu);
+    }
+    const auto sample = [&](uint32_t index, uint32_t stage) {
+        select_frame(memory, index, stage, 1u, 19u);
+        return impact::sample(memory, appearance(memory, kRecord), kRecord, kEffectPictures + index * 16u, kEffectPacket, 6066u);
+    };
+    const auto first = sample(25, 3), second = sample(26, 3);
+    constexpr uint32_t extended = 0x80c83d18u;
+    for (uint32_t offset = 0; offset < 40u; ++offset) memory.bytes[extended + offset] = memory.byte(kEffectPacket + offset);
+    const auto at = [&](uint32_t packet) {
+        return impact::sample(memory, appearance(memory, kRecord), kRecord, kEffectPictures + 26u * 16u, packet, 6070u);
+    };
+    expect(at(extended) && !at(extended + 4u) && !memory.outside, "only complete packets in the extended arena are readable");
+    expect(first && first->sizes == (8u | (9u << 6) | (17u << 12) | (17u << 18)) &&
+               second && second->sizes == (8u | (9u << 6) | (26u << 12) | (27u << 18)),
+           "impact neighbours use their own exclusive rectangle bounds");
+    expect(!sample(25, 2), "impact pictures never cross the selected stage");
+    memory.put(kEffectPictures + 27u * 16u + 4u, 0x01010029u);
+    const auto same_origin = sample(26, 3);
+    expect(same_origin && second && same_origin->sizes == second->sizes && !(same_origin->phase.previous & impact::kLastPicture),
+           "two different rectangles at one address still blend without a final fade");
+    for (uint32_t index : {35u, 36u}) {
+        memory.put(kEffectPictures + index * 16u, 0x222000adu);
+        memory.put(kEffectPictures + index * 16u + 4u, 0x01010029u);
+        memory.put(kEffectPictures + index * 16u + 8u, 0x1212u);
+    }
+    const auto last = sample(36, 3);
+    expect(last && (last->phase.previous & impact::kLastPicture) && last->phase.fade_ticks == 4u,
+           "the final impact fades even when it shares an address and size with its neighbour");
+    memory.put(kEffectPictures + 16u * 27u, 0x222100adu);
+    expect(!sample(26, 3) && !memory.outside, "an unrelated palette leaves the impact untouched");
 }
 
 Memory drain_effect(bool returning) {
@@ -346,6 +431,8 @@ void light_record_identity() {
 }  // namespace
 
 int main() {
+    impact_sizes_follow_the_selected_stage();
+    shock_keeps_each_spark_in_its_own_sequence();
     drain_interpolates_original_pictures_and_preserves_the_initial_return_hold();
     interpolates_blast_and_terablast_art_without_changing_the_timer();
     finds_the_robots_bolt();

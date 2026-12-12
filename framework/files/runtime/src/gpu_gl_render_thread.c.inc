@@ -356,7 +356,7 @@ static void rtb_draw_textured_rect(int x, int y, int w, int h, int u, int v, uin
         const uint16_t flags = rth_textured_flags(tp, cx, cy, u, v);
         if (blast.next)
             RTH_REC(RTH_TEX_RECT, flags | RTHF_BLAST, x, y, w, h, u, v, cx, cy, tp, gpu_current_packet_fade(), gpu_current_hud_glyph(),
-                    (int32_t)blast.next, (int32_t)blast.previous, (int32_t)blast.fade_ticks, (int32_t)blast.tick);
+                    (int32_t)blast.next, (int32_t)blast.previous, (int32_t)blast.fade_ticks, (int32_t)blast.tick, (int32_t)blast.sizes);
         else RTH_REC(RTH_TEX_RECT, flags, x, y, w, h, u, v, cx, cy, tp, gpu_current_packet_fade(), gpu_current_hud_glyph());
     }
     glb_draw_textured_rect(x, y, w, h, u, v, cx, cy, tp);
@@ -368,7 +368,8 @@ static void rtb_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, in
         const uint16_t flags = rth_textured_flags(tp, cx, cy, u0, v0);
         if (blast.next)
             RTH_REC(RTH_TEX_RECT_SCALED, flags | RTHF_BLAST, x, y, w, h, u0, v0, u1, v1, cx, cy, tp, gpu_current_packet_fade(),
-                    gpu_current_hud_glyph(), (int32_t)blast.next, (int32_t)blast.previous, (int32_t)blast.fade_ticks, (int32_t)blast.tick);
+                    gpu_current_hud_glyph(), (int32_t)blast.next, (int32_t)blast.previous, (int32_t)blast.fade_ticks, (int32_t)blast.tick,
+                    (int32_t)blast.sizes);
         else RTH_REC(RTH_TEX_RECT_SCALED, flags, x, y, w, h, u0, v0, u1, v1, cx, cy, tp, gpu_current_packet_fade(), gpu_current_hud_glyph());
     }
     glb_draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, cx, cy, tp);
@@ -617,12 +618,12 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_FLAT_RECT: glb_draw_flat_rect(v[0], v[1], v[2], v[3], (uint16_t)v[4]); break;
     case RTH_TEX_RECT:
         rth_prim_begin(c->flags, v[9], v[10]);
-        if (c->flags & RTHF_BLAST) s_rthx_blast = (GpuBlastAnimation){(uint32_t)v[11], (uint32_t)v[12], (uint32_t)v[13], (uint32_t)v[14]};
+        if (c->flags & RTHF_BLAST) s_rthx_blast = (GpuBlastAnimation){(uint32_t)v[11], (uint32_t)v[12], (uint32_t)v[13], (uint32_t)v[14], (uint32_t)v[15]};
         glb_draw_textured_rect(v[0], v[1], v[2], v[3], v[4], v[5], (uint16_t)v[6], (uint16_t)v[7], (uint16_t)v[8]);
         break;
     case RTH_TEX_RECT_SCALED:
         rth_prim_begin(c->flags, v[11], v[12]);
-        if (c->flags & RTHF_BLAST) s_rthx_blast = (GpuBlastAnimation){(uint32_t)v[13], (uint32_t)v[14], (uint32_t)v[15], (uint32_t)v[16]};
+        if (c->flags & RTHF_BLAST) s_rthx_blast = (GpuBlastAnimation){(uint32_t)v[13], (uint32_t)v[14], (uint32_t)v[15], (uint32_t)v[16], (uint32_t)v[17]};
         glb_draw_textured_rect_scaled(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], (uint16_t)v[8], (uint16_t)v[9],
                                       (uint16_t)v[10]);
         break;
@@ -686,7 +687,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_UI_SUSPENDED: interp_set_suspended(&s_interp_host_ui_suspended, v[0]); break;
 #endif
     case RTH_DDGI_MISSION: gl_renderer_set_ddgi_mission(v[0]); break;
-    case RTH_LEVEL_MATERIALS: gl_renderer_set_level_materials(v[0], (uint32_t)v[1]); break;
+    case RTH_LEVEL_MATERIALS: gl_renderer_set_level_materials(v[0], (uint32_t)v[1], (uint32_t)v[2]); break;
     case RTH_STATIC_FOG_ORIGIN: gl_renderer_set_static_fog_origin(v[0] ? v + 1 : NULL); break;
 #ifdef PSX_HAS_GAME_HOST
     case RTH_ARCHIVE_TERMINAL: gl_renderer_set_archive_terminal(v[0], v[1], v[2], v[3]); break;

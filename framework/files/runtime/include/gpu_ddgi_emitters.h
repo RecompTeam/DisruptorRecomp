@@ -14,6 +14,8 @@
 #define DDGI_RIVER 2
 #define DDGI_PORTAL 3
 #define DDGI_PAD 4
+#define DDGI_BOUNCE 5
+#define DDGI_BOUNCE_LIMIT 4096
 
 /* Fixed-point turns wrap with the game's tick counter, including UINT32_MAX to zero. */
 static inline float psx_ddgi_emitter_phase(uint32_t tick, int hz, float back) {
@@ -137,21 +139,87 @@ static inline int psx_ddgi_portal(float *sources, int count) {
     return kept + 1;
 }
 
-/* A grid of prefix offsets and packed indices shares the level texture and its presentation lifetime. */
-static inline int psx_ddgi_pack_emitters(float *packed, int capacity, const GpuDdgiTriangle *tris,
-                                          const float (*emission)[3], int count, int mission) {
-    if (!packed || !tris || !emission || capacity < 2 || capacity > 1048576 ||
-        count < 2 || count > GPU_DDGI_LEVEL_TRIS) return 0;
-    int lo[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, hi[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
-    int sources = 0;
-    for (int i = 0; i + 1 < count; i += 2) {
-        float source[DDGI_EMITTER_STRIDE * 4];
-        if (!psx_ddgi_emitter(source, tris + i, emission + i, mission)) continue;
-        if (2 + (sources + 1) * DDGI_EMITTER_STRIDE > capacity) return 0;
-        memcpy(packed + 8 + sources++ * DDGI_EMITTER_STRIDE * 4, source, sizeof source);
+/* One diffuse return from a stationary face. A moving or translucent first hit cannot be a stable reflector. */
+static inline int psx_ddgi_bounce(float out[12], const float source[12], const DdgiNode *nodes,
+                                   const DdgiBuildFace *order, const GpuDdgiTriangle *tris, int index) {
+    if (source[7] > DDGI_RIVER) return 0;
+    const GpuDdgiTriangle *face = NULL;
+    float best = 0.0f;
+    /* A river in the open illuminates its banks even when the normal ray sees only sky. */
+    const int rays = source[7] == DDGI_PANEL ? 1 : 5;
+    for (int ray = 0; ray < rays; ++ray) {
+        float dir[3] = {source[4], source[5], source[6]};
+        if (ray) {
+            dir[ray <= 2 ? 0 : 2] += (ray & 1) ? 1.25f : -1.25f;
+            const float length = sqrtf(psx_ddgi_dot3(dir, dir));
+            for (int axis = 0; axis < 3; ++axis) dir[axis] /= length;
+        }
+        const float facing = psx_ddgi_dot3(dir, source + 4);
+        if (facing < 0.25f) continue;
+        float reach, normal[3];
+        const int hit = psx_ddgi_bvh_trace(nodes, order, tris, source, dir, 1.0f, 2800.0f, &reach);
+        if (hit < 0 || reach < 96.0f || tris[hit].flags != 1 ||
+            psx_ddgi_face_normal(tris + hit, -1.0f, normal) < 256.0f) continue;
+        const float incidence = -psx_ddgi_dot3(dir, normal);
+        const float weight = incidence * facing / (1.0f + reach * reach / (1100.0f * 1100.0f));
+        if (!(incidence > 0.25f && weight > best)) continue;
+        best = weight;
+        face = tris + hit;
+        for (int axis = 0; axis < 3; ++axis) {
+            out[axis] = source[axis] + reach * dir[axis] + 4.0f * normal[axis];
+            out[4 + axis] = normal[axis];
+        }
     }
-    if (!sources) return 0;
-    if (mission == 1) sources = psx_ddgi_portal(packed + 8, sources);
+    if (!face) return 0;
+    const float gain = (source[7] == DDGI_PANEL ? 0.26f : 0.41f) * best;
+    float peak = 0.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float tint = (float)(face->colour[0][axis] + face->colour[1][axis] + face->colour[2][axis]) / 384.0f;
+        out[8 + axis] = source[8 + axis] * gain * (0.45f + 0.55f * fminf(1.0f, tint));
+        peak = fmaxf(peak, out[8 + axis]);
+    }
+    out[3] = 1024.0f;
+    out[7] = DDGI_BOUNCE;
+    out[11] = (float)index;
+    return peak >= 0.01f;
+}
+
+/* Bound the extra work in dense banks of lights. Keep a real hit position, never a centroid across a wall. */
+static inline int psx_ddgi_reflectors(float *sources, int direct, int capacity, const DdgiNode *nodes,
+                                       const DdgiBuildFace *order, const GpuDdgiTriangle *tris) {
+    int bins[DDGI_BOUNCE_LIMIT] = {0}, used = direct;
+    for (int i = 0; i < direct; ++i) {
+        float bounce[12];
+        if (!psx_ddgi_bounce(bounce, sources + i*12, nodes, order, tris, i)) continue;
+        uint32_t key = 2166136261u;
+        for (int axis = 0; axis < 3; ++axis)
+            key = (key ^ (uint32_t)(int)floorf(bounce[axis] / 768.0f)) * 16777619u;
+        int *slot = &bins[key % DDGI_BOUNCE_LIMIT];
+        for (int probe = 0; *slot; ++probe) {
+            const float *candidate = sources + *slot * 12;
+            int same = 1;
+            for (int axis = 0; axis < 3; ++axis)
+                if (floorf(candidate[axis] / 768.0f) != floorf(bounce[axis] / 768.0f)) same = 0;
+            if (same) break;
+            if (probe == 15) { slot = NULL; break; }
+            slot = &bins[++key % DDGI_BOUNCE_LIMIT];
+        }
+        if (!slot) continue;
+        const int occupied = *slot != 0;
+        if (!occupied) {
+            if (used == capacity) return direct;
+            *slot = used++;
+        }
+        float *at = sources + *slot * 12;
+        if (occupied && psx_ddgi_dot3(at + 8, at + 8) >= psx_ddgi_dot3(bounce + 8, bounce + 8)) continue;
+        memcpy(at, bounce, sizeof bounce);
+    }
+    return used;
+}
+
+/* A grid of prefix offsets and packed indices shares the level texture and its presentation lifetime. */
+static inline int psx_ddgi_index_emitters(float *packed, int capacity, int sources) {
+    int lo[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, hi[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
     for (int i = 0; i < sources; ++i) {
         const float *source = packed + 8 + i * DDGI_EMITTER_STRIDE * 4;
         for (int axis = 0; axis < 3; ++axis) {
@@ -196,7 +264,8 @@ static inline int psx_ddgi_pack_emitters(float *packed, int capacity, const GpuD
                             forward += source[4 + axis] * (source[4 + axis] >= 0.0f ? right : left);
                         }
                         /* Beyond 90% of the reach, the squared falloff is below the shader's 0.05 cutoff. */
-                        if (distance2 >= 0.81f * source[3] * source[3] || (forward <= 0.0f && source[7] != DDGI_PORTAL)) continue;
+                        if (distance2 >= 0.81f * source[3] * source[3] ||
+                            (forward <= (source[7] == DDGI_BOUNCE ? -8.0f : 0.0f) && source[7] != DDGI_PORTAL)) continue;
                         const int cell = x + dims[0] * (y + dims[1] * z);
                         if (!pass) {
                             if (++offset[cell] > DDGI_EMITTER_LIMIT) return 0;
@@ -211,6 +280,55 @@ static inline int psx_ddgi_pack_emitters(float *packed, int capacity, const GpuD
     }
     while (end % 4) packed[end++] = 0.0f;
     return end / 4;
+}
+
+static inline int psx_ddgi_pack_emitters(float *packed, int capacity, const GpuDdgiTriangle *tris,
+                                         const float (*emission)[3], int count, int mission,
+                                         const DdgiNode *nodes, const DdgiBuildFace *order) {
+    if (!packed || !tris || !emission || capacity < 2 || capacity > 1048576 ||
+        count < 2 || count > GPU_DDGI_LEVEL_TRIS) return 0;
+    int sources = 0;
+    for (int i = 0; i + 1 < count; i += 2) {
+        float source[DDGI_EMITTER_STRIDE * 4];
+        if (!psx_ddgi_emitter(source, tris + i, emission + i, mission)) continue;
+        if (2 + (sources + 1) * DDGI_EMITTER_STRIDE > capacity) return 0;
+        memcpy(packed + 8 + sources++ * DDGI_EMITTER_STRIDE * 4, source, sizeof source);
+    }
+    if (!sources) return 0;
+    if (mission == 1) sources = psx_ddgi_portal(packed + 8, sources);
+    if (nodes && order) {
+        const int combined = psx_ddgi_reflectors(packed + 8, sources, (capacity - 2) / DDGI_EMITTER_STRIDE, nodes, order, tris);
+        if (combined > sources) {
+            const int used = psx_ddgi_index_emitters(packed, capacity, combined);
+            if (used) return used;
+        }
+    }
+    return psx_ddgi_index_emitters(packed, capacity, sources);
+}
+
+/* The reflected lights are last, so counting back from the end gives a dense bit index. */
+typedef struct {
+    float start[3], direction[3], stop;
+} DdgiBouncePath;
+
+static inline int psx_ddgi_bounce_paths(DdgiBouncePath *paths, const float *packed) {
+    if (!packed) return 0;
+    const int count = (int)packed[3];
+    int used = 0;
+    for (int i = count - 1; i >= 0 && used < DDGI_BOUNCE_LIMIT; --i) {
+        const float *bounce = packed + 8 + 12*i;
+        if (bounce[7] != DDGI_BOUNCE) break;
+        const float *parent = packed + 8 + 12*(int)bounce[11];
+        DdgiBouncePath *path = paths + used++;
+        for (int axis = 0; axis < 3; ++axis) {
+            path->start[axis] = bounce[axis];
+            path->direction[axis] = parent[axis] - bounce[axis];
+        }
+        const float length = sqrtf(psx_ddgi_dot3(path->direction, path->direction));
+        path->stop = length - 2.0f;
+        for (int axis = 0; axis < 3; ++axis) path->direction[axis] /= length;
+    }
+    return used;
 }
 
 #endif

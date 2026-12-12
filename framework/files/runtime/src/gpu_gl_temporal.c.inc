@@ -1161,7 +1161,7 @@ static int temporal_worker_init(void) {
             "  v_bill = a_visual_flags < -0.5 && a_visual_flags > -1.5 ? 0.75 : (a_visual_flags < 1.5 && a_order > -0.9999 && a_order < 0.9999) ? 2.0 : 1.0;\n"
             "  if (u_hold > 0.0) gl_Position.z = (a_order > -0.9999 && a_order < 0.9999)\n"
             "    ? max(1.0 - (1.0 - view_order)/(1.0 - u_hold), -1.0)*gl_Position.w : -gl_Position.w;\n"
-            "  v_ground = a_ground; v_texel = (a_order > -0.9999 && a_order < 0.9999) ? (1.0 - view_order)/32.0 : 0.0; }\n") : NULL;
+            PSX_SHOCK_RECEIVER "  v_ground = a_ground; v_texel = (a_order > -0.9999 && a_order < 0.9999) ? (1.0 - view_order)/32.0 : 0.0; }\n") : NULL;
         char *marked_fs=marked_vs ? sprite_marking_shader(TEX_FS) : NULL;
         s_temp_tex_prog=tex_vs ? build_program_ex(marked_fs ? marked_vs : tex_vs,marked_fs ? marked_fs : TEX_FS,1) : 0;
         s_temp_marked=marked_fs!=NULL;

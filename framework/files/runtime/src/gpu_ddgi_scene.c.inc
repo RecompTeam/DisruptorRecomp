@@ -150,7 +150,8 @@ typedef struct {
 } DdgiActorLook;
 
 /* Only the game thread builds this transient list. Presentation takes a deep copy of the selected masks. */
-static DdgiActorLook s_ddgi_actor_masks[GPU_DDGI_CASTERS];
+#define DDGI_LOOK_WAYS 4
+static DdgiActorLook s_ddgi_actor_masks[GPU_DDGI_CASTERS / 2][DDGI_LOOK_WAYS];
 static GpuDdgiCard *s_ddgi_extra;
 static int s_ddgi_extra_capacity;
 
@@ -174,31 +175,36 @@ static const GpuDdgiCard *ddgi_light_card(const DdgiLightingCards *cards, int in
     return cards->refs ? cards->refs[index].card : &cards->original[index];
 }
 
-/* Cache until a different animation or a newer occupant requires this slot. */
+/* Keep returning animation frames when an actor crosses the view edge during a walk cycle. */
 static const GpuDdgiCard *ddgi_actor_look(const GpuDdgiObject *obj, const GpuDdgiCard *drawn, uint32_t pose) {
-    DdgiActorLook *cached = NULL;
-    for (int i = 0; i < GPU_DDGI_CASTERS; ++i) {
-        DdgiActorLook *slot = &s_ddgi_actor_masks[i];
-        if (slot->identity == obj->identity) { cached = slot; break; }
-        if (!cached || !slot->identity || (cached->identity && pose - slot->pose > pose - cached->pose)) cached = slot;
+    if (!obj->identity) return drawn;
+    const uint64_t key = (obj->identity ^ ((uint64_t)obj->animation << 8)) * UINT64_C(11400714819323198485);
+    DdgiActorLook *set = s_ddgi_actor_masks[(key >> 32) % (GPU_DDGI_CASTERS / 2)], *cached = set;
+    for (int i = 0; i < DDGI_LOOK_WAYS; ++i) {
+        DdgiActorLook *slot = set + i;
+        if (slot->identity == obj->identity && slot->animation == obj->animation) {
+            slot->pose = pose;
+            return &slot->card;
+        }
+        if (!slot->identity || (cached->identity && pose - slot->pose > pose - cached->pose)) cached = slot;
     }
-    if (cached->identity != obj->identity || cached->animation != obj->animation) {
-        if (!drawn || !drawn->native_mask.width) return drawn;
-        cached->identity = obj->identity;
-        cached->animation = obj->animation;
-        cached->card = *drawn;
-    }
+    if (!drawn || !drawn->native_mask.width) return drawn;
+    cached->identity = obj->identity;
+    cached->animation = obj->animation;
+    cached->card = *drawn;
     cached->pose = pose;
     return &cached->card;
 }
 
 static GpuDdgiScene s_ddgi_scene_before;
+static int s_ddgi_live_before;
 
 void gpu_ddgi_forget_level(void) {
     memset(s_ddgi_objects, 0, sizeof s_ddgi_objects);
     memset(s_ddgi_actor_masks, 0, sizeof s_ddgi_actor_masks);
     memset(s_ddgi_faces, 0, sizeof s_ddgi_faces);
     memset(&s_ddgi_scene_before, 0, sizeof s_ddgi_scene_before);
+    s_ddgi_live_before = 0;
     memset(s_ddgi_world_stamps, 0, sizeof s_ddgi_world_stamps);
     atomic_store(&s_ddgi_shadow_ready, 0);
     for (int slot = 0; slot < 8; ++slot) s_ddgi_moving[slot].pose = 0;
@@ -483,7 +489,7 @@ static void ddgi_scene_casters(const DdgiLightingCards *objects, const float eye
 
 static void ddgi_scene_dynamic_lamps(const DdgiList *list, const DdgiLightingCards *objects, const GteCameraPose *camera, const float eye[3], GpuDdgiScene *scene) {
     typedef struct {
-        float place[3], colour[3], power, area;
+        float place[3], colour[3], power, area, priority;
         uint64_t identity;
     } Group;
     static Group *storage;
@@ -559,6 +565,24 @@ static void ddgi_scene_dynamic_lamps(const DdgiList *list, const DdgiLightingCar
         g->area += area;
     }
     int used[GPU_DDGI_LAMPS] = {0};
+    const int crowded = count > GPU_DDGI_DYNAMIC_LAMPS && scene->tick_hz &&
+        scene->epoch == s_ddgi_scene_before.epoch && scene->tick_hz == s_ddgi_scene_before.tick_hz &&
+        scene->tick - s_ddgi_scene_before.tick <= 2u;
+    for (int k = 0; k < count; ++k) {
+        Group *g = &groups[k];
+        float place[3];
+        for (int a = 0; a < 3; ++a) place[a] = g->place[a] / g->power;
+        g->priority = g->power / (ddgi_distance2(place, eye) + 1000.0f * 1000.0f);
+        /* Bias selection only. Crossing the eighth-place boundary must not modulate the light itself. */
+        if (crowded && g->identity) for (int p = 0; p < s_ddgi_live_before; ++p) {
+            const GpuDdgiLamp *was = &s_ddgi_scene_before.lamp[p];
+            if (was->identity == g->identity &&
+                ddgi_distance2(place, was->position) < 1200.0f * 1200.0f) {
+                g->priority *= 1.125f;
+                break;
+            }
+        }
+    }
     if (ddgi_logging()) {
         static int maximum_groups;
         if (count > maximum_groups) {
@@ -570,10 +594,7 @@ static void ddgi_scene_dynamic_lamps(const DdgiList *list, const DdgiLightingCar
         int best = -1;
         float best_score = 0.0f;
         for (int k = 0; k < count; ++k) {
-            if (groups[k].power <= 0.0f) continue;
-            float place[3];
-            for (int a = 0; a < 3; ++a) place[a] = groups[k].place[a] / groups[k].power;
-            const float s = groups[k].power / (ddgi_distance2(place, eye) + 1000.0f * 1000.0f);
+            const float s = groups[k].priority;
             if (s > best_score) {
                 best_score = s;
                 best = k;
@@ -604,8 +625,10 @@ static void ddgi_scene_dynamic_lamps(const DdgiList *list, const DdgiLightingCar
             }
         }
         if (lamp->previous >= 0) used[lamp->previous] = 1;
-        g->power = 0.0f;
+        g->priority = 0.0f;
     }
+    /* A repeated tick can leave a fading lamp at full weight. Only the live prefix gets priority. */
+    s_ddgi_live_before = scene->lamps;
     /* A shot gone this frame leaves its light a moment longer: no flicker between its packets. */
     const float decay = scene->tick_hz && scene->epoch == s_ddgi_scene_before.epoch && scene->tick_hz == s_ddgi_scene_before.tick_hz
         ? exp2f(-(float)(scene->tick - s_ddgi_scene_before.tick) * 60.0f / (float)scene->tick_hz) : 0.5f;

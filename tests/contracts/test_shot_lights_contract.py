@@ -68,7 +68,7 @@ require(
     and "if (shot.gain != 1.0f) gpu_temporal_light_sprite(packet, shot.gain);" in depth
     and (
         "gpu_temporal_blast_sprite(packet, "
-        "{visual->phase.next, visual->phase.previous, visual->phase.fade_ticks, tick}, visual->light);"
+        "{visual->phase.next, visual->phase.previous, visual->phase.fade_ticks, tick, 0}, visual->light);"
     )
     in depth,
     "the effect funnel's packet reads the shot's kind and description where the draw holds them",
@@ -91,9 +91,12 @@ require(
     and "s_blast_draw.previous += mirrored;" in gpu
     and "if (s_blast_draw.next) s_blast_draw.next = 0;" in gpu
     and "s_rthx_blast = (GpuBlastAnimation){0};" in thread
-    and "(GpuBlastAnimation){(uint32_t)v[11], (uint32_t)v[12], (uint32_t)v[13], (uint32_t)v[14]}" in thread
-    and "(GpuBlastAnimation){(uint32_t)v[13], (uint32_t)v[14], (uint32_t)v[15], (uint32_t)v[16]}" in thread
-    and "v_material_animation = u_visual > 0.5 ? a_material_animation : vec2(0.0);" in renderer,
+    and thread.count("(int32_t)blast.sizes);") == 2
+    and "(GpuBlastAnimation){(uint32_t)v[11], (uint32_t)v[12], (uint32_t)v[13], (uint32_t)v[14], (uint32_t)v[15]}"
+    in thread
+    and "(GpuBlastAnimation){(uint32_t)v[13], (uint32_t)v[14], (uint32_t)v[15], (uint32_t)v[16], (uint32_t)v[17]}"
+    in thread
+    and "v_material_animation = u_visual > 0.5 ? vec3(a_material_animation,a_col.a) : vec3(0.0);" in renderer,
     "only the marked sprite carries the phase through mirrored sampling and the render thread, never into guest VRAM",
 )
 require(
@@ -111,12 +114,18 @@ require(
     and "const bool drain = disruptor::drain_animation::known(shot.key);" in depth
     and "visual->phase.previous | GPU_EFFECT_DRAIN_FILTER" in depth
     and "g_drain_animation = {};" in depth
-    and "bool drain=(previous&8388608)!=0;" in blast_shader
+    and "bool drain=v_material_animation.z>=0. && (previous&8388608)!=0;" in blast_shader
     and "if(!smooth_sampling && (g_filter&15)==0)" in blast_shader
     and "if(!drain && amount==0. && fade==1.)return -1;" in blast_shader
     and "blast_emission(uv,location,false,drain,valid)" in blast_shader
     and "drain-energy.png" not in cmake,
     "Drain resamples only its own original art and uses the same mirrored frame locations and lighting as Blast",
+)
+require(
+    "uv.x+=10.*(float(phase>>2)+u_blast_before);" in blast_shader
+    and "other!=here || any(notEqual(other_size,span))" in blast_shader
+    and "if((previous&8388608)!=0)rgb*=clamp(1.-elapsed*.25,0.,1.);" in blast_shader,
+    "two ticks can move Shock by 20 texels on top of its starting phase, and only the final impact fades",
 )
 require(
     "    ddgi_scene_dynamic_lamps(list, &objects, &camera, eye, scene);\n    ddgi_scene_muzzles(&objects, eye, scene);"

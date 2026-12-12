@@ -231,7 +231,8 @@ require(
     and "const int sky = !teleport_warp && ((ddgi_sun_active() && f->sun[3] > 0.0f)" in lamp
     and "(ddgi_diffuse_sky() && f->sky_fill[3] > 0.0f)" in lamp
     and "return s_ddgi_shadows && s_ddgi_sun &&" in function_body(lighting, "static int ddgi_diffuse_sky(void)")
-    and "directional ? s_ddgi_air_set[1] : 0.0f" in lamp
+    and "directional ? f->air_set[1] * f->sun_look[0] : 0.0f" in lamp
+    and "!teleport_warp && (f->air >= 0 || directional)" in lamp
     and "f->sun[2], sky ? f->sun[3] : 0.0f);" in lamp
     and "f->sun_colour[2], sky ? f->sun_colour[3] : 0.0f);" in lamp,
     "each child uses its parent in world capture, render updates and the display of retained frames",

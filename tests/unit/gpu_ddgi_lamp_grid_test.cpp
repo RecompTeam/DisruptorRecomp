@@ -9,6 +9,43 @@
 
 namespace {
 
+bool reflected_light() {
+    std::array<GpuDdgiTriangle, 4> walls{};
+    std::array<DdgiBuildFace, 4> faces{};
+    DdgiNode node{};
+    float emission[4][3]{};
+    constexpr float points[4][3] = {{-256, 0, 256}, {-256, 0, -256}, {-768, 0, 256}, {-768, 0, -256}};
+    constexpr int corners[2][3] = {{0, 1, 2}, {2, 1, 3}};
+    for (int i = 0; i < 4; ++i) {
+        auto &face = walls[i];
+        face.flags = 1;
+        if (i < 2) {
+            face.clut = 0x4214;
+            face.texpage = 0x9a;
+            face.uv[0][0] = 96;
+            face.uv[0][1] = 192;
+        }
+        for (int j = 0; j < 3; ++j) {
+            std::memcpy(face.world[j], points[corners[i % 2][i < 2 ? j : 2 - j]], sizeof points[0]);
+            if (i >= 2) face.world[j][1] = -800;
+        }
+        psx_ddgi_face_of(&faces[i], &face, i);
+    }
+    psx_ddgi_leaf(&node, faces.data(), 0, 4);
+    std::array<float, 4096> grid{};
+    auto pack = [&](int capacity) {
+        return psx_ddgi_pack_emitters(grid.data(), capacity, walls.data(), emission, 4, 6, &node, faces.data());
+    };
+    const int full = pack(1024);
+    if (!full || grid[3] != 2 || grid[15] != DDGI_RIVER || grid[27] != DDGI_BOUNCE ||
+        grid[21] != -796.0f || grid[25] != 1.0f || grid[31] != 0.0f ||
+        !(grid[29] > grid[28] && grid[29] < grid[17])) return false;
+    if (!pack(full - 1) || grid[3] != 1 || grid[15] != DDGI_RIVER) return false;
+    walls[2].flags |= GPU_DDGI_TRI_MOVING;
+    walls[3].flags |= GPU_DDGI_TRI_MOVING;
+    return pack(1024) && grid[3] == 1;
+}
+
 bool luminous_surfaces() {
     GpuDdgiTriangle pair[2]{};
     constexpr float points[4][3] = {{-256, 0, 256}, {-256, 0, -256}, {-768, 0, 256}, {-768, 0, -256}};
@@ -25,7 +62,7 @@ bool luminous_surfaces() {
     constexpr float dark[2][3]{};
     std::array<float, 4096> grid{};
     const auto pack = [&](int mission, int capacity) {
-        return psx_ddgi_pack_emitters(grid.data(), capacity, pair, dark, 2, mission);
+        return psx_ddgi_pack_emitters(grid.data(), capacity, pair, dark, 2, mission, nullptr, nullptr);
     };
     const int used = pack(6, 1024);
     if (used <= 5 || grid[3] != 1 || grid[15] != DDGI_RIVER || grid[13] != -1 || grid[17] <= grid[16]) return false;
@@ -62,8 +99,8 @@ bool luminous_surfaces() {
         faces[i] = pair[i % 2];
         std::memcpy(emission[i], bright[i % 2], sizeof bright[0]);
     }
-    if (!psx_ddgi_pack_emitters(grid.data(), 1024, faces.data(), emission, crowded - 2, 1) ||
-        psx_ddgi_pack_emitters(grid.data(), 1024, faces.data(), emission, crowded, 1)) return false;
+    if (!psx_ddgi_pack_emitters(grid.data(), 1024, faces.data(), emission, crowded - 2, 1, nullptr, nullptr) ||
+        psx_ddgi_pack_emitters(grid.data(), 1024, faces.data(), emission, crowded, 1, nullptr, nullptr)) return false;
     pair[0].clut = 0x3314;
     pair[0].texpage = 0x8e;
     pair[0].uv[0][0] = 32;
@@ -139,7 +176,7 @@ bool grid_matches(const std::vector<float> &packed, const DdgiFit &fit, const st
 } // namespace
 
 int main() {
-    if (!luminous_surfaces() || !exit_pad()) {
+    if (!luminous_surfaces() || !exit_pad() || !reflected_light()) {
         std::cerr << "invalid emitter selection, grid range or exit pad light\n";
         return 1;
     }

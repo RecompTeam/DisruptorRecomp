@@ -65,7 +65,7 @@ static inline float psx_ddgi_face_normal(const GpuDdgiTriangle *t, float front, 
 }
 
 /* Either side of t between t_min and t_max along o + d s. */
-static inline int psx_ddgi_ray_triangle(const float o[3], const float d[3], const GpuDdgiTriangle *t, float t_min, float t_max) {
+static inline float psx_ddgi_ray_distance(const float o[3], const float d[3], const GpuDdgiTriangle *t, float t_min, float t_max) {
     const float e1[3] = {t->world[1][0] - t->world[0][0], t->world[1][1] - t->world[0][1], t->world[1][2] - t->world[0][2]};
     const float e2[3] = {t->world[2][0] - t->world[0][0], t->world[2][1] - t->world[0][1], t->world[2][2] - t->world[0][2]};
     const float p[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
@@ -78,13 +78,18 @@ static inline int psx_ddgi_ray_triangle(const float o[3], const float d[3], cons
     const float v = psx_ddgi_dot3(d, q) * inv;
     if (v < 0.0f || u + v > 1.0f) return 0;
     const float along = psx_ddgi_dot3(e2, q) * inv;
-    return along > t_min && along < t_max;
+    return along > t_min && along < t_max ? along : 0.0f;
+}
+
+static inline int psx_ddgi_ray_triangle(const float o[3], const float d[3], const GpuDdgiTriangle *t, float t_min, float t_max) {
+    return psx_ddgi_ray_distance(o, d, t, t_min, t_max) > 0.0f;
 }
 
 /* Any face of a BVH between t_min and t_max along o + d s, d of unit length; order is the faces as the build left them. */
-static inline int psx_ddgi_bvh_blocked(const DdgiNode *nodes, const DdgiBuildFace *order, const GpuDdgiTriangle *tris,
-                                       const float o[3], const float d[3], float t_min, float t_max) {
+static inline int psx_ddgi_bvh_trace(const DdgiNode *nodes, const DdgiBuildFace *order, const GpuDdgiTriangle *tris,
+                                     const float o[3], const float d[3], float t_min, float t_max, float *nearest) {
     float inv[3];
+    int hit = -1;
     for (int a = 0; a < 3; ++a) inv[a] = 1.0f / (fabsf(d[a]) < 1e-7f ? (d[a] < 0.0f ? -1e-7f : 1e-7f) : d[a]);
     int stack[64], sp = 0;
     stack[sp++] = 0;
@@ -109,10 +114,22 @@ static inline int psx_ddgi_bvh_blocked(const DdgiNode *nodes, const DdgiBuildFac
             }
             continue;
         }
-        for (int k = n->link; k < n->link + n->count; ++k)
-            if (psx_ddgi_ray_triangle(o, d, &tris[order[k].index], t_min, t_max)) return 1;
+        for (int k = n->link; k < n->link + n->count; ++k) {
+            const int index = order[k].index;
+            const float distance = psx_ddgi_ray_distance(o, d, &tris[index], t_min, t_max);
+            if (distance <= 0.0f) continue;
+            if (!nearest) return index;
+            hit = index;
+            t_max = distance;
+        }
     }
-    return 0;
+    if (nearest) *nearest = t_max;
+    return hit;
+}
+
+static inline int psx_ddgi_bvh_blocked(const DdgiNode *nodes, const DdgiBuildFace *order, const GpuDdgiTriangle *tris,
+                                       const float o[3], const float d[3], float t_min, float t_max) {
+    return psx_ddgi_bvh_trace(nodes, order, tris, o, d, t_min, t_max, NULL) >= 0;
 }
 
 /* What one unit of a lamp's power gives a point p of normal n: DDGI_LAMP_FS's share of the lamp, weight 1. */

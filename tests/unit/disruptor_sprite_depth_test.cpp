@@ -211,6 +211,10 @@ int disruptor_far_rendering_list_fade_rows(std::uint32_t packet, std::int32_t fr
     return 1;
 }
 
+int psx_mod_gpu_dma_memory_contains(std::uint32_t address, std::uint32_t bytes) {
+    return address >= 0x80F00000u && address < 0x81000000u && bytes <= 0x81000000u - address;
+}
+
 /* The retail DMAC folds a node address into 2 MiB of RAM; the render arena sits past it from 0xF00000. */
 std::uint32_t psx_mod_gpu_dma_resolve_address(std::uint32_t address) {
     const std::uint32_t canonical = address & 0x00FFFFFCu;

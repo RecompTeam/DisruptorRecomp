@@ -26,6 +26,8 @@
 #include "game/render/shot_lights.h"
 #include "game/render/blast_animation.h"
 #include "game/render/drain_animation.h"
+#include "game/render/shock_animation.h"
+#include "game/render/impact_animation.h"
 
 #include "game/render/soldier_pose.h"
 
@@ -974,17 +976,27 @@ extern "C" void disruptor_sprite_depth_packet(
                     record, shot, memory.word(kAnimationTick), memory.byte(kLoadedMission), life));
             }
             const bool drain = disruptor::drain_animation::known(shot.key);
-            if ((drain || shot.key == disruptor::blast_animation::kBlastKey || shot.key == disruptor::blast_animation::kTeraKey) &&
+            const bool shock = shot.key == disruptor::shock_animation::kKey;
+            const bool impact = disruptor::impact_animation::layout(shot.key).count != 0;
+            if ((drain || shock || impact || shot.key == disruptor::blast_animation::kBlastKey || shot.key == disruptor::blast_animation::kTeraKey) &&
                 !comparator_active() && !psx_netplay_active()) {
                 const uint32_t tick = memory.word(kAnimationTick);
-                if (drain) {
+                if (impact) {
+                    if (auto blend = disruptor::impact_animation::sample(memory, shot, record, cpu->gpr[20], packet, tick))
+                        gpu_temporal_blast_sprite(packet, {blend->phase.next, blend->phase.previous, blend->phase.fade_ticks,
+                                                          tick, blend->sizes}, 1.0f);
+                } else if (shock) {
+                    if (auto phase = disruptor::shock_animation::spark(memory, shot, record, cpu->gpr[20], packet, tick))
+                        gpu_temporal_blast_sprite(packet, {phase->next, phase->previous | GPU_EFFECT_DRAIN_FILTER,
+                                                           phase->fade_ticks, tick, 0}, 1.0f);
+                } else if (drain) {
                     if (auto visual = disruptor::drain_animation::visual(memory, g_drain_animation, shot, record, cpu->gpr[20],
                                                                            packet, tick, memory.byte(kLoadedMission)))
                         gpu_temporal_blast_sprite(packet, {visual->phase.next, visual->phase.previous | GPU_EFFECT_DRAIN_FILTER,
-                                                          visual->phase.fade_ticks, tick}, visual->light);
+                                                          visual->phase.fade_ticks, tick, 0}, visual->light);
                 } else if (auto visual = disruptor::blast_animation::visual(memory, g_blast_animation, shot, record, cpu->gpr[20], packet,
                                                                        tick, memory.byte(kLoadedMission)))
-                    gpu_temporal_blast_sprite(packet, {visual->phase.next, visual->phase.previous, visual->phase.fade_ticks, tick}, visual->light);
+                    gpu_temporal_blast_sprite(packet, {visual->phase.next, visual->phase.previous, visual->phase.fade_ticks, tick, 0}, visual->light);
             }
         }
     }

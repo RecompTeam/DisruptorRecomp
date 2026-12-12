@@ -2,6 +2,9 @@
 #include "gpu_ddgi.h"
 #include "gpu_ddgi_mask.h"
 #include "gpu_ddgi_turn.h"
+#ifdef PSX_HAS_GAME_HOST
+#include "game/render/shock_strip.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -19,7 +22,7 @@ typedef struct DdgiList {
     /* The added-blend glow over the held weapon: its covered pixels, their colour and place summed by area. */
     float flash_strength, flash_colour[3], flash_place[2]; /* strength: shown brightness times pixels */
     uint32_t pose;
-    uint32_t epoch, tick;
+    uint32_t epoch, tick, strip;
     int tick_hz;
     int replaces_blobs, contact_shadows;
     uint32_t area[4];
@@ -34,7 +37,7 @@ static int s_ddgi_view, s_ddgi_capture;
 static int s_ddgi_hud_widget_page = -1;
 static int s_ddgi_env = -1;
 static GpuDdgiStats s_ddgi_stats;
-typedef struct { uint32_t pose, tick; int hz; } DdgiWorldStamp;
+typedef struct { uint32_t pose, tick; int hz; uint32_t strip; } DdgiWorldStamp;
 static DdgiWorldStamp s_ddgi_world_stamps[8];
 static uint32_t s_ddgi_epoch = 1u;
 typedef struct { GpuDdgiTriangle *faces; int count, capacity; uint32_t pose; uint64_t level_revision; } DdgiMovingFaces;
@@ -111,9 +114,9 @@ int gpu_ddgi_view(void) { return s_ddgi_view; }
 void gpu_ddgi_set_capture(int enabled) { s_ddgi_capture = enabled != 0; }
 static int ddgi_capturing(void) { return s_ddgi_capture || s_ddgi_view || ddgi_logging(); }
 
-void gpu_ddgi_note_world(uint32_t pose, uint32_t tick, int tick_hz) {
+void gpu_ddgi_note_world(uint32_t pose, uint32_t tick, int tick_hz, uint32_t strip) {
     if (ddgi_capturing() && pose && (tick_hz == 50 || tick_hz == 60))
-        s_ddgi_world_stamps[pose & 7u] = (DdgiWorldStamp){pose, tick, tick_hz};
+        s_ddgi_world_stamps[pose & 7u] = (DdgiWorldStamp){pose, tick, tick_hz, strip};
 }
 
 void gpu_ddgi_note_moving_faces(uint32_t pose, const GpuDdgiTriangle *triangles, int count, uint64_t level_revision) {
@@ -221,6 +224,7 @@ static DdgiList *ddgi_list_for(uint32_t pose) {
     list->epoch = s_ddgi_epoch;
     list->tick = stamp->tick;
     list->tick_hz = stamp->pose == pose ? stamp->hz : 0;
+    list->strip = stamp->pose == pose ? stamp->strip : 0;
     list->replaces_blobs = s_ddgi_shadowing && s_ddgi_hide_blobs && atomic_load(&s_ddgi_shadow_ready) == list->epoch;
     list->contact_shadows = !s_ddgi_hide_blobs || list->replaces_blobs;
     return list;
@@ -466,6 +470,11 @@ static void ddgi_note_turned(const int32_t vx[4], const int32_t vy[4], const int
             for (int a = 0; a < 3; ++a) card->across[a] *= side, card->down[a] *= side;
         }
     } else {
+#ifdef PSX_HAS_GAME_HOST
+        /* Each bolt already lights the world. The strip is not another flash at the camera. */
+        if (!raw && shock_segment(s_ddgi_lists[s_ddgi_now].strip, texpage, (clut & 63u) * 16u,
+                                  (clut >> 6) & 511u, u, v) && u[3] == u[2] && v[3] == 63) return;
+#endif
         ddgi_note_flash(x0, y0, x1 - x0, y1 - y0, u0, v0, u1, v1, clut, texpage, colour, raw, share);
     }
 }

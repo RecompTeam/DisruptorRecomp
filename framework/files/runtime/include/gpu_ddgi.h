@@ -137,7 +137,7 @@ typedef struct GpuDdgiObject {
 } GpuDdgiObject;
 #define GPU_DDGI_OBJECTS 512
 void gpu_ddgi_note_objects(uint32_t pose, const GpuDdgiObject *objects, int count);
-void gpu_ddgi_note_world(uint32_t pose, uint32_t tick, int tick_hz);
+void gpu_ddgi_note_world(uint32_t pose, uint32_t tick, int tick_hz, uint32_t strip);
 void gpu_ddgi_note_moving_faces(uint32_t pose, const GpuDdgiTriangle *triangles, int count, uint64_t level_revision);
 int gpu_ddgi_moving_faces(uint32_t pose, const GpuDdgiTriangle **triangles, int *count, uint64_t *level_revision);
 uint64_t gpu_ddgi_level_source_revision(void);
