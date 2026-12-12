@@ -150,6 +150,46 @@ void shock_keeps_each_spark_in_its_own_sequence() {
     expect(!sample(13u), "a corrupt neighbour leaves the original spark alone");
 }
 
+void robot_and_plasma_pictures() {
+    namespace impact = disruptor::impact_animation;
+    namespace frames = disruptor::blast_animation;
+    constexpr uint32_t lance[] = {kEffectPictures, 0u, 64u, 0u, 0xfffffff0u, 64u, 64u, 32u, 0x01201809u,
+                                  0x05040001u, 0x07060504u, 0x01010100u, 0x20202020u, 0x20202020u};
+    Memory robot = shot(4u), plasma = shot(12u, lance);
+    robot.put(kDescription, kEffectPictures);
+    const auto select = [](Memory &memory, uint32_t frame, uint32_t stage, uint32_t counter) {
+        select_frame(memory, frame, stage, counter, 19u);
+        return impact::sample(memory, appearance(memory, kRecord), kRecord, kEffectPictures + frame * 16u,
+                              kEffectPacket, 19u);
+    };
+    for (uint32_t i = 0; i < 30u; ++i) {
+        const uint32_t at = kEffectPictures + i * 16u;
+        robot.put(at, i < 3u ? 0x1f2000adu : 0x222000adu);
+        robot.put(at + 4u, 0x02010000u | ((i % 6u) * 32u) | ((i / 6u) * 32u << 8));
+        robot.put(at + 8u, 0x201fu);
+        if (i < 5u) {
+            plasma.put(at, 0x132000a5u);
+            plasma.put(at + 4u, (i ? 0x02010000u : 0x01010000u) | (32u * i));
+            plasma.put(at + 8u, 0x2020u);
+        }
+    }
+    const auto picture = [&](uint32_t frame) {
+        return frames::picture_at(robot, kEffectPictures + 16u * frame).location();
+    };
+    const auto start = select(robot, 0, 0, 2), end = select(robot, 2, 0, 0);
+    expect(start && end && (start->phase.previous & frames::kLocationMask) == picture(2) &&
+               (end->phase.next & frames::kLocationMask) == picture(0) && !(end->phase.previous & impact::kLastPicture),
+           "the three robot flight pictures loop without borrowing the first explosion");
+    const auto hit = select(robot, 21, 3, 2), last = select(robot, 29, 3, 0);
+    expect(hit && last && ((hit->phase.next >> frames::kHoldShift) & 7u) == 2u &&
+               (hit->phase.previous & frames::kLocationMask) == picture(21) && last->phase.fade_ticks == 1u &&
+               (last->phase.previous & impact::kLastPicture) && !select(robot, 20, 3, 2),
+           "robot explosions hold for six ticks and stay within their own nine frames");
+    expect(select(plasma, 0, 0, 1) && !select(plasma, 0, 0, 2) && select(plasma, 1, 1, 2) &&
+               select(plasma, 1, 2, 2) && select(plasma, 1, 3, 2) && !select(plasma, 0, 3, 1),
+           "Plasma Lance keeps its single flight picture separate from its shared impact sequence");
+}
+
 void impact_sizes_follow_the_selected_stage() {
     namespace impact = disruptor::impact_animation;
     constexpr uint32_t description[] = {kEffectPictures, 0u, 16u, 0u, 25u, 18u, 192u, 192u, 0x3c194021u,
@@ -431,6 +471,7 @@ void light_record_identity() {
 }  // namespace
 
 int main() {
+    robot_and_plasma_pictures();
     impact_sizes_follow_the_selected_stage();
     shock_keeps_each_spark_in_its_own_sequence();
     drain_interpolates_original_pictures_and_preserves_the_initial_return_hold();

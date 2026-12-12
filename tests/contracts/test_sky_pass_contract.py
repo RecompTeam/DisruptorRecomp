@@ -117,7 +117,8 @@ require(
     and "sky_resolve(mix(base, grown, given), mix(base_semi, grown_semi, given), rgb, stp)" in sample
     and "120.0 + u_sky_frame.w)" not in sample
     and '"  if (v_sky_on != 0 ? !sky_sample(rgb, stp)\\n"' in renderer
-    and '"    if (v_sky_on != 0 ? sky_sample(next, next_stp) : sample_texture(sample_uv, next, next_stp)) ' in renderer,
+    and '"    if (v_sky_on != 0 ? sky_sample(next, next_stp) : sample_texture(sample_uv, next, next_stp, next_opacity)) '
+    in renderer,
     "each sky pixel reads its texel from the cells with the tile's own palette row, wraps the panorama with a modulo that is "
     "defined for negatives, the fade's next palette row from the same texel, turns it across through the world's focal in the "
     "matched mode, else draws it at the module's size about the horizon, rows with columns, and blends it when the module smooths "

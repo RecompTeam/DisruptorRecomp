@@ -211,11 +211,14 @@ require(
     in renderer
     and '#define TEX_FOG_BLEND_BEGIN "  if (mix_rows) {\\n"' in renderer
     and '    "  if (v_sky_on != 0 ? !sky_sample(rgb, stp)\\n"\n'
-    '    "                    : !sample_texture(sample_uv, rgb, stp) && (glyph == 0 || !glyph_edge(sample_uv, glyph, rgb, stp))) discard;\\n"\n'
+    '    "                    : !sample_texture(sample_uv, rgb, stp, opacity) && (glyph == 0 || !glyph_edge(sample_uv, glyph, rgb, stp))) discard;\\n"\n'
     "    TEX_FOG_BLEND_BEGIN\n"
-    '    "    vec3 next; int next_stp; g_row += 1;\\n"\n'
-    '    "    if (v_sky_on != 0 ? sky_sample(next, next_stp) : sample_texture(sample_uv, next, next_stp)) '
-    'rgb = mix(rgb, next, row_part);\\n"\n'
+    '    "    vec3 next; int next_stp; float next_opacity = 0.0; g_row += 1;\\n"\n'
+    '    "    if (v_sky_on != 0 ? sky_sample(next, next_stp) : sample_texture(sample_uv, next, next_stp, next_opacity)) {\\n"\n'
+    '    "      rgb = mix(rgb, next, row_part);\\n"\n'
+    '    "      if (opacity > 0.0 || next_opacity > 0.0) {\\n"\n'
+    '    "        opacity = mix(opacity, next_opacity, row_part); stp = opacity >= 1.0 ? 0 : 1; }\\n"\n'
+    '    "    }\\n"\n'
     '    "  }\\n"\n'
     in renderer
     and '    "  g_row = v_clut.y;\\n"\n' in renderer

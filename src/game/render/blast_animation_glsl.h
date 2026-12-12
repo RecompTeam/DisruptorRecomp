@@ -12,11 +12,14 @@
     "  int bits=vram_at((address&15)*64+(at.x>>1),v_tpage.y+at.y);\n" \
     "  return vram_at(v_clut.x+((bits>>((at.x&1)*8))&255),g_row);\n" \
     "}\n" \
-    "vec3 impact_emission(vec2 local,int address,ivec2 span){\n" \
+    "vec4 impact_colour(int raw){return vec4(col5(raw),raw!=0 && (raw&32768)==0?1.:0.);}\n" \
+    "vec4 impact_emission(vec2 local,int address,ivec2 span,bool soften_edge){\n" \
     "  vec2 p=local+.5*vec2(span)-.5; ivec2 cell=ivec2(floor(p)); vec2 f=fract(p);\n" \
-    "  vec3 a=col5(impact_pixel(cell,address,span)), b=col5(impact_pixel(cell+ivec2(1,0),address,span));\n" \
-    "  vec3 c=col5(impact_pixel(cell+ivec2(0,1),address,span)), d=col5(impact_pixel(cell+ivec2(1),address,span));\n" \
-    "  return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);\n" \
+    "  vec4 a=impact_colour(impact_pixel(cell,address,span)), b=impact_colour(impact_pixel(cell+ivec2(1,0),address,span));\n" \
+    "  vec4 c=impact_colour(impact_pixel(cell+ivec2(0,1),address,span)), d=impact_colour(impact_pixel(cell+ivec2(1),address,span));\n" \
+    "  vec4 result=mix(mix(a,b,f.x),mix(c,d,f.x),f.y);\n" \
+    "  vec2 edge=.5*vec2(span)-abs(local);\n" \
+    "  return soften_edge?result*smoothstep(0.,1.25,min(edge.x,edge.y)):result;\n" \
     "}\n" \
     "int blast_frame_texel(ivec2 pixel,int location,bool original){\n" \
     "  pixel=clamp(pixel,v_limits.xy,v_limits.zw);\n" \
@@ -40,7 +43,8 @@
     "  vec3 d=blast_emission_texel(cell+ivec2(1,1),location,original,valid);\n" \
     "  return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);\n" \
     "}\n" \
-    "int blast_sample_texture(vec2 uv,out vec3 rgb,out int stp){\n" \
+    "int blast_sample_texture(vec2 uv,out vec3 rgb,out int stp,out float opacity){\n" \
+    "  opacity=0.;\n" \
     "  if(v_material_animation.x==" PSX_SHOCK_TAG "){\n" \
     "    int phase=int(v_material_animation.y);\n" \
     "    uv-=vec2(phase&1,(phase>>1)&1);\n" \
@@ -66,16 +70,19 @@
     "    ivec2 span=v_limits.zw-v_limits.xy+1, extent=max(span,max(prev_size,next_size));\n" \
     "    vec2 local=((uv-vec2(v_limits.xy))/vec2(span)-.5)*vec2(extent);\n" \
     "    int here=(v_tpage.x/64)|(v_limits.x<<4)|(v_limits.y<<12);\n" \
-    "    int raw=impact_pixel(ivec2(floor(local+.5*vec2(span))),here,span);\n" \
-    "    if(raw!=0 && (raw&32768)==0){rgb=col5(raw);stp=0;return 1;}\n" \
-    "    if(u_semipass==1)return 0;\n" \
+    "    bool coverage=hold==2 && u_semimode==4 && u_semipass==0;\n" \
+    "    if(!coverage){\n" \
+    "      int raw=impact_pixel(ivec2(floor(local+.5*vec2(span))),here,span);\n" \
+    "      if(raw!=0 && (raw&32768)==0){rgb=col5(raw);stp=0;return 1;}\n" \
+    "      if(u_semipass==1)return 0; }\n" \
     "    int other=(elapsed<0.?previous:next)&1048575;\n" \
-    "    rgb=impact_emission(local,here,span);\n" \
+    "    vec4 art=impact_emission(local,here,span,coverage);\n" \
     "    ivec2 other_size=elapsed<0.?prev_size:next_size;\n" \
     "    if(amount>0. && (other!=here || any(notEqual(other_size,span))))\n" \
-    "      rgb=mix(rgb,impact_emission(local,other,other_size),amount);\n" \
-    "    if((previous&8388608)!=0)rgb*=clamp(1.-elapsed*.25,0.,1.);\n" \
-    "    stp=1;return any(greaterThan(rgb,vec3(0.)))?1:0;\n" \
+    "      art=mix(art,impact_emission(local,other,other_size,coverage),amount);\n" \
+    "    if((previous&8388608)!=0)art*=clamp(1.-elapsed/float(2*(hold+1)),0.,1.);\n" \
+    "    rgb=art.rgb; opacity=coverage?art.a:0.;\n" \
+    "    stp=opacity>=1.?0:1;return opacity>0. || any(greaterThan(rgb,vec3(0.)))?1:0;\n" \
     "  }\n" \
     "  float fade=clamp((v_col.a+before)/4.,0.,1.);\n" \
     "  if(fade<=0.)return 0;\n" \
@@ -92,6 +99,6 @@
 
 #define PSX_BLAST_SAMPLE \
     "  if(v_depth==1 && v_semi==2 && (u_twin.x|u_twin.y)==0 && u_semipass<3){\n" \
-    "    int effect=blast_sample_texture(sample_uv,rgb,stp);\n" \
+    "    int effect=blast_sample_texture(sample_uv,rgb,stp,opacity);\n" \
     "    if(effect>=0)return effect!=0;\n" \
     "  }\n"

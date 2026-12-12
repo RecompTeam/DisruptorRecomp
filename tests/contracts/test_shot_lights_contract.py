@@ -124,7 +124,8 @@ require(
 require(
     "uv.x+=10.*(float(phase>>2)+u_blast_before);" in blast_shader
     and "other!=here || any(notEqual(other_size,span))" in blast_shader
-    and "if((previous&8388608)!=0)rgb*=clamp(1.-elapsed*.25,0.,1.);" in blast_shader,
+    and "if((previous&8388608)!=0)art*=clamp(1.-elapsed/float(2*(hold+1)),0.,1.);" in blast_shader
+    and "dst_factor = v_semi == 1 ? 0.5 : 1.0-opacity;" in renderer,
     "two ticks can move Shock by 20 texels on top of its starting phase, and only the final impact fades",
 )
 require(
