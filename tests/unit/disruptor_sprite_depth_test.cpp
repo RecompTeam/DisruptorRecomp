@@ -108,6 +108,9 @@ extern "C" void gpu_temporal_note_sprite(CPUState *, std::uint32_t packet, std::
 
 extern "C" void gpu_temporal_pose_sprite(std::uint32_t, const float[4], std::uint32_t) {}
 extern "C" int gl_renderer_temporal_mode(void) { return g_temporal_mode; }
+extern "C" int gl_renderer_ddgi_shadows(void) { return 0; }
+extern "C" int gl_renderer_ddgi_lamps(void) { return 0; }
+extern "C" void gpu_ddgi_identity_sprite(std::uint32_t, std::uint64_t) {}
 
 extern "C" void gpu_temporal_effect_sprite(std::uint32_t) {}
 extern "C" void gpu_temporal_blast_sprite(std::uint32_t, GpuBlastAnimation, float) {}

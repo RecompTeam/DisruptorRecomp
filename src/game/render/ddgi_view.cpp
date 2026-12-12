@@ -3,12 +3,14 @@
 #include "game/render/archive_terminal.h"
 #include "game/render/ddgi_level.h"
 #include "game/render/impact_indicator.h"
+#include "game/render/lighting_objects.h"
 #include "gpu_ddgi.h"
 #include "gpu.h"
 #include "gpu_render.h"
 #include "gpu_world_texel.h"
 #include "gte_precision.h"
 #include "mod_plugins.h"
+#include "psx_video_timing.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -27,17 +29,14 @@ constexpr uint32_t kLoadedMission = 0x80071518u;
 constexpr uint32_t kTextureTable = 0x8007162Cu;
 constexpr uint32_t kTextureCount = 0x800717B4u;
 
-constexpr float kFactoryFence[][2]{{-27904.0f, 21760.0f}, {-15104.0f, 21760.0f}, {-15104.0f, 86208.0f}};
-
 /* Panorama u is minus the heading in turns, and heading zero faces +x. */
-constexpr GpuDdgiSkyLight kGauntletSun{301.0f, 30.0f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1, nullptr, 0};
-constexpr GpuDdgiSkyLight kFactorySun{49.0f, 49.0f, {1.0f, 0.82f, 0.51f}, 0.55f, 0.45f, 2.6f, 0.0f, 1,
-                                    kFactoryFence, std::size(kFactoryFence)};
-constexpr GpuDdgiSkyLight kRooftopsSun{132.0f, 26.0f, {0.96f, 0.98f, 1.0f}, 0.80f, 0.60f, 1.5f, 0.0f, 1, nullptr, 0};
-constexpr GpuDdgiSkyLight kJupiterSun{26.2376f, 45.6823f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1, nullptr, 0};
-constexpr GpuDdgiSkyLight kTritonMoon{328.0f, 18.0f, {0.46f, 0.66f, 1.0f}, 0.40f, 0.10f, 1.15f, 0.28f, 1, nullptr, 0};
-constexpr GpuDdgiSkyLight kMissionSixSun{48.63f, 32.26f, {1.0f, 0.83f, 0.57f}, 0.62f, 0.55f, 1.8f, 0.0f, 1, nullptr, 0};
-constexpr GpuDdgiSkyLight kPrisonMoon{132.0f, 41.0f, {0.54f, 0.61f, 0.92f}, 0.32f, 0.10f, 1.6f, 0.18f, 1, nullptr, 0};
+constexpr GpuDdgiSkyLight kGauntletSun{301.0f, 30.0f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1};
+constexpr GpuDdgiSkyLight kFactorySun{49.0f, 49.0f, {1.0f, 0.82f, 0.51f}, 0.55f, 0.45f, 2.6f, 0.0f, 1};
+constexpr GpuDdgiSkyLight kRooftopsSun{132.0f, 26.0f, {0.96f, 0.98f, 1.0f}, 0.80f, 0.60f, 1.5f, 0.0f, 1};
+constexpr GpuDdgiSkyLight kJupiterSun{26.2376f, 45.6823f, {}, 0.0f, 0.0f, 1.0f, 0.0f, 1};
+constexpr GpuDdgiSkyLight kTritonMoon{328.0f, 18.0f, {0.46f, 0.66f, 1.0f}, 0.40f, 0.10f, 1.15f, 0.28f, 1};
+constexpr GpuDdgiSkyLight kMissionSixSun{48.63f, 32.26f, {1.0f, 0.83f, 0.57f}, 0.62f, 0.55f, 1.8f, 0.0f, 1};
+constexpr GpuDdgiSkyLight kPrisonMoon{132.0f, 41.0f, {0.54f, 0.61f, 0.92f}, 0.32f, 0.10f, 1.6f, 0.18f, 1};
 
 const GpuDdgiSkyLight *sky_light(int mission) {
     switch (mission) {
@@ -96,6 +95,13 @@ void world_draw(CPUState *cpu, uint32_t) {
     gl_renderer_set_level_materials(material_mission,
                                     factory || dream || mars || io ? psx_mod_read_word(disruptor::stock_frames::kTicks) : 0u);
     gl_renderer_set_ddgi_mission(loaded_mission);
+    if (gl_renderer_ddgi_shadows() || gl_renderer_ddgi_lamps()) {
+        disruptor::lighting_objects::capture(gte_pose_current_sequence(), loaded_mission, gl_renderer_ddgi_shadows(),
+                                            gl_renderer_ddgi_lamps());
+        gpu_ddgi_note_world(gte_pose_current_sequence(), psx_mod_read_word(disruptor::stock_frames::kTicks),
+                            psx_video_timing_is_pal() ? 50 : 60);
+    }
+    disruptor::ddgi_level::begin_moving_frame(gte_pose_current_sequence());
     /* A light authored to the panorama sits over the baked lights, so it takes no part in their fit. */
     const GpuDdgiSkyLight *profile = sky_light(loaded_mission);
     const bool authored = profile && profile->light_scale > 0.0f;
@@ -108,7 +114,10 @@ void world_draw(CPUState *cpu, uint32_t) {
 }
 
 void frame_waits(CPUState *cpu, uint32_t) {
-    if (cpu && cpu->gpr[31] == kFrameWait) gpu_ddgi_draw_probes();
+    if (cpu && cpu->gpr[31] == kFrameWait) {
+        disruptor::ddgi_level::publish_moving_frame(gte_pose_current_sequence());
+        gpu_ddgi_draw_probes();
+    }
 }
 
 PSX_MOD_CONSTRUCTOR(register_disruptor_ddgi_view) {

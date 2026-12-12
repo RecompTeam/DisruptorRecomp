@@ -16,10 +16,22 @@ typedef struct GpuDdgiTriangle {
     uint8_t uv[3][2];
     uint8_t colour[3][3];
     uint16_t clut, texpage;
-    uint8_t flags; /* 1 textured, 2 semi-transparent, 4 raw texture */
+    uint8_t flags; /* 1 textured, 2 semi-transparent, 4 raw texture, 8 moving level part */
 } GpuDdgiTriangle;
 
+#define GPU_DDGI_TRI_MOVING 8u
+#define GPU_DDGI_FRAME_TRIS 13000
+#define GPU_DDGI_LEVEL_TRIS 98304
+
 #define GPU_DDGI_MASK_ROWS 32
+#define GPU_DDGI_NATIVE_MASK_WORDS (256 * 256 / 32)
+#define GPU_DDGI_SCENE_MASK_WORDS 32768
+
+typedef struct GpuDdgiNativeMask {
+    int width, height;
+    float bounds[4], coverage;
+    uint32_t bits[GPU_DDGI_NATIVE_MASK_WORDS];
+} GpuDdgiNativeMask;
 
 typedef enum GpuDdgiContact {
     GPU_DDGI_CONTACT_ROUND,
@@ -35,9 +47,10 @@ typedef struct GpuDdgiCard {
     int16_t uv[4]; /* u at the left edge, v at the top, u at the right edge, v at the bottom */
     uint8_t colour[3];
     uint16_t clut, texpage;
-    uint8_t flags; /* 1 semi-transparent, 2 raw texture, 4 the game's blob shadow, 8 a base actor (enemy or body), 16 an effect */
+    uint8_t flags; /* 1 semi-transparent, 2 raw texture, 4 the game's blob shadow, 8 a base actor (enemy or body), 16 effect, 32 offscreen, 64 volume only */
     float light;   /* the game's gain for a shot's light, 1 for what its picture gives */
     float muzzle[3], muzzle_power;
+    uint64_t identity;
     float contact_axis[2];
     GpuDdgiContact contact;
     float cover, blended, texels[3];   /* as drawn: the share not clear, the share of those with the mask bit, their colour */
@@ -45,23 +58,36 @@ typedef struct GpuDdgiCard {
                                           those that block light, else those not clear */
     float box[4];                      /* the box of its texels that block light, in fractions of the card: left, top, right, bottom */
     uint32_t mask[GPU_DDGI_MASK_ROWS]; /* those texels as drawn over the box, 32 a row, bit 0 at the left; none for 4 or 16 */
+    GpuDdgiNativeMask native_mask;
 } GpuDdgiCard;
 
 #define GPU_DDGI_CASTERS 64
-#define GPU_DDGI_LAMPS 24
+#define GPU_DDGI_STATIC_LAMPS 24
+#define GPU_DDGI_DYNAMIC_LAMPS 8
+#define GPU_DDGI_LAMPS (GPU_DDGI_STATIC_LAMPS + GPU_DDGI_DYNAMIC_LAMPS)
 #define GPU_DDGI_MUZZLE_LAMPS 2
 #define GPU_DDGI_RENDER_LAMPS (GPU_DDGI_LAMPS + GPU_DDGI_MUZZLE_LAMPS)
-#define GPU_DDGI_DYNAMIC_LAMPS 4 /* a fast-firing gun kept eight lit, each a ray a pixel */
+#define GPU_DDGI_FAST_LAMPS 26
+
+typedef struct GpuDdgiReceiver {
+    float centre[3], to_u[3], to_v[3], depth;
+    int mask_offset, mask_width, mask_height;
+} GpuDdgiReceiver;
 
 /* What casts a shadow: an upright ellipsoid fitted to a sprite's opaque texels for the shade under it, the picture itself
  * for the shadow it throws. previous: its place in the frame before, or -1. */
 typedef struct GpuDdgiCaster {
+    GpuDdgiReceiver receiver;
+    int offscreen; /* 0 drawn, 1 cached or resident mask, 2 volume only */
     float centre[3], across, tall;
+    float anchor[3];
     float depth;
     float picture[3], half_width, half_height, side[2]; /* the card's box: centre, half sizes, the card's left to right */
     float contact_axis[2];
     GpuDdgiContact contact;
     uint32_t mask[GPU_DDGI_MASK_ROWS];                  /* the card's mask */
+    int mask_offset, mask_width, mask_height;
+    uint64_t identity;
     int previous;
 } GpuDdgiCaster;
 
@@ -71,16 +97,22 @@ typedef struct GpuDdgiLamp {
     float colour[3], power;  /* colour linear and normalised, power what it gives at 1 unit */
     float normal[3], weight; /* weight fades a light in and out of the chosen set */
     uint32_t key;
+    uint64_t identity;
     int dynamic, previous;
 } GpuDdgiLamp;
 
 typedef struct GpuDdgiScene {
     uint32_t pose, before; /* before: the pose of the scene the previous indices point into */
+    uint32_t epoch, tick;
+    int tick_hz;
+    int replaces_blobs, contact_shadows, native_masks;
     int casters, lamps;
     GpuDdgiCaster caster[GPU_DDGI_CASTERS];
     GpuDdgiLamp lamp[GPU_DDGI_RENDER_LAMPS];
     int muzzles;
     GpuDdgiLamp muzzle[GPU_DDGI_MUZZLE_LAMPS];
+    int mask_words;
+    uint32_t mask_data[GPU_DDGI_SCENE_MASK_WORDS];
 } GpuDdgiScene;
 
 typedef struct GpuDdgiStats {
@@ -94,6 +126,22 @@ void gpu_ddgi_set_view(int enabled);
 int gpu_ddgi_view(void);
 void gpu_ddgi_set_capture(int enabled);
 void gpu_ddgi_set_hud_widget_page(int page_x, int page_y);
+/* Snapshot on the game thread before the view rejects sprites. Coordinates are already in the level BVH's space. */
+typedef struct GpuDdgiObject {
+    uint64_t identity;
+    float centre[3], half_width, half_height, axis[2], gain, muzzle_power;
+    uint32_t animation;
+    uint16_t texpage, clut;
+    uint8_t u, v, width, height;
+    GpuDdgiContact contact;
+} GpuDdgiObject;
+#define GPU_DDGI_OBJECTS 512
+void gpu_ddgi_note_objects(uint32_t pose, const GpuDdgiObject *objects, int count);
+void gpu_ddgi_note_world(uint32_t pose, uint32_t tick, int tick_hz);
+void gpu_ddgi_note_moving_faces(uint32_t pose, const GpuDdgiTriangle *triangles, int count, uint64_t level_revision);
+int gpu_ddgi_moving_faces(uint32_t pose, const GpuDdgiTriangle **triangles, int *count, uint64_t *level_revision);
+uint64_t gpu_ddgi_level_source_revision(void);
+void gpu_ddgi_identity_sprite(uint32_t primitive_addr, uint64_t identity);
 /* The muzzle in the sprite's unmirrored picture, with u and v between 0 and 1. */
 void gpu_ddgi_muzzle_sprite(uint32_t primitive_addr, float u, float v, float power);
 void gpu_ddgi_contact_sprite(uint32_t primitive_addr, GpuDdgiContact contact, const float axis[2]);
@@ -111,6 +159,7 @@ int gpu_ddgi_scene(uint32_t pose, GpuDdgiScene *scene);
 void gpu_ddgi_set_hide_blobs(int enabled);
 int gpu_ddgi_hide_blobs(void);
 void gpu_ddgi_set_shadowing(int enabled);
+void gpu_ddgi_set_shadow_ready(uint32_t epoch);
 /* A new level: the emitting faces kept across frames and the scene the next one pairs its casters and lights with go. */
 void gpu_ddgi_forget_level(void);
 /* The world sprites drawn under one camera pose. 0 when that pose's draw is no longer kept. */
@@ -165,8 +214,6 @@ typedef struct GpuDdgiSkyLight {
     float colour[3];
     float light_scale, shade_scale, spread, fill_scale;
     int fixed_direction;
-    const float (*shadow_detail_path)[2]; /* XZ points along geometry needing finer sunlight shadows */
-    unsigned shadow_detail_points;
 } GpuDdgiSkyLight;
 
 /* From the game's panorama, in degrees around +z and above the horizon. */

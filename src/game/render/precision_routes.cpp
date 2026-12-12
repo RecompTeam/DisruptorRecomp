@@ -10,6 +10,10 @@
 #include <cstdio>
 #include <string_view>
 
+extern "C" int psx_game_teleport_warp_active(void) {
+    return disruptor::teleport_warp::active(disruptor::Guest{});
+}
+
 /* Disruptor does not use SWC2 for its resident world-projection loops. These
  * two reviewed MFC2 sites snapshot SXY2. Six ordinary SW sites publish into
  * main RAM and one publishes into nine exact scratchpad slots, each only after

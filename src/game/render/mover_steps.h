@@ -9,6 +9,7 @@
 namespace disruptor::movers {
 
 inline constexpr uint32_t kSectors = 0x800776E4u; /* a word a sector: its record, +16 the geometry, +20 what a locked door asks */
+inline constexpr uint32_t kMoverList = 0x80071424u, kMoverCount = 0x80071498u;
 inline constexpr uint32_t kNoSector = 0xFFu;
 inline constexpr uint32_t kEnd = 0xFFFFFFFFu;
 inline constexpr int kMostParts = 8;

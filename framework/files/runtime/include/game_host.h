@@ -52,6 +52,7 @@ int psx_game_enhanced_skyboxes(void);
 int psx_game_camera_projection_mode(void);
 int psx_game_draw_heading(int top);
 int psx_game_draw_camera_pose(int top, GteCameraPose *pose);
+int psx_game_teleport_warp_active(void);
 int psx_game_night_sky_view(int top, int32_t camera[4], int *balcony);
 int psx_game_chemical_sky_view(int top, int32_t camera[4], int64_t *smoke_tick);
 int psx_game_rooftops_sky_view(int top, int32_t camera[4]);

@@ -36,6 +36,7 @@
 #include "game/render/impact_indicator.h"
 #include "game/input/vertical_camera.h"
 #include "gpu.h"
+#include "gpu_ddgi.h"
 #include "host_ui.h"
 #include "host_osd.h"
 #include "mod_plugins.h"
@@ -102,13 +103,17 @@ static constexpr std::string_view blast_wave_pipeline = "3f803c09fcf9adbc62275ce
 static constexpr std::string_view menu_light_pipeline = "e08dec15f44edce4ef7cf16b7907406cc3e6b7f647a1095428812eec5cc17e0b";
 // Source anchors and the presenter mode are derived renderer data outside the serialized machine.
 static constexpr std::string_view temporal_world_pipeline = "336d8d0fc743b8f76db613268233843cb9650a70645fe5ef1f2b4317c588ce39";
+// Lighting identities and native-tick stamps are transient host presentation data.
+static constexpr std::string_view lighting_scene_pipeline = "8bd590ecd3beaad01d94f9c9241d183b02c40a7cf31d1844c9f12d29e2e88b8b";
+// The final actor row comparisons change renderer admission, not the serialized machine layout.
+static constexpr std::string_view sprite_clip_pipeline = "661520a00343d510133dbc102db658c5afc276cff935602abd2de43c77192954";
 static bool frame_state_layout(std::string_view id) {
     return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline ||
         id == camera_projection_pipeline || id == camera_frame_pipeline || id == projected_light_pipeline ||
         id == actor_material_pipeline || id == projected_size_pipeline || id == projected_visibility_pipeline ||
         id == relocated_visibility_pipeline || id == projected_backdrop_pipeline || id == blast_animation_pipeline ||
         id == drain_animation_pipeline || id == drain_source_animation_pipeline || id == blast_wave_pipeline ||
-        id == menu_light_pipeline || id == temporal_world_pipeline;
+        id == menu_light_pipeline || id == temporal_world_pipeline || id == lighting_scene_pipeline || id == sprite_clip_pipeline;
 }
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {
@@ -371,6 +376,7 @@ void psx_game_state_loaded(void) {
     disruptor::sticks::set_movement({});
     disruptor::gamepad::stop_vibration();
     disruptor::ddgi_level::invalidate_night_area();
+    gl_renderer_set_ddgi_mission(-1);
     disruptor::impact_indicator::reset();
     disruptor::archive_terminal::state_loaded();
     disruptor_sprite_depth_state_loaded();

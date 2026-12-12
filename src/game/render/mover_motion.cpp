@@ -1,6 +1,7 @@
 #include "game/render/mover_steps.h"
 #include "game/render/object_steps.h"
 #include "game/render/impact_indicator.h"
+#include "game/render/ddgi_level.h"
 
 #include "cpu_state.h"
 #include "game/frame/frame_rate.h"
@@ -27,8 +28,6 @@ constexpr uint32_t kTick = 0x80039450u;
 constexpr uint32_t kVSync = 0x8004B3D4u; /* the frame's draw ends in it: no half step is in memory while the game waits */
 constexpr uint32_t kFrameWait = 0x80043E84u; /* where the frame loop's wait after its last draw returns to */
 constexpr uint32_t kTicks = 0x800716F8u;       /* gp+1452: odd after a tick means the next tick steps the movers */
-constexpr uint32_t kMoverList = 0x80071424u;   /* gp+728 */
-constexpr uint32_t kMoverCount = 0x80071498u;  /* gp+844 */
 constexpr uint32_t kLiftCount = 0x80071408u;   /* gp+700 */
 constexpr uint32_t kLiftRecords = 0x8007173Cu; /* gp+1520 */
 constexpr uint32_t kCameraHeight = 0x800775D0u;
@@ -65,6 +64,7 @@ void draw_sector(CPUState *cpu, uint32_t) {
     take_back(guest, g_shifts);
     if (!cpu || cpu->gpr[31] != kWorldLoop || !wanted() || (guest.word(kTicks) & 1u) == 0u) return;
     lead(guest, g_shifts, cpu->gpr[4], guest.word(kMoverList), guest.word(kMoverCount), guest.byte(kPlayerSector));
+    if (g_shifts.count) disruptor::ddgi_level::note_moving_mesh(gte_pose_current_sequence(), cpu->gpr[4]);
 }
 
 void sector_drawn(CPUState *, uint32_t) {

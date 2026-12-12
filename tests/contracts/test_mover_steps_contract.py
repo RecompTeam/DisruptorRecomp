@@ -124,8 +124,7 @@ require(
     and "constexpr uint32_t kTick = 0x80039450u;\n" in motion
     and "constexpr uint32_t kVSync = 0x8004B3D4u;" in motion
     and "constexpr uint32_t kTicks = 0x800716F8u;" in motion
-    and "constexpr uint32_t kMoverList = 0x80071424u;" in motion
-    and "constexpr uint32_t kMoverCount = 0x80071498u;" in motion
+    and "inline constexpr uint32_t kMoverList = 0x80071424u, kMoverCount = 0x80071498u;" in steps
     and "constexpr uint32_t kPlayerSector = 0x80077630u;\n" in motion
     and "inline constexpr uint32_t kSectors = 0x800776E4u;" in steps,
     "the hooked routines, the tick counter, the movers' list and count, the player's sector and the sector table are the retail addresses",
@@ -137,6 +136,7 @@ require(
     "    take_back(guest, g_shifts);\n"
     "    if (!cpu || cpu->gpr[31] != kWorldLoop || !wanted() || (guest.word(kTicks) & 1u) == 0u) return;\n"
     "    lead(guest, g_shifts, cpu->gpr[4], guest.word(kMoverList), guest.word(kMoverCount), guest.byte(kPlayerSector));\n"
+    "    if (g_shifts.count) disruptor::ddgi_level::note_moving_mesh(gte_pose_current_sequence(), cpu->gpr[4]);\n"
     "}\n"
     in motion
     and "constexpr uint32_t kWorldLoop = 0x800411A4u;" in motion

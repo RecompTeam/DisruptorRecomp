@@ -119,13 +119,14 @@ require(
     "Drain resamples only its own original art and uses the same mirrored frame locations and lighting as Blast",
 )
 require(
-    "    ddgi_scene_dynamic_lamps(list, &camera, eye, scene);\n    ddgi_scene_muzzles(list, eye, scene);" in scene
-    and "    const int room = GPU_DDGI_DYNAMIC_LAMPS - scene->lamps;" in scene
-    and "    const int room = GPU_DDGI_LAMPS - scene->lamps;" in presenter
-    and "        ddgi_level_lamps(now);\n        for (int i = 0; s_ddgi_lamps && i < now->scene.muzzles" in presenter
+    "    ddgi_scene_dynamic_lamps(list, &objects, &camera, eye, scene);\n    ddgi_scene_muzzles(&objects, eye, scene);"
+    in scene
+    and "    const int capacity = GPU_DDGI_MUZZLE_LAMPS;" in scene
+    and "static void ddgi_level_lamps(" not in presenter
+    and "        for (int i = 0; s_ddgi_lamps && i < now->scene.muzzles" in presenter
     and "now->scene.lamps < GPU_DDGI_RENDER_LAMPS; ++i)\n" in presenter
     and "            now->scene.lamp[now->scene.lamps++] = now->scene.muzzle[i];" in presenter,
-    "enemy muzzle flashes respect the dynamic limit and have two upload slots after fitted lamps",
+    "enemy muzzle flashes keep their two slots independently of the level's fitted lamps",
 )
 
 image_path = ROOT / "input" / "SLUS_002.24"

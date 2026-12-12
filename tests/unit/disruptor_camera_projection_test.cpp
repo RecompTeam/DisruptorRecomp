@@ -154,9 +154,9 @@ void test_camera_frame_metadata() {
     const PsxCameraFramePose first{0.0, 94.0, 0.8, PSX_CAMERA_PANINI};
     const PsxCameraFramePose second{0.0, 108.0, 0.8, PSX_CAMERA_PANINI};
     psx_camera_frame_store(&latch, 0, 16, first);
-    psx_camera_present_store(surface, {1, 16, 240, first.mode, -26.0f, 96.0f, 128.0f, 16, 100u});
+    psx_camera_present_store(surface, {1, 16, 240, first.mode, -26.0f, 96.0f, 128.0f, 16, 100u, 0});
     psx_camera_frame_store(&latch, 0, 240, second);
-    psx_camera_present_store(surface, {1, 240, 240, second.mode, -12.0f, 96.0f, 128.0f, 240, 101u});
+    psx_camera_present_store(surface, {1, 240, 240, second.mode, -12.0f, 96.0f, 128.0f, 240, 101u, 1});
     const auto *draw = psx_camera_frame_find(&latch, 0, 240);
     const auto *shown = psx_camera_present_find(surface, 240);
     require(draw && shown && shown->material_clock == 101u && equal(draw->pose.centre_y, shown->horizon + 120.0) &&
@@ -177,6 +177,8 @@ void test_camera_frame_metadata() {
     require(psx_camera_present_find(surface, 0)->material_clock == 101u &&
                 psx_camera_present_find(surface, 240)->material_clock == 101u,
             "a copied colour band keeps the source's animation clock");
+    require(psx_camera_present_find(surface, 0)->teleport_warp && psx_camera_present_find(surface, 240)->teleport_warp,
+            "both copies of a teleport band carry the warp state");
     psx_camera_frame_copy(&latch, 0, 240, 0, 0, 0);
     psx_camera_present_forget(surface, 0, 240);
     require(!psx_camera_frame_find(&latch, 0, 0) && !psx_camera_present_find(surface, 0) &&
@@ -189,9 +191,11 @@ void test_camera_frame_metadata() {
     require(psx_camera_frame_find(&latch, 0, 0) && !psx_camera_present_find(surface, 0) &&
                 !psx_camera_present_contains(PsxCameraPresentBand{}, 0, 240),
             "a queued clear alone cannot authorize presenting the wide image after the backend refuses it");
-    psx_camera_present_store(surface, {1, 0, 240, first.mode, -26.0f, 96.0f, 128.0f, 0, 102u});
-    require(psx_camera_present_covers(*psx_camera_present_find(surface, 0), 0, 240),
-            "a subsequent completed clear publishes a usable view again");
+    psx_camera_present_store(surface, {1, 0, 240, first.mode, -26.0f, 96.0f, 128.0f, 0, 102u, 0});
+    const auto *normal = psx_camera_present_find(surface, 0);
+    require(normal && psx_camera_present_covers(*normal, 0, 240) && !normal->teleport_warp &&
+                psx_camera_present_find(surface, 240)->teleport_warp,
+            "an ordinary clear removes the warp state only for the new band");
     require(!psx_camera_present_note_projection(surface, 240, 240, 240) &&
                 psx_camera_present_note_projection(surface, 248, 224, 248),
             "only a changed projection invalidates consumers' cached band data");
@@ -202,7 +206,7 @@ void test_camera_frame_metadata() {
     require(!psx_camera_present_note_projection(surface, 240, 240, 240) && offset->projection_top == -1,
             "returning to the old offset does not revalidate an invalidated band");
     PsxCameraPresentBand shifted[2]{};
-    psx_camera_present_store(shifted, {1, 0, 240, first.mode, -26.0f, 96.0f, 128.0f, 8, 0u});
+    psx_camera_present_store(shifted, {1, 0, 240, first.mode, -26.0f, 96.0f, 128.0f, 8, 0u, 0});
     PsxCameraPresentBand moved = *psx_camera_present_find(shifted, 0);
     moved.projection_top += 240;
     moved.top = 240;

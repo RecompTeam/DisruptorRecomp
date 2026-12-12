@@ -13,12 +13,13 @@ static SDL_GLContext s_ctx = &game, s_interp_ctx = &presenter, current;
 static SDL_Window *s_win;
 static int driver, refuse_bind, invalidations, s_swap_interval = 1;
 static uint64_t ticks, swap_duration, interval_delay;
-static unsigned swap_calls;
+static unsigned swap_calls, swap_receipts;
 
 static int watch_driver_swaps(void) { return driver; }
 static uint64_t SDL_GetPerformanceCounter(void) { return ticks; }
 static uint64_t SDL_GetPerformanceFrequency(void) { return 1000; }
 static void SDL_GL_SwapWindow(SDL_Window *window) { (void)window; ++swap_calls; ticks += swap_duration; }
+static void ddgi_probe_note_swap(void) { ++swap_receipts; }
 static const char *SDL_GetError(void) { return "test refusal"; }
 static void glcap_forget(void) { ++invalidations; }
 
@@ -222,7 +223,7 @@ int main(void) {
     expires = ticks + 20;
     CHECK(gl_window_swap_timed_checked(&s_game_clock, &canceled_end, &canceled_swap, expires,
                                        &submitted, delay_before_swap, &prepare_delay));
-    CHECK(swap_calls == prior_swaps + 1 && canceled_end == ticks && canceled_swap == swap_duration &&
+    CHECK(swap_receipts == swap_calls && swap_calls == prior_swaps + 1 && canceled_end == ticks && canceled_swap == swap_duration &&
           submitted + swap_duration == canceled_end);
     interval_delay = 0;
     puts("GL and software recovery: PASS");

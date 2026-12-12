@@ -105,7 +105,11 @@ require(
     "the native, multisample and held pictures keep their clipped additive light out of the receiver's shading",
 )
 require(
-    "sprite = card_receiver(p, d, max(6.0, 0.012*d), near[j]);" in lighting and "picture[7] = c->depth;" in lighting,
+    "if (card_receiver(p, d, max(6.0, 0.012*d), id)) { receiver=id;" in lighting
+    and "picture[7] = c->receiver.depth;" in lighting
+    and "ddgi_receiver(scene, c, objects->refs ? objects->refs[n].drawn : card);" in scene
+    and "receiver->depth = drawn->depth;" in scene
+    and 'i += " DDGI_STR(GPU_DDGI_CASTERS)' in lighting,
     "the lamp pass still recognises sprite receivers under blended pixels",
 )
 
@@ -120,13 +124,15 @@ require(
     "the four headers are the framework's own files and each has its unit test, the level reader too",
 )
 
-build = function_body(
-    lighting, "static void ddgi_build(const GpuDdgiTriangle *tris, int count, int bvh, const float eye[3])"
-)
+build = function_body(lighting, "static int ddgi_build(const GpuDdgiTriangle *tris, int count,")
 level = function_body(lighting, "static void ddgi_level_make(int count) {")
 require(
-    '#include "gpu_ddgi_bvh.h"\n#include "gpu_ddgi_fit.h"\n#include "gpu_ddgi_turn.h"\n' in lighting
-    and "    psx_ddgi_corner_normals(&corners, tris, count, eye);\n" in build
+    all(f'#include "gpu_ddgi_{name}.h"' in lighting for name in ("bvh", "fit", "partition", "turn"))
+    and "psx_ddgi_corner_normals(" not in build
+    and "ddgi_same_faces(tris, count)" in build
+    and "texel[15] = (float)(ranks ? ranks[index] : psx_ddgi_frame_rank(&tris[index], index));" in build
+    and "PSX_DDGI_NEARER(t, rank, best, best_rank)" in lighting
+    and "vec2 framed = static_mode != 0 ? frame_surface(i) : vec2(0.0,m.w); int rank = int(framed.y);" in lighting
     and "    psx_ddgi_median_split(&build, 0, 0, count);\n" in build
     and "    psx_ddgi_sah_split(&build, 0, 0, kept, 0);\n" in level
     and not re.search(
@@ -137,7 +143,7 @@ require(
 )
 
 update = function_body(lighting, "static void ddgi_update(float cy)")
-probes = function_body(lighting, "static void ddgi_probe_update(const DdgiFrame *now)")
+probes = function_body(lighting, "static void ddgi_probe_update(DdgiFrame *now)")
 require(
     update.index("        psx_ddgi_turn_rows(now->rows, shot->turn);\n")
     < update.index("        psx_ddgi_camera_back(now->rows, now->offset, now->back, now->eye);\n"),
@@ -160,25 +166,42 @@ require(
 )
 
 casters = function_body(
-    scene, "static void ddgi_scene_casters(const DdgiList *list, const float eye[3], GpuDdgiScene *scene)"
+    scene, "static void ddgi_scene_casters(const DdgiLightingCards *objects, const float eye[3], GpuDdgiScene *scene)"
 )
 picture = function_body(
     lighting, '    "float picture_hides(vec3 p, vec3 l, float spread, float reach, int i, bool own){\\n"'
 )
 require(
     '#include "gpu_ddgi_mask.h"\n' in capture
-    and "    psx_ddgi_card_look(vram, card, semi, !(card->flags & 20));\n" in note
+    and "    ddgi_card_look(card, semi, !(card->flags & 20));\n" in note
+    and "psx_ddgi_native_source(vram, card, entry->source, 0)" in capture
+    and "psx_ddgi_native_mask(vram, card, semi, &card->native_mask);" in capture
     and "ddgi_look" not in capture + scene
-    and "psx_ddgi_card_blocking(card) < 0.02f || card->bounds[2] <= card->bounds[0]" in casters
+    and "coverage < 0.02f || bounds[2] <= bounds[0]" in casters
     and "blended > 0.5f" not in casters
     and "    uint32_t mask[GPU_DDGI_MASK_ROWS];" in function_body(header, "typedef struct GpuDdgiCaster")
     and "        memcpy(c->mask, card->mask, sizeof c->mask);\n" in casters
+    and "memcpy(scene->mask_data + scene->mask_words, native_kept ? native->bits" in casters
     and "        psx_ddgi_box_picture(card, wide, tall, c->picture, &c->half_width, &c->half_height);\n" in casters
     and '"uniform usampler2D u_mask;\\n"' in lighting
     and "mask_at(i, f)" in picture
     and "texel(" not in picture,
     "a sprite's look and silhouette are taken from VRAM as it is drawn and travel with its caster: by the next present the "
     "game has streamed the next animation frames into the texels they came from",
+)
+require(
+    "psx_ddgi_caster_coverage(card, native_kept)" in casters
+    and "psx_ddgi_picture_between(c, was, keep);" in lighting
+    and "list->contact_shadows = !s_ddgi_hide_blobs || list->replaces_blobs;" in capture
+    and "shadows && f->scene.contact_shadows" in lighting,
+    "native silhouettes keep the caster's anchor and explicit original-shadow choices",
+)
+require(
+    "!require_current_level || u_level.y>0.5" in lighting
+    and "blocked(p + n*8.0, a.xyz, true)" in lighting
+    and "if (u_level.z>0.5 && len>1.0) bvh_hit(u_eye.xyz,ray/len" in lighting
+    and "if ((level && clut <= 0.0) || (int(m.z)&8)!=0) n *= u_camera.w;" in lighting,
+    "unmatched moving revisions cannot newly obstruct direct light, and supplemental meshes keep their original winding",
 )
 
 lamp = function_body(
@@ -191,7 +214,8 @@ between = function_body(
 mission = function_body(lighting, "void gl_renderer_set_ddgi_mission(int mission)")
 sun_set = function_body(lighting, "void gl_renderer_ddgi_sun_set_mission(int mission, const float sun[4])")
 require(
-    "    if (ctx) ctx->lamp_ready = 0;\n    if (!ctx || !ctx->frame.valid || !ddgi_wanted()) return;\n" in lamp
+    "    if (ctx) ctx->lamp_ready = ctx->flat_ready = 0;\n    if (!ctx || !ctx->frame.valid || !ddgi_wanted()) {"
+    in lamp
     and "    if (!ctx->lamp_ready) return 0;\n" in mix,
     "lamp light switched off is not mixed in from the last pass that ran",
 )
@@ -200,10 +224,11 @@ require(
     and "return s_ddgi_shadows && s_ddgi_sun &&" in function_body(lighting, "static int ddgi_sun_active(void)")
     and "return s_ddgi_shadows || s_ddgi_lamps;" in function_body(lighting, "static int ddgi_wanted(void)")
     and "gpu_ddgi_set_capture(ddgi_wanted());" in function_body(lighting, "static void ddgi_capture_set(void)")
-    and "if (!ddgi_probes_enabled()) {\n        s_ddgi_applies = 0;\n        s_ddgi_probe_reset = 1;" in lighting
+    and "s_ddgi_probe_min_stamp = s_ddgi_probe_serial + 1u;"
+    in function_body(lighting, "static void ddgi_capture_set(void)")
     and "const int probes = ddgi_probes_enabled(), sun = ddgi_sun_active();" in update
-    and "if (probes) ddgi_probe_update(now);" in update
-    and "const int sky = ddgi_sun_active() && f->sun[3] > 0.0f;" in lamp
+    and "if (probes && now->valid) ddgi_probe_update(now);" in update
+    and "const int sky = !teleport_warp && ddgi_sun_active() && f->sun[3] > 0.0f;" in lamp
     and "f->sun[2], sky ? f->sun[3] : 0.0f);" in lamp
     and "f->sun_colour[2], sky ? f->sun_colour[3] : 0.0f);" in lamp,
     "each child uses its parent in world capture, render updates and the display of retained frames",
@@ -269,32 +294,40 @@ require(
     and "back[k][a] = before->back" not in between,
     "an in-between frame moves the camera whenever the camera moved, and takes the inverse and the eye of the rows it shows",
 )
+level_upload = function_body(lighting, "static void ddgi_level_update(void)")
+retained = function_body(renderer, "static int ddgi_retained_resource(")
 require(
-    update.index("        if (s_interp_draw_fence) gz_wait(0, s_interp_draw_fence);\n")
-    < update.index("        const int bvh = s_ddgi_bvh_next;\n")
-    < update.index("        ddgi_build(tris, count, bvh, now->eye);\n")
-    < update.index("        ddgi_level_update();\n"),
-    "a BVH or level slot is written only after the presenter's last draw that may read it",
+    build.index("s_ddgi_bvh_stamps[bvh] = 0;")
+    < build.index("gz_wait(0, s_interp_draw_fence)")
+    < build.index("ddgi_upload(s_ddgi_tris_tex[bvh]")
+    and level_upload.index("s_ddgi_level_stamps[target] = 0;")
+    < level_upload.index("gz_wait(0, s_interp_draw_fence)")
+    < level_upload.index("glTexSubImage2D(")
+    and update.index("ddgi_level_update();")
+    < update.index("s_ddgi_level_sources[now->level] == shot->moving_revision;")
+    < update.index("const int bvh = ddgi_build_frame(now, tris, count);"),
+    "a reused BVH keeps its exact data, and overwritten banks are invalidated before the presenter's last GPU read",
 )
-probe_writes = [m.start() for m in re.finditer(r"ddgi_draw\(s_ddgi_(state|irr|dist)_fbo", probes)]
-unlocks = [m.start() for m in re.finditer(r"SDL_UnlockMutex\(s_interp_mutex\)", probes)]
-held = [
-    (m.start(), min((u for u in unlocks if u > m.start()), default=-1))
-    for m in re.finditer(r"SDL_LockMutex\(s_interp_mutex\)", probes)
-]
-probe_fence = probes.rfind("    s_ddgi_probe_fence = p_glFenceSync(PSXGL_SYNC_GPU_COMMANDS_COMPLETE, 0);\n")
+probe_writes = [m.start() for m in re.finditer(r"ddgi_draw\(bank->fbo\[DDGI_PROBE_(STATE|IRR|DIST)\]", probes)]
+probe_fence = probes.index("bank->ready = s_interp_enabled ? p_glFenceSync(")
+reserve_probes = function_body(lighting, "static int ddgi_probe_reserve(int previous, uint64_t clock)")
 require(
     len(probe_writes) == 3
-    and any(
-        lock < probes.find("gz_wait(0, s_interp_draw_fence);", lock) < min(probe_writes)
-        and max(probe_writes) < probe_fence < probes.find("    glFlush();\n", probe_fence) < unlock
-        for lock, unlock in held
-    )
-    and lamp.index("    if (thread && s_ddgi_probe_fence) gz_wait(1, s_ddgi_probe_fence);")
-    < lamp.index("    ddgi_bind_probes(color, depth);\n")
+    and reserve_probes.index("SDL_LockMutex(s_interp_mutex)")
+    < reserve_probes.index("ddgi_retained_resource(DDGI_RETAIN_PROBES,")
+    < reserve_probes.index("bank->stamp = 0;")
+    < reserve_probes.index("gz_wait(0, s_interp_draw_fence);")
+    < reserve_probes.index("SDL_UnlockMutex(s_interp_mutex)")
+    and probes.index("ddgi_probe_reserve(previous, clock)") < min(probe_writes)
+    and max(probe_writes)
+    < probe_fence
+    < probes.index("if (bank->ready) glFlush();")
+    < probes.index("bank->stamp = stamp;")
+    and lamp.index("if (thread && probe && probe->ready) gz_wait(1, probe->ready);")
+    < lamp.index("ddgi_bind_probes(color, depth, probe);")
     and "ddgi_bind_probes" not in mix[: mix.index("    if (!ctx->lamp_ready) return 0;\n")],
-    "the probes' state, irradiance and distances are written under the presenter's lock after its last draw, with a fence "
-    "made and flushed before the lock is let go, and the lamp pass, which samples them, waits for that fence first",
+    "a writer claims an unretained bank, waits after its last GPU reader, and publishes only after all three fields and the "
+    "ready fence, which the reader waits for before sampling",
 )
 units = [int(n) for n in re.findall(r"PSXGL_TEXTURE0 \+ (\d+)", update + probes)]
 require(
@@ -309,15 +342,22 @@ require(
     "the probes' light where the call runs; a level's fit, which may find a sun, recomputes the shading path, and the update puts back every "
     "texture unit it and the probes bind",
 )
-reset = probes[probes.index("    if (s_ddgi_probe_reset) {\n") : probes.index("        s_ddgi_probe_reset = 0;\n")]
 require(
-    reset.index("SDL_LockMutex(s_interp_mutex)")
-    < reset.index("gz_wait(0, s_interp_draw_fence)")
-    < reset.index("glClear(")
-    < reset.index("s_ddgi_probe_fence = p_glFenceSync(")
-    < reset.index("glFlush();")
-    < reset.index("SDL_UnlockMutex(s_interp_mutex)"),
-    "the probes' reset is written under the presenter's lock after its last draw and fenced before the lock is let go",
+    probes.index("++s_ddgi_probe_generation;")
+    < probes.index("ddgi_probe_reserve(previous, clock);")
+    < probes.index("ddgi_probe_prepare(bank)")
+    < probes.index("ddgi_probe_copy(bank, &s_ddgi_probe_bank[previous])")
+    and "s_ddgi_probe_head.stamp = 0;" in probes
+    and probes.index("glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 64, GL_RED, GL_UNSIGNED_BYTE, s_ddgi_fresh);")
+    < probes.index('"probe mask upload failed: tick %u\\n"')
+    < probes.index("ddgi_probe_reserve(previous, clock);")
+    < probes.index("ddgi_probe_work_upload(lamps,")
+    and "if (bank->generation == s_ddgi_probe_generation) return 1;" in lighting
+    and "s_ddgi_matching->ddgi" in retained
+    and "scene_current && s_temp_curr.active" in retained
+    and "scene_current && s_temp_prev.active" in retained
+    and between.index("shown->probe = probes;") < between.index("if (before->pose == after->pose) return;"),
+    "reset clears only the next unretained bank and fractional frames select their own probe history even with the same pose",
 )
 record = function_body(lighting, "static void ddgi_record_shot(float cy)")
 for present, op in (
@@ -341,13 +381,13 @@ require(
     "that the next frames overwrite, and every shot is used once",
 )
 require(
-    "    float casters[GPU_DDGI_CASTERS * 2 * 4], pictures[GPU_DDGI_CASTERS * 2 * 4], "
+    "    float casters[GPU_DDGI_CASTERS * 2 * 4], pictures[GPU_DDGI_CASTERS * 3 * 4], "
     "lamps[GPU_DDGI_RENDER_LAMPS * 3 * 4];\n"
-    "    uint32_t masks[GPU_DDGI_CASTERS * GPU_DDGI_MASK_ROWS];\n"
     in lamp
     and "static float casters" not in lighting
-    and "static uint32_t masks" not in lighting,
-    "the lamp pass's uploads are on each presenting thread's own stack: both threads come there",
+    and "memcmp(ctx->mask_cache, scene->mask_data, mask_bytes)" in lamp
+    and "ctx->mask_valid = 1;" in lamp,
+    "each presenting context only reuses its own validated source masks",
 )
 
 

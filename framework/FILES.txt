@@ -27,7 +27,11 @@ runtime/include/gpu.h
 +runtime/include/gpu_ddgi_bvh.h
 +runtime/include/gpu_ddgi_fit.h
 +runtime/include/gpu_ddgi_mask.h
++runtime/include/gpu_ddgi_partition.h
++runtime/include/gpu_ddgi_lamp_grid.h
++runtime/include/gpu_ddgi_probe_history.h
 +runtime/include/gpu_ddgi_turn.h
++runtime/include/gpu_ddgi_work.h
 runtime/include/gpu_gl_renderer.h
 +runtime/include/gpu_near_face.h
 +runtime/include/gpu_pinned_corner.h

@@ -433,6 +433,7 @@ static void rtb_wide_set_target(int base_x) { if (rth_record_mode()) RTH_REC(RTH
 static void rtb_wide_disable_target(void) { if (rth_record_mode()) RTH_REC(RTH_WIDE_DISABLE, 0, 0); glb_wide_disable_target(); }
 static void rtb_wide_clear(int base_x, int y, int h, uint16_t color) {
     const NightView sky = night_view(color, h, y);
+    const int teleport_warp = wide_clear_teleport_warp(h);
     if (rth_record_mode()) {
         const uint32_t tick = (uint32_t)sky.smoke_tick;
         int32_t tick_bits, atmosphere_bits;
@@ -441,9 +442,9 @@ static void rtb_wide_clear(int base_x, int y, int h, uint16_t color) {
         RTH_REC(RTH_WIDE_CLEAR, 0, base_x, y, h, color, sky.view, sky.camera[0], sky.camera[1],
                 sky.camera[2], sky.camera[3], sky.balcony, tick_bits, sky.smoke_tick >= 0,
                 sky.atmosphere, sky.atmosphere_yaw, atmosphere_bits, sky.atmosphere_clut_x, sky.atmosphere_clut_y,
-                sky.draw_heading);
+                sky.draw_heading, teleport_warp);
     }
-    glb_wide_clear_view(base_x, y, h, color, sky);
+    glb_wide_clear_view(base_x, y, h, color, sky, teleport_warp);
 }
 static void rtb_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) {
     if (rth_record_mode()) RTH_REC(RTH_WIDE_CLEAR_MARGINS, 0, base_x, y, h, color, sides);
@@ -644,7 +645,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
         sky.atmosphere_clut_x = v[15];
         sky.atmosphere_clut_y = v[16];
         sky.draw_heading = v[17];
-        glb_wide_clear_view(v[0], v[1], v[2], (uint16_t)v[3], sky); break;
+        glb_wide_clear_view(v[0], v[1], v[2], (uint16_t)v[3], sky, v[18]); break;
     }
     case RTH_WIDE_CLEAR_MARGINS: glb_wide_clear_margins(v[0], v[1], v[2], (uint16_t)v[3], v[4]); break;
     case RTH_WIDE_COPY_ROWS: glb_wide_copy_rows(v[0], v[1], v[2], v[3], v[4], v[5], v[6]); break;

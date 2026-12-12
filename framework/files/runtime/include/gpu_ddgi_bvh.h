@@ -6,11 +6,28 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef struct {
     float lo[3], hi[3];
     int link, count; /* inner: first of two children; leaf: first triangle and how many */
 } DdgiNode;
+
+/* Right-first preorder preserves ray tie order. On a miss, the inner link skips the entire subtree. */
+static inline int psx_ddgi_pack_subtree(float *packed, const DdgiNode *nodes, int index, int cursor) {
+    const DdgiNode *node = &nodes[index];
+    float *texel = packed + (size_t)cursor * 8;
+    memcpy(texel, node->lo, sizeof node->lo);
+    memcpy(texel + 4, node->hi, sizeof node->hi);
+    texel[7] = (float)node->count;
+    ++cursor;
+    if (node->count == 0) {
+        cursor = psx_ddgi_pack_subtree(packed, nodes, node->link + 1, cursor);
+        cursor = psx_ddgi_pack_subtree(packed, nodes, node->link, cursor);
+        texel[3] = (float)cursor;
+    } else texel[3] = (float)node->link;
+    return cursor;
+}
 
 /* A face as a BVH build moves it: its box, its centre and its place in the list it came from. */
 typedef struct {
@@ -27,7 +44,7 @@ typedef struct {
 
 #define DDGI_LEAF_FACES 4
 #define DDGI_LEVEL_BINS 16
-#define DDGI_LEVEL_DEPTH 28 /* the rays' stack holds 32 */
+#define DDGI_LEVEL_DEPTH 28 /* also used by the CPU reference walk */
 #define DDGI_MIN(a, b) ((a) < (b) ? (a) : (b)) /* fminf and fmaxf are library calls here: half of the SAH build */
 #define DDGI_MAX(a, b) ((a) > (b) ? (a) : (b))
 

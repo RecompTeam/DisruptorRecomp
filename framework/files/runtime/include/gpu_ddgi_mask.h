@@ -27,6 +27,73 @@ static inline uint16_t psx_ddgi_texel(const uint16_t *vram, int u, int v, uint16
 /* A texel blocks light unless it is transparent, or it blends: a semi-transparent sprite's texel with the mask bit. */
 static inline int psx_ddgi_blocks(uint16_t texel, int semi) { return texel && !(semi && (texel & 0x8000u)); }
 
+static inline int psx_ddgi_native_stride(int width) { return (width + 31) / 32; }
+
+/* Keep every source texel, with the same UV interval and transparency convention as the legacy mask. */
+static inline void psx_ddgi_native_mask(const uint16_t *vram, const GpuDdgiCard *card, int semi, GpuDdgiNativeMask *mask) {
+    memset(mask, 0, sizeof *mask);
+    const int du = card->uv[2] - card->uv[0], dv = card->uv[3] - card->uv[1];
+    const int width = du < 0 ? -du : du, height = dv < 0 ? -dv : dv;
+    if (!width || !height || width > 256 || height > 256) return;
+    mask->width = width;
+    mask->height = height;
+    int left = width, top = height, right = 0, bottom = 0, count = 0;
+    const int stride = psx_ddgi_native_stride(width);
+    for (int row = 0; row < height; ++row) {
+        const int v = card->uv[1] + (dv > 0 ? row : -row - 1);
+        for (int column = 0; column < width; ++column) {
+            const int u = card->uv[0] + (du > 0 ? column : -column - 1);
+            if (!psx_ddgi_blocks(psx_ddgi_texel(vram, u, v, card->texpage, card->clut), semi)) continue;
+            mask->bits[row * stride + column / 32] |= 1u << (column & 31);
+            left = column < left ? column : left;
+            top = row < top ? row : top;
+            right = column + 1 > right ? column + 1 : right;
+            bottom = row + 1 > bottom ? row + 1 : bottom;
+            ++count;
+        }
+    }
+    if (count) {
+        mask->bounds[0] = (float)left / (float)width;
+        mask->bounds[1] = (float)top / (float)height;
+        mask->bounds[2] = (float)right / (float)width;
+        mask->bounds[3] = (float)bottom / (float)height;
+        mask->coverage = (float)count / (float)(width * height);
+    }
+}
+
+/* The raw source extends to whole texture-page rows and the palette, so equality is independent of packed index width. */
+static inline int psx_ddgi_native_source_words(const GpuDdgiCard *card) {
+    const int height = card->uv[3] - card->uv[1], rows = height < 0 ? -height : height;
+    const int depth = (card->texpage >> 7) & 3;
+    return rows > 0 && rows <= 256 ? rows * (depth == 0 ? 64 : depth == 1 ? 128 : 256) +
+           (depth == 0 ? 16 : depth == 1 ? 256 : 0) : 0;
+}
+
+static inline int psx_ddgi_native_source_row(const uint16_t *vram, int x, int y, int words, uint16_t *snapshot, int copy) {
+    x &= 1023;
+    const int first = words < 1024 - x ? words : 1024 - x;
+    const uint16_t *row = vram + (y & 511) * 1024;
+    if (copy) {
+        memcpy(snapshot, row + x, (size_t)first * sizeof(uint16_t));
+        if (words > first) memcpy(snapshot + first, row, (size_t)(words - first) * sizeof(uint16_t));
+        return 1;
+    }
+    return !memcmp(snapshot, row + x, (size_t)first * sizeof(uint16_t)) &&
+           (words == first || !memcmp(snapshot + first, row, (size_t)(words - first) * sizeof(uint16_t)));
+}
+
+static inline int psx_ddgi_native_source(const uint16_t *vram, const GpuDdgiCard *card, uint16_t *snapshot, int copy) {
+    const int depth = (card->texpage >> 7) & 3, words = depth == 0 ? 64 : depth == 1 ? 128 : 256;
+    const int first = card->uv[1] < card->uv[3] ? card->uv[1] : card->uv[3];
+    const int last = card->uv[1] > card->uv[3] ? card->uv[1] : card->uv[3];
+    if (!snapshot || !psx_ddgi_native_source_words(card)) return 0;
+    for (int row = first; row < last; ++row, snapshot += words)
+        if (!psx_ddgi_native_source_row(vram, (card->texpage & 15) * 64, ((card->texpage >> 4) & 1) * 256 + (row & 255),
+                                        words, snapshot, copy)) return 0;
+    return depth >= 2 || psx_ddgi_native_source_row(vram, (card->clut & 63) * 16, (card->clut >> 6) & 511,
+                                                   depth == 0 ? 16 : 256, snapshot, copy);
+}
+
 /* What a card's picture is as drawn, from VRAM now: by the next present the game has put the next frames of its animations
  * where these were. A 16 by 16 grid gives the share of texels not clear (cover), the share of those with the mask bit
  * (blended), their mean colour, and the box of the texels that block light; with `masked`, 32 by 32 bits over that box padded
@@ -113,6 +180,11 @@ static inline void psx_ddgi_card_look(const uint16_t *vram, GpuDdgiCard *card, i
  * translucent parts blends more than half of them in some frames of its animation and still throws a shadow. */
 static inline float psx_ddgi_card_blocking(const GpuDdgiCard *card) {
     return card->cover * ((card->flags & 1) ? 1.0f - card->blended : 1.0f);
+}
+
+static inline float psx_ddgi_caster_coverage(const GpuDdgiCard *card, int native_kept) {
+    const float previous = psx_ddgi_card_blocking(card);
+    return native_kept ? fmaxf(previous, card->native_mask.coverage) : previous;
 }
 
 /* Where a caster's picture stands: the centre of the card's box and its half sizes, the card's own halves wide and tall. */

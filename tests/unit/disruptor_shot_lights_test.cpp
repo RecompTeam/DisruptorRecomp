@@ -316,6 +316,33 @@ void leaves_other_shots() {
     expect(gain(last, kRecord) == 10.0f && last.outside == 0, "a description that ends at the memory's last byte is read whole");
 }
 
+void light_record_identity() {
+    using namespace disruptor::shot_lights;
+    IdentityHistory history;
+    Appearance shot{.description = 0x80070000u, .key = 5u, .kind = 4u, .stage = 0u};
+    const uint64_t first = history.observe(kRecord, shot, 10u, 2u, 100u);
+    const uint64_t collision = history.observe(kRecord + 512u, shot, 10u, 2u, 100u);
+    expect(collision != 0u && collision != first && history.observe(kRecord, shot, 10u, 2u, 100u) == first,
+           "simultaneous records in the same hash bucket retain separate identities");
+    expect(first != 0u && history.observe(kRecord, shot, 11u, 2u, 99u) == first, "continuing shots keep their identity");
+    const uint64_t recycled = history.observe(kRecord, shot, 12u, 2u, 100u);
+    expect(recycled != first, "a reused record never inherits the old light");
+    shot.stage = 1u;
+    expect(history.observe(kRecord, shot, 13u, 2u, 20u) == recycled, "an impact continues the same source");
+    expect(history.observe(kRecord, shot, 20u, 2u, 19u) != recycled, "a gap cannot establish continuity");
+    std::array<uint64_t, 1536> live{};
+    for (uint32_t i = 0; i < live.size(); ++i)
+        live[i] = history.observe(kRecord + 36u*i, shot, 30u + i / 512u, 2u, 10u);
+    const auto left = history.observe(0x801A1000u, shot, 32u, 2u, 9u);
+    const auto right = history.observe(0x801A1024u, shot, 32u, 2u, 9u);
+    expect(left && right && left != right, "three full snapshots still leave room for two close visible shots");
+    for (uint32_t i = 0; i < live.size(); ++i)
+        expect(live[i] && history.observe(kRecord + 36u*i, shot, 32u, 2u, 10u) == live[i],
+               "a full three-tick snapshot retains every shot identity");
+    shot.gain = 0.0f;
+    expect(history.observe(kRecord, shot, 21u, 2u, 18u) == 0u, "unlit effects have no light identity");
+}
+
 }  // namespace
 
 int main() {
@@ -326,6 +353,7 @@ int main() {
     lights_the_flying_robot_bolt();
     mutes_direct_player_impact_lights();
     leaves_other_shots();
+    light_record_identity();
     if (g_failures != 0) return 1;
     std::cout << "disruptor shot lights: PASS\n";
     return 0;

@@ -204,6 +204,37 @@ void picture_of_the_box() {
     expect(half_width == 5.0f && half_height == 10.0f, "its halves: half the card across, half the card down");
 }
 
+void native_mask_keeps_thin_texels_and_palette_versions() {
+    Vram vram;
+    vram.put(192 + 63, 17, kOpaque);
+    GpuDdgiCard c = card(0, 0, 64, 64);
+    psx_ddgi_native_mask(vram.words.data(), &c, 0, &c.native_mask);
+    expect(c.native_mask.width == 64 && c.native_mask.height == 64, "the native mask keeps the source dimensions");
+    expect(c.native_mask.bits[17 * 2 + 1] == (1u << 31), "a single thin texel survives without downsampling");
+    expect(c.native_mask.bounds[0] == 63.0f / 64.0f && c.native_mask.bounds[2] == 1.0f,
+           "native bounds use the actual opaque interval");
+    vram.put(192 + 63, 17, kBlending);
+    psx_ddgi_native_mask(vram.words.data(), &c, 1, &c.native_mask);
+    expect(c.native_mask.coverage == 0.0f, "blending texels do not become opaque shadows");
+
+    const uint16_t palette = static_cast<uint16_t>((480 << 6) | 63);
+    GpuDdgiCard indexed = card(0, 0, 64, 64, static_cast<uint16_t>(15 | (1 << 7)), palette);
+    std::vector<uint16_t> source(static_cast<std::size_t>(psx_ddgi_native_source_words(&indexed)));
+    expect(psx_ddgi_native_source(vram.words.data(), &indexed, source.data(), 1), "capture wrapped raw rows and CLUT");
+    expect(psx_ddgi_native_source(vram.words.data(), &indexed, source.data(), 0), "unchanged source can be reused");
+    vram.put(0, 480, kOpaque);
+    expect(!psx_ddgi_native_source(vram.words.data(), &indexed, source.data(), 0), "a changed wrapped palette invalidates the mask");
+
+    Vram thin;
+    for (int row = 0; row < 256; ++row)
+        for (int column : {8, 12, 248, 252}) thin.put(192 + column, row, kOpaque);
+    GpuDdgiCard grille = card(0, 0, 256, 256);
+    psx_ddgi_card_look(thin.words.data(), &grille, 0, 1);
+    psx_ddgi_native_mask(thin.words.data(), &grille, 0, &grille.native_mask);
+    expect(grille.native_mask.coverage < 0.02f && psx_ddgi_caster_coverage(&grille, 1) >= 0.02f,
+           "a more exact sparse silhouette does not remove a previously valid caster");
+}
+
 }  // namespace
 
 int main() {
@@ -215,6 +246,7 @@ int main() {
     palettes();
     look_as_drawn();
     picture_of_the_box();
+    native_mask_keeps_thin_texels_and_palette_versions();
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return 1;

@@ -980,6 +980,7 @@ void report_dma_replay(const char *event_path) {
         if (capsule.unwritten != 0)
             std::fprintf(stderr, "disruptor: capsule: %zu of the files asked for in %s could NOT be written\n", capsule.unwritten, utf8(capsule.pictures).c_str());
     }
+    if (std::getenv("PSX_DDGI_VERSIONS")) gl_renderer_ddgi_finish_probe_trace();
     std::fflush(nullptr);
     std::_Exit(!in_step ? 3 : capsule.unwritten != 0 ? 2 : !capsule.presented_whole ? 4 : 0);  /* the run ends inside a VBlank on the game's thread: nothing is left to save */
 }

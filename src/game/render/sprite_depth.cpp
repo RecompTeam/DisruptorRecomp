@@ -79,8 +79,6 @@ constexpr uint32_t kLoadedMission = 0x80071518u;
 constexpr uint32_t kShadowPacketSite = 0x8003D488u;
 constexpr uint32_t kEffectPacketSite = 0x8003C848u;
 constexpr uint8_t kShotRecordGpr = 19u; /* $s3: the shot the draw 0x8003C000 is at, from 0x8003C03C to 0x8003CAF4 */
-constexpr uint32_t kShotgunFireFrame = 64u;
-constexpr uint32_t kActorFirstShot = 0x84u; /* the attack checks this type field at 0x800297DC */
 constexpr float kShotgunMuzzleU = 0.10f, kShotgunMuzzleV = 0.50f;
 constexpr uint32_t kWarped = 1u;
 constexpr int32_t kLargest = 0x1FF;  /* the game caps a side here and rescales the other */
@@ -174,6 +172,7 @@ struct Sprite {
     std::optional<int32_t> ground;
     std::array<float, 4> pose{};
     uint32_t pose_actor = 0;
+    uint64_t lighting_identity = 0;
     float muzzle_power = 0.0f;
     std::array<float, 2> contact_axis{};
     GpuDdgiContact contact = GPU_DDGI_CONTACT_ROUND;
@@ -312,30 +311,6 @@ struct Effect {
                  .shadow = true};
 }
 
-[[nodiscard]] std::optional<uint32_t> picture_signature(const CPUState& cpu, uint32_t picture, uint32_t packed) {
-    const uint32_t data = cpu.read_word(picture), size = packed & 0xFFFFu;
-    if (size < 8u || (data & 0xFFE00003u) != 0x80000000u || data > 0x80200000u - size) return std::nullopt;
-    return cpu.read_word(data + ((size / 2u) & ~3u));
-}
-
-[[nodiscard]] bool matches_picture(const CPUState &cpu, uint32_t picture, uint32_t packed,
-                                   const disruptor::soldier_pose::Pose &pose) {
-    return packed == pose.packed_size_and_duration && cpu.read_byte(picture + 8u) == pose.width &&
-           cpu.read_byte(picture + 9u) == pose.height && picture_signature(cpu, picture, packed) == pose.middle_word;
-}
-
-[[nodiscard]] float shotgun_muzzle_power(const CPUState &cpu, uint32_t actor, uint32_t pictures, uint32_t first_packed) {
-    const uint32_t remaining = cpu.read_byte(actor + 0x3Cu);
-    if (remaining < 3u || remaining > 6u || cpu.read_word(cpu.gpr[kActorTypeGpr] + kActorFirstShot) != kShotgunFireFrame)
-        return 0.0f;
-    constexpr disruptor::soldier_pose::Pose firing{0x06001388u, 0xFABFBF37u, 58, 162, {}, {}};
-    const uint32_t picture = pictures + 20u * kShotgunFireFrame;
-    if (!matches_picture(cpu, pictures, first_packed, disruptor::soldier_pose::poses.front()) ||
-        !matches_picture(cpu, picture, cpu.read_word(picture + 4u), firing)) return 0.0f;
-    constexpr std::array<float, 4> power_by_remaining_tick{4750.0f, 9500.0f, 19000.0f, 38000.0f};
-    return power_by_remaining_tick[remaining - 3u];
-}
-
 [[nodiscard]] uint32_t pose_actor_id(const CPUState& cpu, uint32_t actor) {
     const auto mission = static_cast<uint32_t>(cpu.read_byte(kLoadedMission)) & 15u;
     const uint32_t serial = cpu.read_half(actor + kActorSerial);
@@ -388,14 +363,17 @@ struct Effect {
     }
     if (funnel.size == Size::Body && sprite.shape) {
         const auto actor = cpu.gpr[kActorGpr];
+        if (gl_renderer_ddgi_shadows() || gl_renderer_ddgi_lamps())
+            sprite.lighting_identity = (static_cast<uint64_t>(actor) << 16u) | cpu.read_half(actor + kActorSerial);
         const auto kind = cpu.read_byte(actor + 0x3Au);
         const auto pictures = cpu.read_word(cpu.gpr[kActorTypeGpr]);
         const uint32_t animation = cpu.read_byte(actor + 0x3Bu);
         const uint32_t frame = animation + (cpu.gpr[16] & 0xFFu);
         const uint32_t first_packed = cpu.read_word(pictures + 4u);
-        if (kind == 4u && animation == kShotgunFireFrame && frame == animation &&
+        if (kind == 4u && animation == disruptor::shot_lights::kShotgunFireFrame && frame == animation &&
             first_packed == disruptor::soldier_pose::poses.front().packed_size_and_duration)
-            sprite.muzzle_power = shotgun_muzzle_power(cpu, actor, pictures, first_packed);
+            sprite.muzzle_power = disruptor::shot_lights::shotgun_muzzle_power(
+                CpuMemory{cpu}, actor, cpu.gpr[kActorTypeGpr], pictures, first_packed);
         const bool red_flyer = first_packed == disruptor::soldier_pose::red_flyer_first.packed_size_and_duration;
         const bool flyer_attack = red_flyer && kind == 4u && frame >= 48u &&
                                   frame - 48u < disruptor::soldier_pose::red_flyer_attack.size();
@@ -406,7 +384,7 @@ struct Effect {
         const bool triton_guard = first_packed == guard_first.packed_size_and_duration &&
                                   cpu.read_byte(pictures + 8u) == guard_first.width &&
                                   cpu.read_byte(pictures + 9u) == guard_first.height &&
-                                  picture_signature(cpu, pictures, first_packed) == guard_first.middle_word;
+                                  disruptor::shot_lights::picture_signature(CpuMemory{cpu}, pictures, first_packed) == guard_first.middle_word;
         const bool guard_attack = triton_guard && kind == 4u && frame >= disruptor::soldier_pose::triton_guard_attack_start &&
                                   frame < disruptor::soldier_pose::triton_guard_attack_end;
         bool preserve_art = false;
@@ -414,7 +392,7 @@ struct Effect {
             (kind == 4u && ((frame >= 60u && frame < 68u) || (frame >= 80u && frame < 94u)))) {
             const auto picture = pictures + 20u * frame;
             const uint32_t packed = cpu.read_word(picture + 4u);
-            if (const auto signature = picture_signature(cpu, picture, packed)) {
+            if (const auto signature = disruptor::shot_lights::picture_signature(CpuMemory{cpu}, picture, packed)) {
                 sprite.pose = disruptor::soldier_pose::displacement(frame, packed, cpu.read_byte(picture + 8u),
                     cpu.read_byte(picture + 9u), cpu.read_byte(actor + 0x3Cu), *signature, cpu.read_word(kAnimationTick),
                     &preserve_art, guard_attack);
@@ -455,7 +433,7 @@ struct Effect {
         }
         if (triton_guard || ((first == &beast_first || first_packed == first->packed_size_and_duration) &&
             cpu.read_byte(pictures + 8u) == first->width && cpu.read_byte(pictures + 9u) == first->height &&
-            picture_signature(cpu, pictures, first_packed) == first->middle_word)) {
+            disruptor::shot_lights::picture_signature(CpuMemory{cpu}, pictures, first_packed) == first->middle_word)) {
             const bool keep = preserve_art || kind == 7u || (first != &robot_first && first != &visor_first);
             sprite.pose_actor = pose_actor_id(cpu, actor) | (keep ? GPU_TEMPORAL_SPRITE_KEEP_ART : 0u);
             if (first == &disruptor::soldier_pose::chemical_fly_first) sprite.contact = GPU_DDGI_CONTACT_FLYER;
@@ -914,6 +892,7 @@ extern "C" void disruptor_sprite_depth_state_loaded(void) {
     ++g_pose_epoch;
     g_blast_animation = {};
     g_drain_animation = {};
+    disruptor::shot_lights::identities = {};
 }
 
 extern "C" void disruptor_sprite_depth_instruction_hook(
@@ -974,6 +953,12 @@ extern "C" void disruptor_sprite_depth_packet(
     }
     if (sprite.depth <= 0 || sprite.depth > INT32_MAX / kGteDepthPerSpriteDepth) return;
     gpu_temporal_note_sprite(cpu, packet, sprite.depth * kGteDepthPerSpriteDepth, packet_site == kDeferredPacketSite);
+    if (packet_site == kFunnels[1].packets[0] && gl_renderer_ddgi_shadows() && readable(*cpu)) {
+        const uint32_t pickup = cpu->gpr[kPickupGpr];
+        gpu_ddgi_identity_sprite(packet, (static_cast<uint64_t>(pickup) << 16u) | cpu->read_byte(pickup + kPickupType));
+    }
+    if (sprite.lighting_identity && packet_site == kDeferredPacketSite)
+        gpu_ddgi_identity_sprite(packet, sprite.lighting_identity);
     if (packet_site == kFunnels[2].packets[0] || packet_site == kFunnels[2].packets[1]) {
         gpu_temporal_effect_sprite(packet);
         if (readable(*cpu)) {
@@ -981,6 +966,13 @@ extern "C" void disruptor_sprite_depth_packet(
             const uint32_t record = cpu->gpr[kShotRecordGpr];
             const auto shot = disruptor::shot_lights::appearance(memory, record);
             if (shot.gain != 1.0f) gpu_temporal_light_sprite(packet, shot.gain);
+            if (gl_renderer_ddgi_lamps() && shot.key &&
+                disruptor::shot_lights::in_ram(record, disruptor::blast_animation::kLife + 2u)) {
+                const uint32_t life = memory.byte(record + disruptor::blast_animation::kLife) |
+                                      (memory.byte(record + disruptor::blast_animation::kLife + 1u) << 8u);
+                gpu_ddgi_identity_sprite(packet, disruptor::shot_lights::identities.observe(
+                    record, shot, memory.word(kAnimationTick), memory.byte(kLoadedMission), life));
+            }
             const bool drain = disruptor::drain_animation::known(shot.key);
             if ((drain || shot.key == disruptor::blast_animation::kBlastKey || shot.key == disruptor::blast_animation::kTeraKey) &&
                 !comparator_active() && !psx_netplay_active()) {

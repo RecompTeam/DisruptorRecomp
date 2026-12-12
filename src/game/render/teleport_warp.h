@@ -6,10 +6,13 @@
 
 namespace disruptor::teleport_warp {
 
+template <class Memory>
+bool active(const Memory &memory) { return memory.word(0x80071368u) == 1u; }
+
 // The mode-1 paths at 0x80046A74 and 0x80047FB0 use the same amplitude for both axes.
 template <class Memory>
 bool matches(const Memory &memory, uint32_t projected, uint32_t stored) {
-    if (memory.word(0x80071368u) != 1u) return false;
+    if (!active(memory)) return false;
     const int32_t x = static_cast<int16_t>(projected);
     const int32_t y = static_cast<int16_t>(projected >> 16);
     if (x <= 0 || x >= 320 || y <= 0 || y >= 240) return false;

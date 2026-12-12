@@ -1,4 +1,6 @@
 #include "gpu_ddgi.h"
+#include "game/render/far_rendering.h"
+#include "game/render/lighting_objects.h"
 #include "mod_plugins.h"
 
 #include <array>
@@ -14,6 +16,11 @@ std::array<std::uint8_t, 2 * 1024 * 1024> g_ram{};
 int g_sun = 1, g_accept = 1, g_calls = 0, g_reads = 0; /* g_sun: some lighting is on */
 std::uint32_t g_trim_address = 0, g_trim_corner = 0;
 std::vector<GpuDdgiTriangle> g_level;
+std::vector<GpuDdgiTriangle> g_moving;
+std::vector<GpuDdgiObject> g_objects;
+DisruptorRoomAdditions g_additions = DISRUPTOR_ALL_ADDITIONS;
+uint64_t g_moving_revision = 0;
+int g_moving_result = -1;
 int g_failures = 0;
 
 void expect(bool condition, const char *message) {
@@ -37,6 +44,13 @@ const uint8_t *psx_level_cache_ram(void) { return g_ram.data(); }
 
 
 std::uint8_t psx_mod_read_byte(std::uint32_t address) { return g_ram[physical(address)]; }
+std::uint16_t psx_mod_read_half(std::uint32_t address) {
+    return static_cast<uint16_t>(psx_mod_read_byte(address) | psx_mod_read_byte(address + 1u) << 8u);
+}
+DisruptorRoomAdditions disruptor_room_additions(void) { return g_additions; }
+void gpu_ddgi_note_objects(uint32_t, const GpuDdgiObject *objects, int count) {
+    g_objects.assign(objects, objects + count);
+}
 
 std::uint32_t psx_mod_read_word(std::uint32_t address) {
     g_reads += address == 0x800715A0u;
@@ -48,6 +62,13 @@ std::uint32_t psx_mod_read_word(std::uint32_t address) {
 int gl_renderer_ddgi(void) { return 0; }
 int gl_renderer_ddgi_shadows(void) { return g_sun; }
 int gl_renderer_ddgi_lamps(void) { return 0; }
+uint64_t gpu_ddgi_level_source_revision(void) { return 17u; }
+void gpu_ddgi_note_moving_faces(uint32_t, const GpuDdgiTriangle *tris, int count, uint64_t revision) {
+    g_moving_result = count;
+    g_moving_revision = revision;
+    g_moving.clear();
+    if (count > 0) g_moving.assign(tris, tris + count);
+}
 
 void disruptor_far_rendering_trim_triton_balcony(void) {
     if (g_trim_address) seed_word(g_trim_address, g_trim_corner);
@@ -276,6 +297,64 @@ void sky_occlusion_reads_the_frame_and_skips_the_door() {
     }
 }
 
+void training_exit_trim_blocks_light_only_for_the_matching_room() {
+    using disruptor::ddgi_level::LevelReader;
+    using disruptor::ddgi_level::kRoomOrder;
+    constexpr uint32_t room = 0x80100000u, mesh = 0x80110000u;
+    one_room();
+    seed_byte(kRoomOrder, 149u);
+    write_room(149, room, mesh, 5132, 864, 446);
+    seed_byte(0x80071354u, 1u);
+    seed_byte(0x80071518u, 1u);
+    auto stock = square();
+    stock.corners.resize(271);
+    stock.table.resize(60);
+    stock.quads.resize(181);
+    write_mesh(mesh, {stock});
+    seed_word(mesh + 0x558u, 0x03429080u);
+    seed_word(mesh + 0x55Cu, 0x0A00A000u);
+    seed_word(mesh + 0x588u, 0x07C35080u);
+    seed_word(mesh + 0x58Cu, 0x0D01C200u);
+    seed_word(mesh + 0x5B0u, 0x0443F024u);
+    seed_word(mesh + 0x5B4u, 0x1003B200u);
+    seed_word(mesh + 0x5C0u, 0x10843024u);
+    seed_word(mesh + 0x5C4u, 0x08C41100u);
+    write_texture(32, 0x3914, 96, 0, 0x009E, 127, 0);
+    write_texture(9, 0x3914, 64, 0, 0x009F, 95, 0);
+
+    LevelReader reader;
+    std::vector<GpuDdgiTriangle> triangles;
+    uint64_t digest = 0;
+    const auto stock_triangles = 2u * stock.quads.size();
+    seed_word(0x800717B4u, 32u);
+    expect(reader.read_level(triangles, digest) && triangles.size() == stock_triangles, "no trim without both valid materials");
+    seed_word(0x800717B4u, 33u);
+    expect(reader.read_level(triangles, digest) && triangles.size() == stock_triangles + 14u,
+           "the seven drawn quads block the light");
+    if (triangles.size() == stock_triangles + 14u)
+        expect(triangles[stock_triangles + 2u].texpage == 0x009F &&
+               corner_is(triangles[stock_triangles + 2u], 0, -9664.0f, -5616.0f, 42000.0f),
+               "the first ceiling quad has the drawn material and corner");
+    const auto revision = reader.geometry_revision();
+    expect(reader.read_level(triangles, digest) && reader.geometry_revision() == revision, "static geometry stays cached");
+    for (const auto address : {kTable + 8u * 9u, kTable + 8u * 32u, mesh + 0x558u}) {
+        const auto valid = psx_mod_read_word(address);
+        seed_word(address, valid ^ 4u);
+        expect(reader.read_level(triangles, digest) && triangles.size() == stock_triangles,
+               "changing a material or a room signature removes the extra faces");
+        seed_word(address, valid);
+        expect(reader.read_level(triangles, digest) && triangles.size() == stock_triangles + 14u,
+               "restoring the signature restores the same occluders");
+    }
+    g_additions = DISRUPTOR_DECK_ONLY;
+    expect(reader.read_level(triangles, digest) && triangles.size() == stock_triangles, "a disabled trim cannot cast a shadow");
+    g_additions = DISRUPTOR_ALL_ADDITIONS;
+    expect(reader.read_level(triangles, digest) && triangles.size() == stock_triangles + 14u, "resuming restores the ceiling");
+    seed_byte(0x80071518u, 2u);
+    expect(reader.read_level(triangles, digest) && triangles.size() == stock_triangles,
+           "a newly loaded mission cannot retain the ceiling");
+}
+
 // The (y, z) cross product of a triangle of the face's plane: its winding.
 float winding(const GpuDdgiTriangle &t) {
     return (t.world[1][1] - t.world[0][1]) * (t.world[2][2] - t.world[0][2]) -
@@ -472,6 +551,87 @@ void malformed_levels() {
     expect(g_calls == 1, "the same start with a whole level hands it over: the refusals above are the structures'");
 }
 
+void live_objects_do_not_require_a_draw_packet() {
+    using disruptor::lighting_objects::capture;
+    constexpr uint32_t actor = 0x80100100u, body = 0x80101000u, frames = 0x80102000u;
+    constexpr uint32_t shot = 0x80103000u, description = 0x80104000u, pickup = 0x80105000u;
+    g_ram.fill(0);
+    seed_word(disruptor::objects::kSectorActors + 4u, actor);
+    seed_word(disruptor::lighting_objects::kActorTypes, body);
+    seed_word(body, frames);
+    seed_word(body + 12u, 256);
+    seed_word(body + 24u, 256);
+    seed_word(body + 28u, 256);
+    seed_byte(body + 805u, 1);
+    seed_word(frames + 8u, 0x2010);
+    seed_word(actor + 20u, 100u << 16 | 42u);
+    seed_word(actor + 24u, 80u << 16 | 60u);
+    seed_byte(actor + 58u, 7u);
+    seed_word(disruptor::objects::kSectorShots, shot);
+    seed_word(disruptor::shot_lights::kKinds, description);
+    seed_word(description, frames);
+    seed_word(description + 20u, 24u);
+    seed_byte(description + 39u, 1);
+    seed_byte(description + 48u, 16u);
+    seed_byte(description + 52u, 32u);
+    seed_word(frames, 0x102000abu);
+    seed_word(frames + 4u, 0x04010000u);
+    seed_word(shot + 4u, 200u);
+    seed_word(shot + 8u, 300u);
+    seed_word(shot + 12u, 400u);
+    seed_word(disruptor::portal_reach::kObjectTables[0], pickup);
+    seed_word(disruptor::lighting_objects::kPickupTypes, kTable);
+    seed_word(kTable, frames + 64u);
+    seed_word(frames + 68u, 0x10400000u);
+    seed_word(frames + 72u, 0x0840u);
+    capture(1u, 1u, true, true);
+    expect(g_objects.size() == 3, "shot, actor and pickup are collected from their world lists alone");
+    if (g_objects.size() != 3) return;
+    expect(g_objects[0].centre[0] == -300 && g_objects[0].centre[1] == -400 && g_objects[0].centre[2] == 200 &&
+           g_objects[0].half_width == 96 && g_objects[0].half_height == 96, "a shot uses eighth units and its phase dimensions");
+    expect(g_objects[1].centre[0] == -480 && g_objects[1].centre[1] == -640 && g_objects[1].centre[2] == 800 &&
+           g_objects[1].contact == GPU_DDGI_CONTACT_BODY, "an actor uses the room's coordinates and its actual stance");
+    expect(g_objects[2].contact == GPU_DDGI_CONTACT_WEAPON, "a long pickup keeps its own footprint");
+    capture(2u, 1u, false, true);
+    expect(g_objects.size() == 1 && g_objects.front().gain > 0, "disabling shadows preserves projectile lights");
+    seed_byte(shot + 29u, 1u);
+    seed_byte(actor + 58u, 255u);
+    seed_word(disruptor::portal_reach::kObjectTables[0], 0u);
+    capture(3u, 1u, true, true);
+    expect(g_objects.empty(), "an impact on the player, a retired actor and a collected pickup leave no sources");
+}
+
+void moving_parts_follow_the_presented_mesh() {
+    using namespace disruptor::ddgi_level;
+    one_room();
+    invalidate_night_area();
+    g_sun = 1;
+    const uint32_t mesh = 0x80110000u, list = 0x80130000u, mover = 0x80130100u;
+    seed_word(disruptor::movers::kMoverList, list);
+    seed_word(disruptor::movers::kMoverCount, 1u);
+    seed_word(list, mover);
+    seed_byte(mover + 14u, 0u);
+    Chunk leaf = square();
+    write_mesh(mesh, {square(), leaf});
+    begin_moving_frame(10u);
+    draws(1);
+    expect(g_level.size() == 4u && !(g_level[0].flags & GPU_DDGI_TRI_MOVING) &&
+           (g_level[2].flags & GPU_DDGI_TRI_MOVING), "the static part and the moving leaf are distinguished");
+    leaf.corners[0] = corner(2, 2, 3);
+    write_mesh(mesh, {square(), leaf});
+    note_moving_mesh(10u, mesh);
+    publish_moving_frame(10u);
+    expect(g_moving_result == 2 && g_moving_revision == 17u && (g_moving[0].flags & GPU_DDGI_TRI_MOVING),
+           "the complete moved leaf is captured with its level revision");
+    if (g_moving.size() == 2u && g_level.size() == 4u)
+        expect(g_moving[0].world[0][2] == g_level[2].world[0][2] + 16.0f,
+               "the supplemental geometry sees the draw's temporary half step, not the older static location");
+    seed_word(disruptor::movers::kMoverCount, disruptor::movers::kMostMovers + 1u);
+    begin_moving_frame(11u);
+    publish_moving_frame(11u);
+    expect(g_moving_result == -1, "unreadable mover lists cannot remove the static fallback");
+}
+
 }  // namespace
 
 int main() {
@@ -487,6 +647,9 @@ int main() {
     malformed_levels();
     sky_occlusion_keeps_the_native_surface_material();
     sky_occlusion_reads_the_frame_and_skips_the_door();
+    training_exit_trim_blocks_light_only_for_the_matching_room();
+    live_objects_do_not_require_a_draw_packet();
+    moving_parts_follow_the_presented_mesh();
     if (g_failures) {
         std::cerr << g_failures << " failure(s)\n";
         return 1;

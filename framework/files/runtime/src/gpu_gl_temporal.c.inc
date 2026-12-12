@@ -843,6 +843,7 @@ static void temporal_publish(GLuint fbo, int y, int h) {
     }
     TemporalScene old=s_temp_prev;
     s_temp_prev=s_temp_curr; s_temp_curr=*s; *s=old; s->active=0;
+    if (!s_temp_curr.matched_previous) s_temp_prev.ddgi.valid=0;
     s->capture_fbo=fbo; s->clear_y=s_temp_curr.clear_y;
     s_temp_last_matched=s_temp_curr.matched;
     s_temp_last_world=s_temp_curr.world;
@@ -2390,7 +2391,8 @@ static int temporal_present_retained(const InterpPicture *picture,float alpha,in
     gz_begin_at(1,GZ_SHADE);
     const int shaded=ssao_draw(&s_ssao_thread,s_interp_thread_vao,0,picture->depth,picture->color,picture->glow,
                                picture->w,picture->h,ix,iy,1-ix,1-iy,s_interp_scale,picture->linear,
-                               lx,ly,lw,lh,picture->horizon,picture->focal_x,picture->focal_y,picture->camera_mode,s_temp_published+1);
+                               lx,ly,lw,lh,picture->horizon,picture->focal_x,picture->focal_y,picture->camera_mode,
+                               picture->teleport_warp || s_interp_picture[s_interp_prev].teleport_warp,s_temp_published+1);
     gz_end_at(1);
     if (!shaded) {
         glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
@@ -2620,7 +2622,8 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
                                0.5f/s->width,layout.v0,1-0.5f/s->width,layout.v1,
                                s->scale,s_interp_linear,lx,ly,lw,lh,
                                s_temp_view_horizon - 120.0f,
-                               s->focal_x, s->focal_y, s->camera_mode,0);
+                               s->focal_x, s->focal_y, s->camera_mode,
+                               retained->teleport_warp || s_interp_picture[s_interp_prev].teleport_warp,0);
     gz_end_at(1);
     if (shaded) {
         ++s_temp_replays;

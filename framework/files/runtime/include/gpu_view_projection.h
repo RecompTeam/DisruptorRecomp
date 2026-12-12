@@ -165,6 +165,7 @@ typedef struct PsxCameraPresentBand {
     float horizon, fx, fy;
     int projection_top;
     uint64_t material_clock;  /* zero without Dream lava, otherwise the band's tick plus one */
+    int teleport_warp;
 } PsxCameraPresentBand;
 
 static inline void psx_camera_present_forget(PsxCameraPresentBand bands[2], int top, int height) {

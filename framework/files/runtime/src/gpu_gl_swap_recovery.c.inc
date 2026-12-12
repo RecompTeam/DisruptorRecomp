@@ -129,6 +129,7 @@ static int gl_window_swap_timed_checked(GlSwapClock *clock, uint64_t *finished, 
     const uint64_t start = observe || elapsed || expires || submitted ? SDL_GetPerformanceCounter() : 0;
     if (expires && start >= expires) return 0;
     SDL_GL_SwapWindow(s_win);
+    ddgi_probe_note_swap();
     if (!finished && !observe && !elapsed) {
         if (submitted) *submitted = start;
         return 1;

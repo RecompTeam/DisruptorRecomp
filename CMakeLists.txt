@@ -355,7 +355,7 @@ endif()
 target_sources(psx-runtime PRIVATE "${PSXRECOMP_ROOT}/runtime/src/disruptor_renderer_compat.c")
 if(MSVC)
     # The runtime sources with C11 atomics only: generated C stays in MSVC's extension-compatible mode, strict /std:c11 rejects its address constants.
-    foreach(source audio_trace autocompile boot_state debug_server gpu_gl_renderer guest_tty host_overlay host_span_ring
+    foreach(source audio_trace autocompile boot_state debug_server gpu gpu_gl_renderer guest_tty host_overlay host_span_ring
                    overlay_capture render_thread starvation_ring)
         set_property(SOURCE "${PSXRECOMP_ROOT}/runtime/src/${source}.c" APPEND PROPERTY COMPILE_OPTIONS
             "/std:c11" "/experimental:c11atomics")
@@ -708,6 +708,10 @@ disruptor_unit_test(disruptor_bass_cut tests/unit/disruptor_bass_cut_test.cpp
     disruptor_unit_test(disruptor_gpu_ddgi_bvh tests/unit/gpu_ddgi_bvh_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_ddgi_mask tests/unit/gpu_ddgi_mask_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_gpu_ddgi_fit tests/unit/gpu_ddgi_fit_test.cpp RUNTIME_HEADERS)
+    disruptor_unit_test(disruptor_gpu_ddgi_work tests/unit/gpu_ddgi_work_test.cpp RUNTIME_HEADERS)
+    disruptor_unit_test(disruptor_gpu_ddgi_partition tests/unit/gpu_ddgi_partition_test.cpp RUNTIME_HEADERS)
+    disruptor_unit_test(disruptor_gpu_ddgi_lamp_grid tests/unit/gpu_ddgi_lamp_grid_test.cpp RUNTIME_HEADERS)
+    disruptor_unit_test(disruptor_gpu_ddgi_probe_history tests/unit/gpu_ddgi_probe_history_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_ddgi_level tests/unit/disruptor_ddgi_level_test.cpp RUNTIME_HEADERS INCLUDES src)
     disruptor_unit_test(disruptor_movie_filter tests/unit/movie_filter_test.cpp RUNTIME_HEADERS)
     disruptor_unit_test(disruptor_hd_intro tests/unit/disruptor_hd_intro_test.cpp RUNTIME_HEADERS

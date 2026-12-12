@@ -148,6 +148,33 @@ void check(const char *what, const std::vector<GpuDdgiTriangle> &tris, Builder b
     expect(result.links_inside, (name + ": an inner node's children are nodes that were made, a leaf's faces are faces").c_str());
     expect(tree.node_count <= static_cast<int>(2 * tris.size()), (name + ": at most two nodes a face").c_str());
     expect(result.depth <= DDGI_LEVEL_DEPTH, (name + ": no leaf deeper than the rays' stack takes").c_str());
+    std::vector<float> packed(8u * tree.node_count);
+    expect(psx_ddgi_pack_subtree(packed.data(), tree.nodes.data(), 0, 0) == tree.node_count,
+           "the GPU traversal stores one record per node");
+    // Dropping every other subtree must leave the same leaves in the same order as the reference stack.
+    for (const int skip : {0, 2, 5}) {
+        std::vector<int> stack{0};
+        int cursor = 0;
+        bool matches = true;
+        while (!stack.empty() && matches) {
+            const auto &node = tree.nodes[stack.back()];
+            stack.pop_back();
+            if (cursor < 0 || cursor >= tree.node_count) { matches = false; break; }
+            const float *record = packed.data() + cursor * 8;
+            matches = record[7] == node.count && std::equal(node.lo, node.lo + 3, record) &&
+                      std::equal(node.hi, node.hi + 3, record + 4);
+            if (node.count) matches = matches && record[3] == node.link;
+            else if (skip && cursor % skip == 1) {
+                cursor = static_cast<int>(record[3]);
+                continue;
+            } else {
+                stack.push_back(node.link);
+                stack.push_back(node.link + 1);
+            }
+            ++cursor;
+        }
+        expect(matches && cursor == tree.node_count, "GPU skip links jump to the stack's next sibling");
+    }
 }
 
 // The walk itself must refuse a broken tree, and promptly: a loop, a face out of range, a box of NaN.

@@ -282,6 +282,10 @@ require(
 )
 publish = function_body(temporal, "static void temporal_publish(GLuint fbo, int y, int h)")
 require(
+    "if (!s_temp_curr.matched_previous) s_temp_prev.ddgi.valid=0;" in publish,
+    "a newly matched scene cannot bring a superseded lighting bank back as its previous frame",
+)
+require(
     "gpu_temporal_match(" not in publish and "gpu_temporal_mesh_prepare_scene(" not in publish,
     "under the lock a scene is only rotated in",
 )
@@ -327,7 +331,12 @@ require(
     and "const int valid = submitted && job->generation == s_temp_generation;" in job
     and "psx_temporal_scene_finish(&s_temp_publication, s_interp_captures, job->capture, valid)" in job
     and "    temporal_against(scene, w, h, &job.against);\n    job.generation = s_temp_generation;\n" in post
-    and "    s_temp_held[slot] = 1;\n    SDL_LockMutex(s_match_mutex);\n" in post
+    and post.index("s_temp_held[slot] = 1;")
+    < post.index("s_ddgi_matching = scene;")
+    < post.index("SDL_LockMutex(s_match_mutex);")
+    and job.index("temporal_publish(job->fbo, job->y, job->h);")
+    < job.index("s_ddgi_matching = NULL;")
+    < job.index("SDL_UnlockMutex(s_interp_mutex);")
     and "    s_match_snapshot = MATCH_SNAPSHOT_PENDING;" in post
     and capture.index("    if (s_match_thread && s_script.pictures) interp_match_wait();")
     < capture.index("    if (apart && !outstanding) {\n        scene = temporal_prepare_scene")
@@ -424,8 +433,11 @@ require(
 require(
     "if (!native) alpha = temporal_dump_alpha(alpha);" in quad_draw
     and "if (scene_current && s_interp_valid >= 2 && !native && alpha < 1.0f && (!deadline || SDL_GetPerformanceCounter() < deadline) &&\n"
-    "            temporal_present(alpha, lx, ly, lw, lh)) return alpha;\n        alpha = 1.0f;"
+    "            temporal_present(alpha, lx, ly, lw, lh)) {"
     in quad_draw
+    and quad_draw.index("s_ddgi_probe_receipt[1].mode = 2;")
+    < quad_draw.index("return alpha;")
+    < quad_draw.index("alpha = 1.0f; /* Unsafe/incomplete geometry")
     and quad_draw.rstrip().endswith("    return alpha;\n}"),
     "a present must report the alpha of the picture it drew, 1 after a fallback to the current frame",
 )

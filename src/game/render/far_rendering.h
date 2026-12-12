@@ -167,6 +167,8 @@ int disruptor_far_rendering_save_deferred(void);
 /* Nonzero unless PSX_DISRUPTOR_PORTAL_REACH=0: rooms seen beside their portals are drawn, the arena must hold them. */
 int disruptor_far_rendering_portal_reach(void);
 void disruptor_far_rendering_trim_triton_balcony(void);
+enum DisruptorRoomAdditions { DISRUPTOR_NO_ADDITIONS, DISRUPTOR_DECK_ONLY, DISRUPTOR_ALL_ADDITIONS };
+enum DisruptorRoomAdditions disruptor_room_additions(void);
 
 /* Version-pinned runtime seams for SLUS-00224. */
 void disruptor_far_rendering_renderer_entry(struct CPUState *cpu,

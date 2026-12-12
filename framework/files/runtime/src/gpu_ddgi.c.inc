@@ -6,6 +6,10 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
+
+static _Atomic int s_ddgi_hide_blobs = 1, s_ddgi_shadowing;
+static _Atomic uint32_t s_ddgi_shadow_ready;
 
 typedef struct DdgiList {
     GpuDdgiTriangle *triangles;
@@ -15,6 +19,9 @@ typedef struct DdgiList {
     /* The added-blend glow over the held weapon: its covered pixels, their colour and place summed by area. */
     float flash_strength, flash_colour[3], flash_place[2]; /* strength: shown brightness times pixels */
     uint32_t pose;
+    uint32_t epoch, tick;
+    int tick_hz;
+    int replaces_blobs, contact_shadows;
     uint32_t area[4];
     int32_t offset[2];
     double turn; /* the presentation's part of a game step its polygons were drawn turned by */
@@ -27,6 +34,69 @@ static int s_ddgi_view, s_ddgi_capture;
 static int s_ddgi_hud_widget_page = -1;
 static int s_ddgi_env = -1;
 static GpuDdgiStats s_ddgi_stats;
+typedef struct { uint32_t pose, tick; int hz; } DdgiWorldStamp;
+static DdgiWorldStamp s_ddgi_world_stamps[8];
+static uint32_t s_ddgi_epoch = 1u;
+typedef struct { GpuDdgiTriangle *faces; int count, capacity; uint32_t pose; uint64_t level_revision; } DdgiMovingFaces;
+static DdgiMovingFaces s_ddgi_moving[8];
+
+typedef struct {
+    GpuDdgiCard look;
+    uint16_t *source;
+    int capacity, semi, valid;
+    uint64_t stamp;
+} DdgiMaskCache;
+static DdgiMaskCache s_ddgi_masks[32];
+static uint64_t s_ddgi_mask_stamp;
+
+static void ddgi_copy_look(GpuDdgiCard *to, const GpuDdgiCard *from) {
+    to->cover = from->cover;
+    to->blended = from->blended;
+    memcpy(to->texels, from->texels, sizeof to->texels);
+    memcpy(to->bounds, from->bounds, sizeof to->bounds);
+    memcpy(to->box, from->box, sizeof to->box);
+    memcpy(to->mask, from->mask, sizeof to->mask);
+    to->native_mask = from->native_mask;
+}
+
+static void ddgi_card_look(GpuDdgiCard *card, int semi, int masked) {
+    card->native_mask.width = card->native_mask.height = 0;
+    static int legacy = -1;
+    if (legacy < 0) legacy = getenv("PSX_DDGI_LEGACY_MASKS") != NULL;
+    const int words = !legacy && masked ? psx_ddgi_native_source_words(card) : 0;
+    if (!words) { psx_ddgi_card_look(vram, card, semi, masked); return; }
+    DdgiMaskCache *selected = &s_ddgi_masks[0];
+    for (int i = 0; i < (int)(sizeof s_ddgi_masks / sizeof s_ddgi_masks[0]); ++i) {
+        DdgiMaskCache *entry = &s_ddgi_masks[i];
+        if (entry->valid && entry->semi == semi && entry->look.texpage == card->texpage &&
+            entry->look.clut == card->clut && !memcmp(entry->look.uv, card->uv, sizeof card->uv)) {
+            selected = entry;
+            if (entry->capacity >= words && psx_ddgi_native_source(vram, card, entry->source, 0)) {
+                ddgi_copy_look(card, &entry->look);
+                entry->stamp = ++s_ddgi_mask_stamp;
+                return;
+            }
+            break;
+        }
+        if (!entry->valid || (selected->valid && entry->stamp < selected->stamp)) selected = entry;
+    }
+    psx_ddgi_card_look(vram, card, semi, masked);
+    psx_ddgi_native_mask(vram, card, semi, &card->native_mask);
+    if (selected->capacity < words) {
+        uint16_t *grown = (uint16_t *)realloc(selected->source, (size_t)words * sizeof(uint16_t));
+        if (!grown) return;
+        selected->source = grown;
+        selected->capacity = words;
+    }
+    if (!psx_ddgi_native_source(vram, card, selected->source, 1)) return;
+    selected->look.texpage = card->texpage;
+    selected->look.clut = card->clut;
+    memcpy(selected->look.uv, card->uv, sizeof card->uv);
+    ddgi_copy_look(&selected->look, card);
+    selected->semi = semi;
+    selected->stamp = ++s_ddgi_mask_stamp;
+    selected->valid = 1;
+}
 
 static int ddgi_logging(void) {
     if (s_ddgi_env < 0) {
@@ -40,6 +110,37 @@ void gpu_ddgi_set_view(int enabled) { s_ddgi_view = enabled != 0; }
 int gpu_ddgi_view(void) { return s_ddgi_view; }
 void gpu_ddgi_set_capture(int enabled) { s_ddgi_capture = enabled != 0; }
 static int ddgi_capturing(void) { return s_ddgi_capture || s_ddgi_view || ddgi_logging(); }
+
+void gpu_ddgi_note_world(uint32_t pose, uint32_t tick, int tick_hz) {
+    if (ddgi_capturing() && pose && (tick_hz == 50 || tick_hz == 60))
+        s_ddgi_world_stamps[pose & 7u] = (DdgiWorldStamp){pose, tick, tick_hz};
+}
+
+void gpu_ddgi_note_moving_faces(uint32_t pose, const GpuDdgiTriangle *triangles, int count, uint64_t level_revision) {
+    if (!ddgi_capturing() || !pose) return;
+    DdgiMovingFaces *entry = &s_ddgi_moving[pose & 7u];
+    entry->pose = pose;
+    entry->level_revision = level_revision;
+    entry->count = -1;
+    if (count < 0 || count > GPU_DDGI_FRAME_TRIS || (!triangles && count)) return;
+    if (count > entry->capacity) {
+        GpuDdgiTriangle *faces = (GpuDdgiTriangle *)realloc(entry->faces, (size_t)count * sizeof *faces);
+        if (!faces) return;
+        entry->faces = faces;
+        entry->capacity = count;
+    }
+    if (count) memcpy(entry->faces, triangles, (size_t)count * sizeof *triangles);
+    entry->count = count;
+}
+
+int gpu_ddgi_moving_faces(uint32_t pose, const GpuDdgiTriangle **triangles, int *count, uint64_t *level_revision) {
+    const DdgiMovingFaces *entry = &s_ddgi_moving[pose & 7u];
+    if (!pose || entry->pose != pose || entry->count < 0) return 0;
+    *triangles = entry->faces;
+    *count = entry->count;
+    *level_revision = entry->level_revision;
+    return 1;
+}
 
 void gpu_ddgi_set_hud_widget_page(int page_x, int page_y) {
     s_ddgi_hud_widget_page = page_x >= 0 && page_x < 16 && page_y >= 0 && page_y < 2 ? page_x | (page_y << 4) : -1;
@@ -116,6 +217,12 @@ static DdgiList *ddgi_list_for(uint32_t pose) {
     list->flash_place[0] = list->flash_place[1] = 0.0f;
     list->turn = 0.0;
     list->pose = pose;
+    const DdgiWorldStamp *stamp = &s_ddgi_world_stamps[pose & 7u];
+    list->epoch = s_ddgi_epoch;
+    list->tick = stamp->tick;
+    list->tick_hz = stamp->pose == pose ? stamp->hz : 0;
+    list->replaces_blobs = s_ddgi_shadowing && s_ddgi_hide_blobs && atomic_load(&s_ddgi_shadow_ready) == list->epoch;
+    list->contact_shadows = !s_ddgi_hide_blobs || list->replaces_blobs;
     return list;
 }
 
@@ -214,6 +321,7 @@ static int ddgi_note_card(const WsTag *tag, int x, int y, int w, int h, const fl
         card->down[axis] = (float)(back[1][axis] * down);
     }
     card->depth = z;
+    card->identity = tag->lighting_identity;
     card->uv[0] = (int16_t)left_u;
     card->uv[1] = (int16_t)top_v;
     card->uv[2] = (int16_t)right_u;
@@ -238,7 +346,7 @@ static int ddgi_note_card(const WsTag *tag, int x, int y, int w, int h, const fl
         for (int axis = 0; axis < 3; ++axis)
             card->muzzle[axis] = card->centre[axis] + u * card->across[axis] + v * card->down[axis];
     }
-    psx_ddgi_card_look(vram, card, semi, !(card->flags & 20));
+    ddgi_card_look(card, semi, !(card->flags & 20));
     return 0;
 }
 
