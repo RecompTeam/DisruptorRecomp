@@ -109,6 +109,19 @@ constexpr std::array<CullSite, 6> kCullSites = {{
     {0x8003CDC4u, 0x0062102Au, 5u, 20u, true},
 }};
 
+struct SpriteRowSite {
+    uint32_t pc, opcode;
+    bool second_edge, lower;
+};
+
+/* The deferred actor's final rectangle test, after the size and vertical projection are known. */
+constexpr std::array<SpriteRowSite, 4> kSpriteRowSites = {{
+    {0x8003D128u, 0x28C200DCu, false, false},
+    {0x8003D138u, 0x28420015u, true, true},
+    {0x8003D140u, 0x284200DCu, true, false},
+    {0x8003D148u, 0x28C20015u, false, true},
+}};
+
 constexpr uint32_t kNormalProjectileSite = 0x8002E4B8u;
 constexpr uint32_t kNormalProjectileOpcode = 0x92640022u;
 constexpr uint32_t kPsionicProjectileSite = 0x8002EAF0u;
@@ -131,6 +144,8 @@ uint16_t g_original_focal = 0, g_world_focal = 0;
 PsxCameraBounds g_visibility_bounds{};
 bool g_visibility_active = false;
 int32_t g_visibility_top = 0, g_visibility_bottom = 240;
+bool g_sprite_clip_active = false;
+int32_t g_sprite_clip_top = 21, g_sprite_clip_bottom = 220;
 
 bool comparator_active() {
     /* The optional differential checker runs a compiled RECORD pass followed
@@ -243,11 +258,24 @@ void publish_pitch(CPUState *cpu, double pitch, double focal_scale) {
 
 void restore_world_focal(CPUState *cpu) {
     g_visibility_active = false;
+    g_sprite_clip_active = false;
     gpu_geometry_camera_projection_end();
     if (!g_original_focal) return;
     if (static_cast<uint16_t>(cpu->gte_ctrl[kGteProjectionDistance]) == g_world_focal)
         gte_write_ctrl(cpu, kGteProjectionDistance, g_original_focal);
     g_original_focal = 0;
+}
+
+void prepare_sprite_clip(double focal_scale) {
+    g_sprite_clip_active = false;
+    if ((!g_visibility_active && focal_scale >= 1.0) || !std::isfinite(focal_scale) || focal_scale <= 0.0) return;
+    const double centre = static_cast<double>(g_effective_center16.load(std::memory_order_relaxed)) / 65536.0;
+    const double top = g_visibility_active ? static_cast<double>(g_visibility_top) : 0.0;
+    const double bottom = g_visibility_active ? static_cast<double>(g_visibility_bottom) : 240.0;
+    /* CPU sprites use the original focal length; the renderer scales their edges around this same horizon. */
+    g_sprite_clip_top = static_cast<int32_t>(std::clamp(std::floor(centre + (top - centre) / focal_scale), -8192.0, 21.0));
+    g_sprite_clip_bottom = static_cast<int32_t>(std::clamp(std::ceil(centre + (bottom - centre) / focal_scale), 220.0, 8192.0));
+    g_sprite_clip_active = g_sprite_clip_top < 21 || g_sprite_clip_bottom > 220;
 }
 
 double set_world_focal(CPUState *cpu) {
@@ -291,6 +319,7 @@ void renderer_entry(CPUState *cpu, uint32_t address) {
             if(g_visibility_active)gpu_geometry_camera_visibility_scale_set(focal_scale * g_visibility_bounds.horizontal_scale);
         }
     }
+    prepare_sprite_clip(focal_scale);
 }
 
 const CenterSite *find_center_site(uint32_t pc, uint32_t opcode) {
@@ -305,6 +334,20 @@ const CullSite *find_cull_site(uint32_t pc, uint32_t opcode) {
         if (site.pc == pc && site.opcode == opcode) return &site;
     }
     return nullptr;
+}
+
+const SpriteRowSite *find_sprite_row_site(uint32_t pc, uint32_t opcode) {
+    for (const SpriteRowSite &site : kSpriteRowSites)
+        if (site.pc == pc && site.opcode == opcode) return &site;
+    return nullptr;
+}
+
+void widen_sprite_rows(CPUState *cpu, const SpriteRowSite &site) {
+    if (!g_sprite_clip_active) return;
+    /* Two SLTI instructions overwrite $v0, so recover their input from the unchanged top and signed height. */
+    const int32_t row = static_cast<int32_t>(cpu->gpr[6] + (site.second_edge ? cpu->gpr[19] : 0u));
+    const int32_t bound = site.lower ? g_sprite_clip_top : g_sprite_clip_bottom;
+    cpu->gpr[2] = row < bound ? 1u : 0u;
 }
 
 void apply_center_literal(CPUState *cpu, uint32_t opcode) {
@@ -340,7 +383,8 @@ void widen_vertical_cull(CPUState *cpu, const CullSite& site) {
         std::abs(static_cast<double>(depth)) * slope + std::abs(static_cast<double>(native_bound)) * extra_view));
     int64_t widened_bound = native_bound + margin;
     if (g_visibility_active && depth > 0) {
-        const double reach = site.negative_side ? -g_visibility_bounds.vertical_min : g_visibility_bounds.vertical_max;
+        /* Projection rays use Y down, while these guest funnels project their Y-up ordinate as centre - Y. */
+        const double reach = site.negative_side ? g_visibility_bounds.vertical_max : -g_visibility_bounds.vertical_min;
         widened_bound = std::max(widened_bound, native_bound - depth + static_cast<int64_t>(std::ceil(depth * reach)));
     }
     const int64_t vertical = signed_register(cpu, site.vertical_register);
@@ -683,6 +727,10 @@ extern "C" void disruptor_vertical_camera_instruction_hook(
     }
     if (const CullSite *site = find_cull_site(pc, instruction)) {
         widen_vertical_cull(cpu, *site);
+        return;
+    }
+    if (const SpriteRowSite *site = find_sprite_row_site(pc, instruction)) {
+        widen_sprite_rows(cpu, *site);
         return;
     }
     if ((pc == kNormalProjectileSite &&

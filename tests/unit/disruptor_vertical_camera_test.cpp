@@ -202,6 +202,7 @@ void reset_state() {
     g_effective_center16.store(kNeutralCenter16);
     g_effective_active.store(0);
     g_free_aim.store(0);
+    g_sprite_clip_active = false;
 }
 
 void seed_live_game() {
@@ -472,14 +473,100 @@ void test_rotated_view_visibility() {
     activate(&cpu,22.0);
     expect(g_visibility_scale < 0.31 && g_visibility_scale > 0.29,"pitch widens source azimuth to include the new upper corners");
     cpu.gpr[16]=100u;
-    cpu.gpr[5]=static_cast<uint32_t>(-330);
+    cpu.gpr[5]=330u;
     cpu.gpr[2]=1u;
-    disruptor_vertical_camera_instruction_hook(&cpu,0x8003B90Cu,0x0202102Au,DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    disruptor_vertical_camera_instruction_hook(&cpu,0x8003B900u,0x0205102Au,DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
     expect(cpu.gpr[2]==0u,"a high wall in the turned frustum survives the original vertical rejection");
     disruptor_vertical_camera_instruction_hook(&cpu,kRendererRestore,kRendererRestoreOpcode,DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
     expect(g_visibility_scale==1.0 && !g_visibility_active,"the visibility envelope is not retained outside world submission");
     disruptor_field_of_view_set(100);
     disruptor_vertical_camera_recenter();
+}
+
+void test_pickup_visibility_at_wide_pitch() {
+    reset_state();
+    seed_live_game();
+    CPUState cpu{};
+    cpu.gte_ctrl[26] = 160u;
+    disruptor_camera_projection_set(PSX_CAMERA_PANINI);
+    disruptor_field_of_view_set(125);
+    for (const double pitch : {-18.32, 18.32}) {
+        activate(&cpu, pitch);
+        cpu.gpr[16] = 145u;
+        for (const bool below : {true, false}) {
+            cpu.gpr[6] = static_cast<uint32_t>(below ? -336 : 336);
+            cpu.gpr[2] = 1u;
+            disruptor_vertical_camera_instruction_hook(
+                &cpu, below ? 0x8003BD20u : 0x8003BD14u, below ? 0x0202102Au : 0x0206102Au,
+                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+            expect(cpu.gpr[2] == (below == (pitch < 0.0) ? 0u : 1u),
+                   "the widened pickup plane follows the tilt in guest Y-up coordinates");
+        }
+        disruptor_vertical_camera_instruction_hook(&cpu, kRendererRestore, kRendererRestoreOpcode,
+                                                    DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    }
+    disruptor_field_of_view_set(100);
+    disruptor_vertical_camera_recenter();
+}
+
+void test_sprite_rectangle_visibility() {
+    reset_state();
+    seed_live_game();
+    CPUState cpu{};
+    cpu.gte_ctrl[26] = 160u;
+    disruptor_camera_projection_set(PSX_CAMERA_PANINI);
+    disruptor_field_of_view_set(125);
+    activate(&cpu, -18.88);
+    expect(g_sprite_clip_active && g_sprite_clip_bottom > 300,
+           "looking down retains source rows outside the original 220-line sprite cutoff");
+    cpu.gpr[6] = static_cast<uint32_t>(g_sprite_clip_bottom - 1);
+    cpu.gpr[2] = 0u;
+    disruptor_vertical_camera_instruction_hook(&cpu, 0x8003D128u, 0x28C200DCu,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(cpu.gpr[2] == 1u, "the visible lower source edge survives the final actor test");
+    cpu.gpr[6] = static_cast<uint32_t>(g_sprite_clip_bottom);
+    disruptor_vertical_camera_instruction_hook(&cpu, 0x8003D128u, 0x28C200DCu,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(cpu.gpr[2] == 0u, "actors outside the expanded lower bound remain culled");
+    cpu.gpr[6] = static_cast<uint32_t>(g_sprite_clip_bottom + 40);
+    cpu.gpr[19] = static_cast<uint32_t>(-41);
+    cpu.gpr[2] = 0u;
+    disruptor_vertical_camera_instruction_hook(&cpu, 0x8003D140u, 0x284200DCu,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(cpu.gpr[2] == 1u, "the inverted rectangle's overwritten comparison uses its real second edge");
+
+    disruptor_vertical_camera_instruction_hook(&cpu, kRendererRestore, kRendererRestoreOpcode,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    activate(&cpu, 22.0);
+    expect(g_sprite_clip_active && g_sprite_clip_top < 0, "looking up expands the opposite source edge");
+    cpu.gpr[6] = static_cast<uint32_t>(g_sprite_clip_top - 20);
+    cpu.gpr[19] = 20u;
+    cpu.gpr[2] = 1u;
+    disruptor_vertical_camera_instruction_hook(&cpu, 0x8003D138u, 0x28420015u,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(cpu.gpr[2] == 0u, "positive-height actors reaching the upper source boundary are retained");
+    cpu.gpr[19] = 19u;
+    disruptor_vertical_camera_instruction_hook(&cpu, 0x8003D138u, 0x28420015u,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(cpu.gpr[2] == 1u, "rectangles completely above the expanded boundary are rejected");
+    cpu.gpr[6] = static_cast<uint32_t>(g_sprite_clip_top);
+    cpu.gpr[2] = 1u;
+    disruptor_vertical_camera_instruction_hook(&cpu, 0x8003D148u, 0x28C20015u,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(cpu.gpr[2] == 0u, "negative-height actors use the unchanged first edge for the upper test");
+
+    disruptor_vertical_camera_instruction_hook(&cpu, kRendererRestore, kRendererRestoreOpcode,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    disruptor_field_of_view_set(100);
+    activate(&cpu, 0.0);
+    expect(!g_sprite_clip_active, "neutral projection preserves the original actor clip");
+    cpu.gpr[6] = 300u;
+    cpu.gpr[2] = 0u;
+    disruptor_vertical_camera_instruction_hook(&cpu, 0x8003D128u, 0x28C200DCu,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
+    expect(cpu.gpr[2] == 0u, "the neutral hook leaves the original SLTI result untouched");
+    disruptor_vertical_camera_instruction_hook(&cpu, kRendererRestore, kRendererRestoreOpcode,
+                                                DISRUPTOR_VERTICAL_CAMERA_AFTER_INSTRUCTION);
 }
 
 void seed_projectile(std::int16_t x, std::int16_t z, std::int16_t y) {
@@ -890,6 +977,8 @@ int main() {
     test_field_of_view_in_demo();
     test_cull_widening();
     test_rotated_view_visibility();
+    test_pickup_visibility_at_wide_pitch();
+    test_sprite_rectangle_visibility();
     test_projectile_alignment();
     test_target_and_drain();
     test_live_frames_count_drawn_play();

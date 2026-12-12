@@ -57,6 +57,10 @@ expected_sites = {
     0x8003BD20: 0x0202102A,
     0x8003CDB8: 0x0065102A,
     0x8003CDC4: 0x0062102A,
+    0x8003D128: 0x28C200DC,
+    0x8003D138: 0x28420015,
+    0x8003D140: 0x284200DC,
+    0x8003D148: 0x28C20015,
     0x8002E4B8: 0x92640022,
     0x8002EAF0: 0x92430020,
     0x8004279C: 0x8FBF016C,
@@ -67,7 +71,7 @@ codegen_table = codegen[
 found_sites = {
     int(pc, 16): int(word, 16) for pc, word in re.findall(r"\{0x([0-9A-F]{8})u, 0x([0-9A-F]{8})u\}", codegen_table)
 }
-require(found_sites == expected_sites, "code generation must retain exactly the 21 reviewed PC/opcode sites")
+require(found_sites == expected_sites, "code generation must retain exactly the 25 reviewed PC/opcode sites")
 require(
     "disruptor_vertical_camera_instruction_hook(cpu" in codegen and "addr, instr);" not in codegen_table,
     "generated sites must call the guarded camera dispatcher",

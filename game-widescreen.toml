@@ -101,6 +101,11 @@ sites = [
     ["0x8003BD20", "0x0202102A"],
     ["0x8003CDB8", "0x0065102A"],
     ["0x8003CDC4", "0x0062102A"],
+    # The deferred actor's final vertical rectangle comparisons.
+    ["0x8003D128", "0x28C200DC"],
+    ["0x8003D138", "0x28420015"],
+    ["0x8003D140", "0x284200DC"],
+    ["0x8003D148", "0x28C20015"],
     # Normal-weapon and psionic construction convergence loads.
     ["0x8002E4B8", "0x92640022"],
     ["0x8002EAF0", "0x92430020"],

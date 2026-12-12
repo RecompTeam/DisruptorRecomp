@@ -14,5 +14,7 @@ static inline uint32_t disruptor_state_codegen_hash(uint32_t hash) {
     if (hash == 0x4530b814u) return 0x6a62ad53u;
     if (hash == 0x671c55c0u) return 0x798a66beu;
     if (hash == 0x827f1c05u) return 0x6a62ad53u;
+    if (hash == 0x161326a4u) return 0x798a66beu;
+    if (hash == 0xda05ef46u) return 0x6a62ad53u;
     return hash;
 }

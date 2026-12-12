@@ -16,7 +16,7 @@ GENERATOR_TABLES = {
     "disruptor_intro_skip_instruction_hook": "kDisruptorIntroSkipSites",
     "disruptor_weapon_list_instruction_hook": "kDisruptorWeaponListSites",
 }
-SITES = 96
+SITES = 100
 SHARED = {0x8004279C: ["disruptor_vertical_camera_instruction_hook", "disruptor_far_rendering_instruction_hook"]}
 
 

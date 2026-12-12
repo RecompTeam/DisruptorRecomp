@@ -12,8 +12,8 @@ import sys
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
-KEY_OF_BYTES = "827f1c05"
-KEY_OF_TEXT = "671c55c0"
+KEY_OF_BYTES = "da05ef46"
+KEY_OF_TEXT = "161326a4"
 
 specification = importlib.util.spec_from_file_location("framework_tool", ROOT / "tools" / "framework.py")
 if specification is None or specification.loader is None:
