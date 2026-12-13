@@ -47,6 +47,14 @@ void test_native_and_scene_publication_are_independent() {
     expect(!psx_temporal_native_due(0, 1000, 1, 1050, 1100) &&
                !psx_temporal_native_due(1, 1000, 1, 1050, 1100),
            "the direct startup pictures have no established source interval and keep their pending scene");
+    for (uint64_t pending : {0u, 6u}) {
+        PsxTemporalPublication expired{5, pending};
+        const bool at_start = psx_temporal_native_due(2, 1000, 100, 1099, 0);
+        const bool at_publication = psx_temporal_native_due(2, 1000, 100, 1100, 0);
+        expect(!at_start && !psx_temporal_scene_finish(&expired, 6, 6, !at_publication) &&
+                   !expired.pending && expired.scene == 5,
+               "an expired job cannot publish whether the native picture has been activated or is pending");
+    }
     PsxTemporalPublication startup{1, 2};
     expect(!psx_temporal_native_due(1, 1000, 1, 1080, 1100) && psx_temporal_scene_pending(&startup, 2),
            "a presenter slot during the delayed second match must not cancel the pending scene");
@@ -183,6 +191,36 @@ void test_live_display_clock_keeps_slots_and_never_catches_up() {
     expect(!psx_live_presentation_slot_after_swap(104959, 100000, period, slack) &&
                psx_live_presentation_slot_after_swap(108333, 100000, period, slack),
            "the recorded 4.96 ms catch-up interval is rejected at 120 FPS");
+}
+
+void test_high_rate_immediate_window() {
+    constexpr uint64_t source = 16667, period = 4167, slack = 520, capture = 100000;
+    expect(psx_live_presentation_window(period, capture, source, 110000, 0) == UINT64_MAX &&
+               psx_live_presentation_window(8333, capture, source, 110000, 1) == UINT64_MAX,
+           "synchronized presentation and a single midpoint keep their pacing");
+    expect(psx_live_presentation_window(period, capture, period * 3 - 1, 110000, 1) == UINT64_MAX &&
+               psx_live_presentation_window(period, capture, period * 3, 110000, 1) == 2501,
+           "the most recent source interval must fit three complete slots before extending a deadline");
+    expect(psx_live_presentation_optional_on_time(109999, 110000) &&
+               !psx_live_presentation_optional_on_time(110000, 110000),
+           "window setup reaching the target must cancel an optional draw admitted one tick before it");
+    const auto grace = psx_live_presentation_grace(5000, period, slack);
+    const auto next = psx_live_presentation_next_slot(110000, 110000 + grace - 1, 110000 + grace - 1,
+                                                       period, 1000, slack);
+    expect(grace == 833 && next <= 115000 && psx_live_presentation_grace(UINT64_MAX, period, slack) == slack &&
+               psx_live_presentation_grace(period, period, slack) == slack,
+           "a late submission cannot spend the full period reserved for a native slot");
+    const auto window = psx_live_presentation_window(period, capture, source, 110000, 1);
+    expect(window == 6667 && psx_live_presentation_window(period, capture, source, 117000, 1) == 0,
+           "the swap window ends at the next source interval");
+    PsxLivePresentation plan{};
+    const auto first = psx_live_presentation_sample(&plan, 1, source, period, 1);
+    expect(first == 0.25f && psx_live_presentation_fit(&plan, first, window, period, slack) == 1.0f / 3.0f,
+           "two remaining intermediate slots divide motion in thirds");
+    const auto second = psx_live_presentation_sample(&plan, 1, source, period, 1);
+    expect(psx_live_presentation_fit(&plan, second, 1000, period, slack) == 2.0f / 3.0f &&
+               psx_live_presentation_sample(&plan, 1, source, period, 1) == 1.0f,
+           "the next sample keeps the established step and the final slot stays native");
 }
 
 void test_live_display_prepares_and_retries_inside_the_same_slot() {
@@ -379,6 +417,7 @@ int main() {
     test_live_display_smooths_capture_jitter();
     test_live_display_preserves_endpoints_when_the_source_rate_changes();
     test_live_display_clock_keeps_slots_and_never_catches_up();
+    test_high_rate_immediate_window();
     test_live_display_prepares_and_retries_inside_the_same_slot();
     test_live_display_keeps_a_ready_pairs_endpoint_at_the_next_slot();
     test_live_display_rechecks_expiry_after_wait_and_leads_synchronized_swaps();

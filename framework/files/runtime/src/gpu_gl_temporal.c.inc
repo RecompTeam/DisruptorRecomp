@@ -697,7 +697,7 @@ static TemporalScene *temporal_prepare_scene(GLuint fbo, int y, int w, int h) {
     s->draw_pose=s_temporal_present_pose;
     s->backdrop_back=0.0f; s->sky_back=0.0f;
     memset(&s->mesh_stats,0,sizeof(s->mesh_stats));
-    for (int i=0; i<s->nc; ++i) {
+    if (y) for (int i=0; i<s->nc; ++i) {
         TemporalCommand *c=&s->commands[i];
         c->sy-=y;
         for (int j=0; j<c->count; ++j) {
@@ -787,11 +787,14 @@ static void temporal_match_scene(TemporalScene *s, const TemporalAgainst *a) {
                                                a->night_view.yaw_sine,a->night_view.yaw_cosine,a->full_yaw};
         const GpuTemporalViewPose now_view={s->draw_pose,s->centre_x,s->centre_y,s->focal_x,s->focal_y,
                                             s->night_view.yaw_sine,s->night_view.yaw_cosine,s->full_yaw};
+        const GpuTemporalMeshIndices indices = {&a->match_index->index, &s->match_index.index};
+        const int indexed = a->match_index->count == a->nt && s->match_index.count == s->nt &&
+            indices.before->triangles == a->triangles && indices.now->triangles == s->triangles;
         s->moving=gpu_temporal_mesh_prepare_scene_with_pose(
             a->triangles,a->nt,s->triangles,s->nt,s->matches,s->from,
             &s->mesh_stats,s->start,s->gone_to,s->gone,
             &s->camera,&s_temp_mesh_workspace,have_fog_shift ? fog_shift : NULL,stationary_camera,
-            1.0f / (256.0f * s->scale),&before_view,&now_view,source_pairs);
+            1.0f / (256.0f * s->scale),&before_view,&now_view,source_pairs,indexed ? &indices : NULL);
         s->raster_stationary = stationary_camera && s->camera.stationary && !s->moving;
         if (!s->moving && s->world && s->matched &&
             (temporal_water_elapsed(a->water_tick, s->water_tick) > 0 ||
@@ -1079,6 +1082,7 @@ static void temporal_static_index_prepare(const TemporalScene *scene,int first_w
         const int split=camera_index_append(&s_temp_static_indices,vertices,c->count,1,TEXV,view,
                                             s_world_depth_indices?2:0,TEXBATCH_MAXV,&s_temp_static_camera_draws[i]);
         if(split<0){camera_index_release(&s_temp_static_indices);return;}
+        if(split && c->filler)camera_index_grown(&s_temp_static_indices,&s_temp_static_camera_draws[i],TEXV);
         s_temp_static_camera_known[i]=(uint8_t)(split+1);
         any=1;
     }
@@ -1123,6 +1127,7 @@ static int temporal_index_prepare(const TemporalScene *scene,int first_world) {
         const int split=camera_index_append(&s_camera_between_indices,vertices,c->count,1,TEXV,&view,
                                             s_world_depth_indices?2:0,TEXBATCH_MAXV,&s_temp_camera_draws[i]);
         if(split<0){camera_index_release(&s_camera_between_indices);return 0;}
+        if(split && c->filler)camera_index_grown(&s_camera_between_indices,&s_temp_camera_draws[i],TEXV);
         s_temp_camera_known[i]=(uint8_t)(split+1);
         any=1;
     }
@@ -1626,6 +1631,18 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
     if (sy<0) { sh+=sy;sy=0; }
     if (sy+sh>height) sh=height-sy;
     if (sh<=0 || count<=0) return;
+    int can_tag=0;
+    if (s_temp_fill) {
+        if (!t || !s_temp_marked) return;
+        for(int i=0;i<count && !can_tag;++i){
+            const float *v=camera_draw_vertex(indexed,vertices,i,TEXV);
+            can_tag=v[19]>1.5f && v[19]<=5.5f && v[23]>-0.9999f && v[23]<0.9999f;
+        }
+        if (!can_tag && !s_temp_restore_tag_seen) {
+            if (s_interp_diag) { ++s_temp_restore_tags_skipped; ++s_temp_restore_depth_skipped; }
+            return;
+        }
+    }
     /* With the shading or the sprite hold on, the scene's depth is that of its opaque fragments, as on the real frames. */
     const int fill=s_temp_marked && s_temp_scene_depth && !s_temp_underlaying && t && c->mode==GL_TRIANGLES && s_temp_part!=2;
     const int fillers=fill && c->filler;
@@ -1680,7 +1697,6 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
          * they leave theirs now: a pass at the far sentinel depth tags those pixels in stencil bit 1, a second writes. The
          * tag stays to the frame's end: of two faces over one pixel the later drawn, whose colour shows, leaves its depth,
          * or none when it has none. */
-        if (!t || !s_temp_marked) return;
         glBindTexture(GL_TEXTURE_2D,s->textures[c->texture]);
         p_glUniform4i(u->twin,c->twin[0],c->twin[1],c->twin[2],c->twin[3]);
         p_glUniform1i(u->mask,c->mask); p_glUniform1i(u->filter,c->filter);
@@ -1693,11 +1709,6 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         p_glUniform4f(u->options,0,0,s->tint,DEPTH_RESTORE_PASS);
         glDepthFunc(GL_LESS); glDepthMask(GL_FALSE);
         glStencilFunc(GL_ALWAYS,2,2); glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
-        int can_tag=0;
-        for(int i=0;i<count && !can_tag;++i){
-            const float *v=camera_draw_vertex(indexed,vertices,i,TEXV);
-            can_tag=v[19]>1.5f && v[19]<=5.5f && v[23]>-0.9999f && v[23]<0.9999f;
-        }
         // DEPTH_RESTORE_PASS clips every vertex outside this predicate.
         if(can_tag){camera_draw_arrays(indexed,GL_TRIANGLES,first,count);s_temp_restore_tag_seen=1;}
         else if(s_interp_diag)++s_temp_restore_tags_skipped;
@@ -1766,7 +1777,12 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glStencilMask(1);
         p_glUniform4f(u->options,0,0,s->tint,0);
     }
+    const CameraIndexDraw *whole=indexed;
+    const int whole_count=count;
+    CameraIndexDraw grown;
     for (int round=fillers;round>=(s_temp_part==1);--round) {  /* its grown copies first, then the batch over them */
+    count=whole_count;
+    indexed=round ? camera_grown_draw(whole,&grown,&count) : whole;
     const int opaque=opaque_depth && !round;
     if (round) {
         p_glUniform4f(u->options,0,0,s->tint,GROWN_COPY_PASS); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE);
@@ -1867,6 +1883,8 @@ static void temporal_submit_faces(const TemporalScene *s,const TemporalCommand *
     }
     if (split_depth) glDepthMask(GL_TRUE);
     }
+    indexed=whole;
+    count=whole_count;
     if (s_temp_part==1 && fillers) {
         glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE); p_glUniform4f(u->options,0,0,s->tint,0);
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glStencilMask(1); s_temp_filling=0;

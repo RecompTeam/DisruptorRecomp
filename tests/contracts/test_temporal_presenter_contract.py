@@ -329,7 +329,7 @@ require(
     and job.index("while (s_match_run && s_match_snapshot == MATCH_SNAPSHOT_PENDING)")
     < job.index("SDL_LockMutex(s_interp_mutex);")
     and "const int valid = submitted && job->generation == s_temp_generation;" in job
-    and "psx_temporal_scene_finish(&s_temp_publication, s_interp_captures, job->capture, valid)" in job
+    and "psx_temporal_scene_finish(&s_temp_publication, s_interp_captures, job->capture, valid && !late)" in job
     and "    temporal_against(scene, w, h, &job.against);\n    job.generation = s_temp_generation;\n" in post
     and post.index("s_temp_held[slot] = 1;")
     < post.index("s_ddgi_matching = scene;")
@@ -432,7 +432,7 @@ require(
 )
 require(
     "if (!native) alpha = temporal_dump_alpha(alpha);" in quad_draw
-    and "if (scene_current && s_interp_valid >= 2 && !native && alpha < 1.0f && (!deadline || SDL_GetPerformanceCounter() < deadline) &&\n"
+    and "if (scene_current && s_interp_valid >= 2 && !native && alpha < 1.0f && (!deadline || psx_live_presentation_optional_on_time(SDL_GetPerformanceCounter(), deadline)) &&\n"
     "            temporal_present(alpha, lx, ly, lw, lh)) {"
     in quad_draw
     and quad_draw.index("s_ddgi_probe_receipt[1].mode = 2;")
@@ -460,15 +460,20 @@ require(
     "live mode keeps the directly presented endpoint and checks the optional deadline again after a retry",
 )
 require(
-    "float shown = interp_draw_quad((float)a, image, native, expires, lx, ly, lw, lh);" in presented
+    "const uint64_t draw_limit = window == UINT64_MAX ? expires : swap_target;" in presented
+    and "float shown = interp_draw_quad((float)a, image, native, draw_limit, lx, ly, lw, lh);" in presented
     and "const double phase = (double)capture + shown;" in presented,
     "the pacing report must take its phase from the alpha that was drawn, not from the alpha asked for",
 )
 require(
     "psx_live_presentation_slot_after_swap(deadline, s_interp_swap_at, period, slack)" in presented
-    and "const uint64_t expires = scheduled ? swap_target + slack : 0;" in presented
+    and "const uint64_t window = psx_live_presentation_window(" in presented
+    and "swap_target + psx_live_presentation_grace(window, period, slack)" in presented
+    and "window > slack" in presented
+    and "psx_live_presentation_fit(&plan, alpha, window, period, slack)" in presented
     and "s_present_clock.known && s_present_clock.interval > 0" in presented
-    and "const uint64_t prepare_deadline = scheduled && expires > cost ? expires - cost : 0;" in presented
+    and "const uint64_t prepare_deadline = scheduled && expires > cost ?" in presented
+    and "window != UINT64_MAX && expires - cost > swap_target ? swap_target : expires - cost" in presented
     and "deadline >= s_interp_start && deadline - s_interp_start < s_interp_duration" in presented
     and "a < 1.0 && ((rt_running() && rt_frames_ahead())" in presented
     and "const int dump_pending = (scheduled || directly_shown) && shown_dump_readback_pending();" in presented

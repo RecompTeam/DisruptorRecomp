@@ -178,6 +178,30 @@ static inline uint64_t psx_live_presentation_swap_target(uint64_t deadline, uint
     return early > earliest ? early : earliest;
 }
 
+/* A high-rate immediate swap can finish a near miss, but must leave the next source interval to the game. */
+static inline uint64_t psx_live_presentation_window(uint64_t period, uint64_t captured, uint64_t duration,
+                                                    uint64_t slot, int immediate) {
+    if (!immediate || !period || !captured || period > duration / 3u || slot < captured) return UINT64_MAX;
+    const uint64_t age = slot - captured;
+    return age < duration ? duration - age : 0;
+}
+
+/* The next slot follows a late swap by a full period. Do not spend the native slot on extra grace. */
+static inline uint64_t psx_live_presentation_grace(uint64_t window, uint64_t period, uint64_t slack) {
+    if (window == UINT64_MAX || window <= period || window - period <= slack) return slack;
+    return window - period < period / 2u ? window - period : period / 2u;
+}
+
+/* Once a pair starts, keep its phases evenly spaced even if later slots are lost. */
+static inline float psx_live_presentation_fit(PsxLivePresentation *plan, float alpha, uint64_t window,
+                                               uint64_t period, uint64_t slack) {
+    if (alpha >= 1.0f || plan->extra != 1 || window == UINT64_MAX || window <= slack || !period) return alpha;
+    const uint64_t slots = 2u + (window - slack - 1u) / period;
+    if (slots >= plan->slots) return alpha;
+    plan->slots = (unsigned)slots;
+    return 1.0f / (float)plan->slots;
+}
+
 static inline int psx_live_presentation_optional_on_time(uint64_t now, uint64_t expires) {
     return expires && now < expires;
 }

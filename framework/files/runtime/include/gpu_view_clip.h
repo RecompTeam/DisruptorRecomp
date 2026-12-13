@@ -93,19 +93,24 @@ static inline int psx_view_split_triangle_reuse(const PsxCameraRay points[3], do
     double upper[3], lower[3], front[3];
     for(int i=0;i<3;++i) { upper[i]=vertical*points[i].z+points[i].y; lower[i]=vertical*points[i].z-points[i].y; }
     for(int i=0;i<3;++i)front[i]=points[i].z-1e-8;
-    int count=psx_view_clip_plane(vertical_poly,3,front,clipped);
-    if(count<=0) return count;
-    count=psx_view_clip_plane(clipped,count,upper,piece);
-    if(count<=0)return count;
-    count=psx_view_clip_plane(piece,count,lower,vertical_poly);
-    if(count<=0) return count;
+    int count=3;
+    const int original = front[0]>=0.0 && front[1]>=0.0 && front[2]>=0.0 &&
+         upper[0]>=0.0 && upper[1]>=0.0 && upper[2]>=0.0 && lower[0]>=0.0 && lower[1]>=0.0 && lower[2]>=0.0;
+    if(!original) {
+        count=psx_view_clip_plane(vertical_poly,3,front,clipped);
+        if(count<=0) return count;
+        count=psx_view_clip_plane(clipped,count,upper,piece);
+        if(count<=0)return count;
+        count=psx_view_clip_plane(piece,count,lower,vertical_poly);
+        if(count<=0) return count;
+    }
     double min_u=half_x+2.0, max_u=-half_x-2.0;
     const double xs[3]={points[0].x,points[1].x,points[2].x}, zs[3]={points[0].z,points[1].z,points[2].z};
     int bounded=1;
     for(int i=0;i<count;++i) {
-        const double z=psx_view_mix(vertical_poly[i],zs);
+        const double z=original ? zs[i] : psx_view_mix(vertical_poly[i],zs);
         if(z<=1e-8){bounded=0;break;}
-        const double u=psx_view_mix(vertical_poly[i],xs)/z;
+        const double u=(original ? xs[i] : psx_view_mix(vertical_poly[i],xs))/z;
         min_u=fmin(min_u,u);max_u=fmax(max_u,u);
     }
     if(bounded) {
@@ -113,15 +118,15 @@ static inline int psx_view_split_triangle_reuse(const PsxCameraRay points[3], do
         min_cell=(int)fmax(min_cell,floor(min_u*grid));
         max_cell=(int)fmin(max_cell,floor(max_u*grid));
     }
-    int used=0;
+    int used=0, prior_fan=0;
     for(int strip=min_cell;strip<=max_cell;++strip) {
         const double left=strip/grid,right=(strip+1)/grid;
         int left_inside=0,right_inside=0;
         double left_distances[PSX_VIEW_POLYGON_MAX],right_distances[PSX_VIEW_POLYGON_MAX];
         for(int i=0;i<3;++i) {lower[i]=points[i].x-left*points[i].z;upper[i]=right*points[i].z-points[i].x;}
         for(int i=0;i<count;++i) {
-            left_distances[i]=psx_view_mix(vertical_poly[i],lower);
-            right_distances[i]=psx_view_mix(vertical_poly[i],upper);
+            left_distances[i]=original ? lower[i] : psx_view_mix(vertical_poly[i],lower);
+            right_distances[i]=original ? upper[i] : psx_view_mix(vertical_poly[i],upper);
             left_inside+=left_distances[i]>=0.0;right_inside+=right_distances[i]>=0.0;
         }
         if(!left_inside||!right_inside) continue;
@@ -134,9 +139,21 @@ static inline int psx_view_split_triangle_reuse(const PsxCameraRay points[3], do
         if(corners<0)return -1;
         if(corners<3) continue;
         const int fan=used;
+        int shared[PSX_VIEW_POLYGON_MAX];
+        if(reuse) for(int i=0;i<corners;++i) {
+            shared[i]=-1;
+            // Only reuse bit-identical weights from this triangle's preceding strip.
+            for(int j=prior_fan;j<fan;j+=j<prior_fan+2?1:3)
+                if(!memcmp(piece+i,output+j,sizeof(*piece))) {shared[i]=j;break;}
+        }
+        prior_fan=fan;
         for(int i=1;i+1<corners;++i) {
             if(used+3>PSX_VIEW_PIECES_MAX) return -1;
-            if(reuse) { reuse[used]=i>1?fan:-1;reuse[used+1]=i>1?used-1:-1;reuse[used+2]=-1; }
+            if(reuse) {
+                reuse[used]=i>1?fan:shared[0];
+                reuse[used+1]=i>1?used-1:shared[i];
+                reuse[used+2]=shared[i+1];
+            }
             output[used++]=piece[0];output[used++]=piece[i];output[used++]=piece[i+1];
         }
     }

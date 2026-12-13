@@ -16,6 +16,8 @@ typedef struct CameraIndexDraw {
     const CameraIndexBuffer *buffer;
     size_t first_index, reverse_index;
     int count;
+    size_t grown_index;
+    int grown_count;
 } CameraIndexDraw;
 
 static CameraIndexBuffer s_camera_game_indices, s_camera_between_indices;
@@ -263,7 +265,7 @@ static int camera_index_append(CameraIndexBuffer *buffer,const float *source,int
     if(!changed)return 0;
     const size_t logical=buffer->index_count-start_index;
     if(logical>INT_MAX)goto fail;
-    *draw=(CameraIndexDraw){buffer,start_index,SIZE_MAX,(int)logical};
+    *draw=(CameraIndexDraw){buffer,start_index,SIZE_MAX,(int)logical,0,0};
     if(reverse_depth && textured && logical>=6u && logical<=(size_t)reverse_limit){
         float front=0.0f,back=0.0f;
         for(int corner=0;corner<3;++corner){
@@ -283,6 +285,32 @@ static int camera_index_append(CameraIndexBuffer *buffer,const float *source,int
 fail:
     buffer->vertex_count=start_vertex;buffer->index_count=start_index;*draw=(CameraIndexDraw){0};
     return -1;
+}
+
+/* Both marked shaders clip all three ordinary corners during the grown-copy pass. Preserve mixed triangles. */
+static void camera_index_grown(CameraIndexBuffer *buffer, CameraIndexDraw *draw, int stride) {
+    if (draw->count < 96 || !camera_index_room(buffer, 0, (size_t)draw->count, stride)) return;
+    draw->grown_index = buffer->index_count;
+    const uint32_t *source = buffer->indices + draw->first_index;
+    const float *flags = buffer->storage.vertices + 19;
+    for (int first = 0; first < draw->count; first += 3) {
+        const uint32_t *face = source + first;
+        if (flags[(size_t)face[0]*stride] > 5.5f || flags[(size_t)face[1]*stride] > 5.5f ||
+            flags[(size_t)face[2]*stride] > 5.5f) {
+            memcpy(buffer->indices + buffer->index_count, face, 3*sizeof(*face));
+            buffer->index_count += 3;
+        }
+    }
+    draw->grown_count = (int)(buffer->index_count - draw->grown_index);
+}
+
+static const CameraIndexDraw *camera_grown_draw(const CameraIndexDraw *draw, CameraIndexDraw *range, int *count) {
+    if (!draw || !draw->grown_index || draw->count != *count) return draw;
+    *range = *draw;
+    range->first_index = draw->grown_index;
+    range->reverse_index = SIZE_MAX;
+    *count = range->count = draw->grown_count;
+    return range;
 }
 
 /* One GL buffer contains the compact float vertices followed by the ordered uint32 indices. */
@@ -347,7 +375,8 @@ static int camera_aux_triangle(CameraBatchBuffer *buffer,int *count,const float 
     PsxCameraRay turned[3];
     for(int i=0;i<3;++i)turned[i]=psx_camera_turn(lens,camera[i]);
     PsxViewCorner pieces[PSX_VIEW_PIECES_MAX];
-    int produced=psx_view_split_triangle(turned,half_x,half_y,pieces);
+    int reuse[PSX_VIEW_PIECES_MAX];
+    int produced=psx_view_split_triangle_reuse(turned,half_x,half_y,pieces,reuse);
     if(produced<0){
         double cell=0.0;
         for(int i=0;i<3;++i){
@@ -363,6 +392,11 @@ static int camera_aux_triangle(CameraBatchBuffer *buffer,int *count,const float 
     if(!camera_batch_room(buffer,(size_t)(*count+produced)*stride))return 0;
     for(int i=0;i<produced;++i){
         float *vertex=buffer->vertices+(size_t)*count*stride;
+        if (reuse[i]>=0) {
+            memcpy(vertex,vertex-(size_t)(i-reuse[i])*stride,(size_t)stride*sizeof(float));
+            ++*count;
+            continue;
+        }
         for(int j=0;j<flat_from;++j)vertex[j]=(float)camera_batch_value(triangle,stride,j,pieces[i]);
         if(flat_from<stride)memcpy(vertex+flat_from,triangle+flat_from,(size_t)(stride-flat_from)*sizeof(float));
         ++*count;

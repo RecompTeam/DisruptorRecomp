@@ -464,11 +464,12 @@ static const char *DDGI_FLAT_FS =
     "  frag=0.0; for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x){\n"
     "    if(x==0 && y==0) continue; ivec2 q=clamp(at+ivec2(x,y),ivec2(0),most);\n"
     "    if(any(notEqual(light,texelFetch(u_lamps,q,0))) || (u_has_air!=0 && any(notEqual(air,texelFetch(u_air,q,0))))) return; }\n"
-    "  frag=1.0; }\n";
+    "  bool neutral=all(equal(light,vec4(0.,0.,0.,1.))) && all(equal(air,vec4(0.)));\n"
+    "  frag=neutral?1.0:0.75; }\n";
 
 /* The shading's mix with the lamps': SSAO_MIX_FS, then the casters' shadow and the added light from the lamp pass. */
 static const char *DDGI_MIX_FS =
-    "#version 330\n" DDGI_GLSL_COMMON DDGI_GLSL_APPLY
+    "#version 330\n" SSAO_GATHER_GLSL DDGI_GLSL_COMMON DDGI_GLSL_APPLY
     "in vec2 v_uv; out vec4 frag;\n"
     "uniform sampler2D u_shade, u_lamps, u_lamp_geo, u_lamp_air;\n"
     "uniform sampler2D u_flat_mask; uniform int u_flat_valid;\n"
@@ -501,7 +502,9 @@ static const char *DDGI_MIX_FS =
     "  vec2 place = (uv - u_uv_rect.xy)/span*size - 0.5; ivec2 base = ivec2(floor(place + 0.5));\n"
     "  ivec2 most = ivec2(size)-1;\n"
     "  ivec2 centre=clamp(base,ivec2(0),most);\n"
-    "  if(u_flat_valid!=0 && texelFetch(u_flat_mask,centre,0).r>0.5){\n"
+    "  float flatness=u_flat_valid!=0 ? texelFetch(u_flat_mask,centre,0).r : 0.0;\n"
+    "  if(flatness>0.9){sky_air=vec4(0.0);return vec4(0.0,0.0,0.0,1.0);}\n"
+    "  if(flatness>0.5){\n"
     "    sky_air=u_lit.w>0.5 ? texelFetch(u_lamp_air,centre,0) : vec4(0.0); return texelFetch(u_lamps,centre,0); }\n"
     "  if (u_flat_valid==0 && neutral_lamp(centre)) {\n"
     "    bool clear = true;\n"

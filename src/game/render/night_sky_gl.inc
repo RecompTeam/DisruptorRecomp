@@ -15,12 +15,23 @@ extern const size_t disruptor_sky_chemical_factory_size;
 extern const unsigned char disruptor_sky_triton_night[];
 extern const size_t disruptor_sky_triton_night_size;
 
+enum { NIGHT_BLOCK_VERTICES = 3 * 16 };
+typedef struct {
+    double centre[3], radius[3];
+} NightBlock;
+
 typedef struct {
     GLuint program, texture, vao;
     GLuint geometry, buffer, mesh_vao;
     GLuint aux_vao, aux_window_vao, aux_vbo, aux_window_vbo;
     CameraBatchBuffer aux;
     NightTerrainCache terrain;
+    NightBlock *blocks;
+    int block_area, block_count;
+    int projected_area, projected_count, projected_solid;
+    float projected_eye[3], projected_yaw;
+    double projected_x, projected_y;
+    PsxCameraProjection projected_lens;
     GLint transform, projection, geometry_lens;
     float outdoor_exposure;
     GLint frame, heading, focal_y, fog, surface, sky_eye, sky_projection, smoke, lens, lens_focal;
@@ -39,6 +50,7 @@ typedef enum { NIGHT_TERRAIN, SKY_CHEMICAL, SKY_ROOFTOPS } NightSky;
 static NightRenderer s_night_game, s_night_between, s_chemical_game, s_chemical_between, s_rooftops_game, s_rooftops_between;
 
 static void night_forget(NightRenderer *night) {
+    free(night->blocks);
     free(night->terrain.source);
     camera_batch_release(&night->aux);
     memset(night,0,sizeof *night);
@@ -121,12 +133,60 @@ static int night_window_mesh(NightRenderer *night,const float eye[3],float yaw,P
     return count;
 }
 
+/* Keep source order, including translucent portals. Bounds belong to the immutable area, never to its camera. */
+static const NightBlock *night_terrain_blocks(NightRenderer *night) {
+    const NightTerrainCache *mesh = &night->terrain;
+    if (night->block_area == mesh->area && night->block_count == mesh->count) return night->blocks;
+    const int count = 1 + (mesh->count - 1) / NIGHT_BLOCK_VERTICES;
+    NightBlock *blocks = (NightBlock *)realloc(night->blocks, (size_t)count * sizeof(*blocks));
+    if (!blocks) return NULL;
+    night->blocks = blocks;
+    for (int i = 0; i < count; ++i) {
+        const int first = i * NIGHT_BLOCK_VERTICES;
+        for (int axis = 0; axis < 3; ++axis) {
+            double lo = mesh->source[first].position[axis], hi = lo;
+            for (int j = 1; j < NIGHT_BLOCK_VERTICES && j < mesh->count - first; ++j) {
+                const double value = mesh->source[first+j].position[axis];
+                if (value < lo) lo = value;
+                if (value > hi) hi = value;
+            }
+            blocks[i].centre[axis] = (lo + hi) * 0.5;
+            blocks[i].radius[axis] = (hi - lo) * 0.5;
+        }
+    }
+    night->block_area = mesh->area;
+    night->block_count = mesh->count;
+    return blocks;
+}
+
+static int night_block_hidden(const NightBlock *block, const float eye[3], double sine, double cosine,
+                              PsxCameraProjection lens, double half_x, double half_y) {
+    const double x = block->centre[0] - eye[0], z = block->centre[2] - eye[2];
+    const PsxCameraRay centre = psx_camera_turn(lens, (PsxCameraRay){
+        x*sine-z*cosine, eye[1]-block->centre[1], x*cosine+z*sine});
+    const double rx = block->radius[0]*fabs(sine) + block->radius[2]*fabs(cosine);
+    const double rz = block->radius[0]*fabs(cosine) + block->radius[2]*fabs(sine);
+    const double ry = block->radius[1]*fabs(lens.cosine) + rz*fabs(lens.sine);
+    const double far_z = centre.z + rz*fabs(lens.cosine) + block->radius[1]*fabs(lens.sine);
+    /* Two extra strips enclose the splitter's rounded limits. Leave a world unit at every boundary. */
+    return far_z < -1.0 || fabs(centre.x) > rx + 1.0 + fmax(0.0,far_z)*(half_x+2.0/PSX_CAMERA_STRIPS_PER_UNIT) ||
+           fabs(centre.y) > ry + 1.0 + fmax(0.0,far_z)*(half_y+0.02);
+}
+
 static int night_terrain_mesh(NightRenderer *night,const float eye[3],float yaw,PsxCameraProjection lens,double half_x,double half_y,int *solid) {
     const NightTerrainCache *mesh = &night->terrain;
     if(!night_terrain_source_ready(mesh) || mesh->count%3 || mesh->solid_count%3)return -1;
     const float sine=sinf(yaw),cosine=cosf(yaw);
+    const double cells = half_x * PSX_CAMERA_STRIPS_PER_UNIT;
+    const NightBlock *blocks = floor(cells) - floor(-cells) + 3 <= PSX_VIEW_STRIP_MAX ?
+        night_terrain_blocks(night) : NULL;
     int count=0;*solid=0;
     for(int first=0;first<mesh->count;first+=3){
+        if (blocks && first % NIGHT_BLOCK_VERTICES == 0 &&
+            night_block_hidden(&blocks[first / NIGHT_BLOCK_VERTICES], eye, sine, cosine, lens, half_x, half_y)) {
+            first += NIGHT_BLOCK_VERTICES - 3;
+            continue;
+        }
         float triangle[3*9];PsxCameraRay points[3];
         for(int i=0;i<3;++i){
             const PsxNightVertex *v=&mesh->source[first+i];
@@ -162,8 +222,25 @@ static int night_prepare_terrain_frame(NightRenderer *night, const float eye[3],
         if (frame->window_count < 0 || (frame->window_count && !night_aux_bind(night, frame->window_count, 3, 0))) return 0;
     }
     if (needs_terrain) {
+        /* Only the window buffer can change between uses of this terrain VAO. */
+        if (night->projected_area == night->terrain.area && night->projected_area > 0 &&
+            !memcmp(eye, night->projected_eye, sizeof night->projected_eye) && yaw == night->projected_yaw &&
+            half_x == night->projected_x && half_y == night->projected_y && !memcmp(&lens, &night->projected_lens, sizeof lens)) {
+            frame->terrain_count = night->projected_count;
+            frame->solid_count = night->projected_solid;
+            return 1;
+        }
+        night->projected_area = 0;
         frame->terrain_count = night_terrain_mesh(night, eye, yaw, lens, half_x, half_y, &frame->solid_count);
         if (frame->terrain_count < 0 || (frame->terrain_count && !night_aux_bind(night, frame->terrain_count, 9, 2))) return 0;
+        night->projected_area = night->terrain.area;
+        night->projected_count = frame->terrain_count;
+        night->projected_solid = frame->solid_count;
+        memcpy(night->projected_eye, eye, sizeof night->projected_eye);
+        night->projected_yaw = yaw;
+        night->projected_x = half_x;
+        night->projected_y = half_y;
+        night->projected_lens = lens;
     }
     return 1;
 }

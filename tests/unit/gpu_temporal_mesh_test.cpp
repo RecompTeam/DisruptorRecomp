@@ -503,7 +503,7 @@ void stationary_camera_keeps_exact_pixels() {
     from.resize(moving.current.size());
     const int turn_motion = gpu_temporal_mesh_prepare_scene_with_pose(
         moving.previous.data(), moving.faces(), moving.current.data(), moving.faces(),
-        moving.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 0, 1.0f, nullptr, nullptr, nullptr);
+        moving.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 0, 1.0f, nullptr, nullptr, nullptr, nullptr);
     expect(!camera.stationary && camera.inliers > 0 && turn_motion>0,
            "a real subpixel turn is not rounded without an authoritative stationary pose");
 
@@ -523,7 +523,7 @@ void stationary_camera_keeps_exact_pixels() {
     camera = {};
     const int actor_motion = gpu_temporal_mesh_prepare_scene_with_pose(
         actor.previous.data(), static_cast<int>(actor.previous.size()), actor.current.data(), actor.faces(),
-        actor.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 1, 1.0f/2048.0f, nullptr, nullptr, nullptr);
+        actor.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr, &camera, nullptr, nullptr, 1, 1.0f/2048.0f, nullptr, nullptr, nullptr, nullptr);
     expect(camera.stationary && actor_motion > 0, "a fixed camera does not suppress real moving geometry");
 }
 
@@ -563,14 +563,14 @@ void measured_camera_pose_can_replace_the_fit() {
     camera = {};
     gpu_temporal_mesh_prepare_scene_with_pose(scene.previous.data(),static_cast<int>(scene.previous.size()),
         scene.current.data(),scene.faces(),scene.matches.data(),from.data(),&stats,nullptr,nullptr,nullptr,&camera,
-        nullptr,nullptr,0,0.0f,&before,&now,nullptr);
+        nullptr,nullptr,0,0.0f,&before,&now,nullptr, nullptr);
     expect(camera.pose_exact && stats.camera_pose == 2 && scene.worst_error(0,scene.faces(),from) < 0.01,
            "validated source-pose geometry uses the analytic camera rather than the search");
     before.centre_y += 20;
     camera = {};
     gpu_temporal_mesh_prepare_scene_with_pose(scene.previous.data(),static_cast<int>(scene.previous.size()),
         scene.current.data(),scene.faces(),scene.matches.data(),from.data(),&stats,nullptr,nullptr,nullptr,&camera,
-        nullptr,nullptr,0,0.0f,&before,&now,nullptr);
+        nullptr,nullptr,0,0.0f,&before,&now,nullptr, nullptr);
     expect(!camera.pose_exact && !camera.pose_seed && camera.inliers > 0,
            "an incompatible retained pose falls back to the ordinary camera fit");
 }
@@ -599,6 +599,15 @@ void model_shape_locates_a_face_without_screen_matches() {
     bool exact = twins == count && !memcmp(estimated, shift, sizeof shift);
     for (int face = 0; face < count; ++face)
         exact = exact && pairs[face] == face && trusted[face] == 1;
+    GpuTemporalBuffer scratch{};
+    int confirmed[count];
+    for (int i = 0; i < count; ++i) confirmed[i] = i < count / 2 ? i : -1;
+    int seeded[3]{};
+    const int total = gpu_temporal_mesh_pairs_with_storage(old, count, now, count, matches, pairs, trusted,
+                                                          seeded, nullptr, &scratch, confirmed);
+    expect(total == count && !memcmp(seeded, shift, sizeof shift) && pairs[count - 1] == count - 1,
+           "half the faces fix the shift, but the winning pass must still claim and count every other twin");
+    free(scratch.data);
     expect(exact, "unique ordered model shapes establish an exact translation even with identical materials and no screen matches");
 }
 
@@ -684,10 +693,32 @@ void exact_world_pair_survives_a_different_local_origin() {
     GpuTemporalCamera camera{};
     gpu_temporal_mesh_prepare_scene_with_pose(scene.previous.data(), static_cast<int>(scene.previous.size()),
         scene.current.data(), scene.faces(), scene.matches.data(), from.data(), &stats, nullptr, nullptr, nullptr,
-        &camera, nullptr, nullptr, 0, 0.0f, nullptr, nullptr, source.data());
+        &camera, nullptr, nullptr, 0, 0.0f, nullptr, nullptr, source.data(), nullptr);
     expect(stats.camera_inliers >= GPU_TEMPORAL_CAMERA_MIN_INLIERS && from[exact].q[0] == 0.75f &&
                scene.worst_error(exact, exact + 1, from) < 0.02 && from[incoming].q[0] != 0.75f,
            "the complete matcher preserves the exact world face and its own prior attributes");
+    GpuTemporalCachedIndex prev_cache{}, curr_cache{};
+    const int previous_count = static_cast<int>(scene.previous.size());
+    const unsigned buckets = gpu_temporal_match_buckets(previous_count, scene.faces());
+    const GpuTemporalMeshIndices indices = {
+        gpu_temporal_scene_index(&prev_cache, scene.previous.data(), previous_count, buckets),
+        gpu_temporal_scene_index(&curr_cache, scene.current.data(), scene.faces(), buckets)};
+    std::vector<GpuTemporalTriangle> indexed(from.size());
+    GpuTemporalCamera indexed_camera{};
+    gpu_temporal_mesh_prepare_scene_with_pose(scene.previous.data(), previous_count, scene.current.data(), scene.faces(),
+        scene.matches.data(), indexed.data(), &stats, nullptr, nullptr, nullptr, &indexed_camera, nullptr, nullptr,
+        0, 0.0f, nullptr, nullptr, source.data(), &indices);
+    bool identical = true;
+    for (size_t face = 0; face < from.size(); ++face) {
+        const auto &a = from[face], &b = indexed[face];
+        for (int vertex = 0; vertex < 3; ++vertex)
+            identical &= a.x[vertex] == b.x[vertex] && a.y[vertex] == b.y[vertex] && a.w[vertex] == b.w[vertex] &&
+                         a.depth[vertex] == b.depth[vertex] && a.q[vertex] == b.q[vertex];
+    }
+    expect(camera.inliers == indexed_camera.inliers && identical,
+           "reusing the scene indices preserves every projected face and the same camera consensus");
+    free(prev_cache.storage.data);
+    free(curr_cache.storage.data);
 }
 
 void twins_move_the_static_world() {
