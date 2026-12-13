@@ -22,8 +22,10 @@
 #include "psx_netplay.h"
 #include "spu.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 
 namespace {
 
@@ -57,7 +59,7 @@ struct MovieWatch {
     uint32_t movie = 0u, vblank = 0u, frame = 0u, frame_since = 0u;
     uint32_t keyed_frame = 0u, next_note = 0u, address = 0u;
     uint16_t pitch = 0u;
-    double bytes = 0.0;
+    double bytes = 0.0, bytes_at_frame = 0.0;
 };
 
 constexpr uint32_t kMostWatchGap = 30u;   /* VBlanks the watch may miss before what it counted is lost */
@@ -67,14 +69,30 @@ MovieWatch g_watch;
 
 double bytes_a_second(uint16_t pitch) { return pitch / 4096.0 * 44100.0 * kBytesPerSample; }
 
+// Both PAL discs use two STR layouts. These frames occupy seven sectors instead of six.
+uint32_t pal_extra_sectors(uint32_t movie, uint32_t frame) {
+    constexpr uint16_t first[] = {146, 292, 438, 583, 729, 875, 1020, 1166, 1312, 1458, 1603, 1749, 1895,
+                                  2040, 2186, 2332, 2477, 2623, 2769, 2914, 3060, 3206, 3351, 3497, 3643};
+    constexpr uint16_t second[] = {167, 333, 500, 666, 833, 999, 1166, 1332, 1499, 1665, 1832,
+                                   1998, 2165, 2331, 2498, 2664, 2831, 2997, 3164, 3330, 3497};
+    if (movie == 0 || movie == 3 || movie == 6 || movie == 8 || movie == 10 || movie == 11 || movie == 13)
+        return static_cast<uint32_t>(std::upper_bound(first, std::end(first), frame) - first);
+    return static_cast<uint32_t>(std::upper_bound(second, std::end(second), frame) - second);
+}
+
 disruptor::diagnostics::MovieMoment movie_moment(uint32_t frame) {
     disruptor::diagnostics::MovieMoment moment;
     moment.movie = g_watch.movie;
     moment.frame = frame;
     moment.pitch = g_watch.pitch;
     moment.pictures_a_second = disruptor_language_disc_sound_start(g_watch.movie) > 0 ? 25 : 30;
-    moment.sound_seconds = g_watch.pitch ? g_watch.bytes / bytes_a_second(g_watch.pitch) : 0.0;
-    moment.picture_seconds = static_cast<double>(frame - g_watch.keyed_frame) / moment.pictures_a_second;
+    moment.sound_seconds = g_watch.pitch ? g_watch.bytes_at_frame / bytes_a_second(g_watch.pitch) : 0.0;
+    moment.picture_seconds = (double(frame) - g_watch.keyed_frame) / moment.pictures_a_second;
+    if (moment.pictures_a_second == 25) {
+        constexpr double kSectorsPerSecond = 150.0;
+        moment.picture_seconds += (double(pal_extra_sectors(g_watch.movie, frame)) -
+                                   pal_extra_sectors(g_watch.movie, g_watch.keyed_frame)) / kSectorsPerSecond;
+    }
     moment.leaving_ms = disruptor_diagnostics_sound_leaving_ms();
     return moment;
 }
@@ -130,6 +148,7 @@ void watch_movie() {
         g_watch.address = voice.cur_addr;
         const uint32_t origin = static_cast<uint32_t>(voice.start_lo) * 8u;
         g_watch.bytes = voice.cur_addr >= origin ? static_cast<double>(voice.cur_addr - origin) : 0.0;
+        g_watch.bytes_at_frame = g_watch.bytes;
         g_watch.next_note = vblank + kNoteVBlanks;
         disruptor_diagnostics_note("movie %u sound begins at frame %u, pitch 0x%X, %.0f ms of it already played", g_watch.movie, frame,
                                    voice.pitch, voice.pitch ? 1000.0 * g_watch.bytes / bytes_a_second(voice.pitch) : 0.0);
@@ -141,6 +160,9 @@ void watch_movie() {
     const double step = static_cast<double>(voice.cur_addr) - static_cast<double>(g_watch.address);
     g_watch.bytes += step >= 0.0 && step <= 2.0 * expected + 64.0 ? step : expected;
     g_watch.address = voice.cur_addr;
+    // The last picture can stay on screen while the voice continues through the end timeout.
+    if (vblank != g_watch.frame_since) return;
+    g_watch.bytes_at_frame = g_watch.bytes;
     if (vblank - g_watch.next_note < 0x80000000u) {
         g_watch.next_note = vblank + kNoteVBlanks;
         disruptor_diagnostics_note("%s", disruptor::diagnostics::movie_line(movie_moment(frame)).c_str());

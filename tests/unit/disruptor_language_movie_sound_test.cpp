@@ -161,6 +161,10 @@ void play_movie(std::uint32_t first_vblank, std::uint32_t vblanks, std::uint32_t
 }
 
 void test_movie_log() {
+    expect(pal_extra_sectors(3, 145) == 0 && pal_extra_sectors(3, 146) == 1 && pal_extra_sectors(3, 3049) == 20,
+           "the French MOVIE3 clock includes 20 extra sectors by frame 3049");
+    expect(pal_extra_sectors(4, 146) == 0 && pal_extra_sectors(4, 167) == 1,
+           "MOVIE4 uses the other PAL sector cadence");
     g_notes.clear();
     g_detailed = 0;
     play_movie(5000u, 200u);
@@ -188,10 +192,13 @@ void test_movie_log() {
     expect(lines == 4, "a line a second while the sound plays");
     expect(worst < 0.05, "a movie in step reads as in step, across the ring's loop");
     const std::uint32_t last_frame = 2u + 299u * 25u / 60u;
+    const double last_sound = movie_moment(last_frame).sound_seconds;
     for (std::uint32_t v = 1; v <= 62u; ++v) {
         g_words[kVBlanksAt] = 6299u + v;
+        g_voice.cur_addr += 210;
         after_vsync(kElsewhere, 0xFFFFFFFFu, last_frame, 1);
     }
+    expect(movie_moment(last_frame).sound_seconds == last_sound, "the end timeout does not add a second of apparent drift");
     expect(noted("movie 3 ended at frame " + std::to_string(last_frame) + ", sound minus picture"), "a frame number still for a second ends it");
 
     g_notes.clear();
