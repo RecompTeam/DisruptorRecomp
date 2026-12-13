@@ -127,6 +127,9 @@ void default_layout(CPUState *cpu) {
 void menu_entry(CPUState *cpu, uint32_t) {
     g_shown.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
     default_layout(cpu);
+    if (!psx_netplay_active() && !g_ls_mode && !g_ls_replay_active &&
+        disruptor::capsule::title_back_sound(disruptor::menu::take_back_sound(disruptor::menu::ReturnTo::title)))
+        psx_mod_call_guest(cpu, 0x80012A0Cu, 0x8001C464u, 1u, 0, 0, 0);
     point();
     const uint32_t cursor = psx_mod_read_word(menu_exit::kCursor);
     const menu_exit::Handed hand = menu_exit::handed(cursor, cpu->gpr[menu_exit::kButtons]);

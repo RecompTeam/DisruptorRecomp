@@ -2,6 +2,8 @@
 #include "game/input/menu_rows.h"
 #include "game/session/main_menu_exit.h"
 #include "game/session/menu_mouse.h"
+#include "game/session/capsule.h"
+#include "game/ui/options_hint.h"
 #include "game/session/state_screen.h"
 #include "game/language/language.h"
 
@@ -26,6 +28,11 @@
 extern "C" {
 int g_ls_mode = 0;
 int g_ls_replay_active = 0;
+}
+
+namespace disruptor::capsule {
+std::optional<PauseTick> replay_pause() { return {}; }
+MenuSound pause_sound(PauseTick tick) { return tick.sound; }
 }
 
 namespace {
@@ -135,7 +142,7 @@ int psx_mod_register_function_entry_plugin(const char *, uint32_t address, PSXMo
 uint32_t psx_mod_read_word(uint32_t address) { return g_words[address]; }
 uint32_t psx_mod_call_guest(CPUState *cpu, uint32_t function, uint32_t resume, uint32_t cue, uint32_t, uint32_t, uint32_t) {
     expect(cpu && function == 0x80012A0Cu && ((cue == 27u && resume == 0x800395B4u) ||
-           (cue == 28u && resume == 0x80039730u)), "use the game's pause sounds and return sites");
+           (cue == 28u && resume == 0x80039730u) || (cue == 29u && resume == 0x80039718u)), "use the game's pause sounds and return sites");
     g_cues.push_back(cue);
     return 0;
 }
@@ -610,6 +617,12 @@ void test_pause_row(bool replaying) {
     expect(g_words[kPadBefore] == kChoice && g_pause_opens == (replaying ? 0 : 1), "a choice on it opens the screen, the game never sees it");
     expect(g_pause_panel_hidden == !replaying, "only an accepted pause browser request hides the panel");
     expect(g_cues == std::vector<uint32_t>{27u}, "a pending request does not yet sound");
+    g_words[kPadNow] = 0;
+    disruptor::menu::back_sound.store(disruptor::menu::ReturnTo::pause);
+    tick();
+    tick();
+    expect(g_cues == std::vector<uint32_t>{27u, 29u}, "one return cue even if the player leaves the cursor still");
+    g_words[kPadNow] = kChoice;
     if (!replaying) {
         g_cues.clear();
         g_words[kPadBefore] = 0u;

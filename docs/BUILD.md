@@ -318,9 +318,10 @@ full-size picture of the screen as `mark_000.ppm` and on, listed in
 `marks.csv` with the number of the shown picture it was read from. MARK shows
 for a second once the picture is kept.
 
-The capsule also keeps every picture that reached the screen in
+The first four input ticks warm up the renderer and its interpolation history.
+The capsule logs subsequent presentations in
 `presented.csv`: the game frame it showed, named by the VBlank the game
-presented it in, its place between that frame and the one before when it is
+presented it in, the previous game frame and the position between them for
 an in-between picture, the window's size, and the microseconds since the
 recording began at which it was ready, right before its swap. Each frame of `input.bin` holds
 the part of a game step smooth aim turned the picture by.
@@ -330,27 +331,29 @@ python tools/replay_capsule.py capsules/1791553413 --pictures out
 ```
 
 This plays the capsule back without a window or sound, writes each frame as a
-PNG and exits with 0 when the replay stayed in step with the recording. A
-replay is the same run every time. It is not the recorded run bit for bit: a
-loaded state takes its interrupts a few instructions apart, so some frames
-differ from the recording in a few bytes of the game's memory, from one in ten
-to seven in ten in the runs measured. A replay counts as in step when it has the
-recording's memory at some frame of its last 60. It also prints how many
-frames matched and the longest run that did not.
+PNG and exits with 0 when the replay stayed in step with the recording.
+This compatibility check accepts a matching RAM digest in the last 60
+recorded frames. Add `--exact` to require a match at every recorded tick.
+This uses a temporary profile with the recorded settings and a hidden graphics
+window. It needs a working display driver.
+The log reports mismatches separately from presentation failures.
 
 `--pose out.csv` writes the camera's place and heading at every frame. With
 a window, `PSX_DISRUPTOR_CAPSULE_AS_SHOWN=1` makes the replay present exactly
 the pictures of `presented.csv` instead of its own: each in-between picture
 between the same two game frames at the same place, which the game waits
 for. `PSX_GL_SHOWN_DUMP` then writes them with their number in the list.
+A missed picture at either end also fails the presentation check. Older
+recordings can start between two frames when only the later one is available.
 
 A capsule holds the pad buttons, the heading the mouse wrote and the part of a
 step it turned the picture by, direct weapon selections and the pitch of
-the vertical look. It does not hold analog sticks, cheats or anything changed
-in the settings menu while it was recorded. It plays in the build that made
-it and with the settings it was made with, and it is not recorded in a network
-game. The pictures are of the software frame, which a wide aspect squashes:
-the stretched and in-between frames need a window.
+the vertical look. Version 7 records analog movement, God mode, pause sound
+cues, the Options hint and the selected save slot. Slot playback is read-only.
+Thumbnails, save descriptions and changes in the settings window are outside
+the recording. Use the original build and settings for comparisons.
+Recording is disabled in network games. The software frame is stored before
+the widescreen stretch. A window is required for stretched and in-between frames.
 
 `capsule.toml` states the aspect the game was shown at when the recording
 began, which with adaptive view is the window's. A replay shows that aspect

@@ -21,6 +21,7 @@ typedef struct {
     uint16_t width, height;
     uint8_t kind;      /* 0 a game frame's own swap, 1 the in-between presenter's */
     uint64_t micros;   /* the host's time since the log began, right before its swap */
+    uint32_t previous_plus_one; /* zero for legacy scripts that only recorded the later frame */
 } PsxShownPicture;
 
 typedef struct {
@@ -218,7 +219,8 @@ static inline uint64_t psx_shown_micros(uint64_t now, uint64_t began, uint64_t f
     return frequency != 0u && now > began ? (now - began) / frequency * 1000000u + (now - began) % frequency * 1000000u / frequency : 0u;
 }
 
-static inline uint32_t psx_shown_log_add(PsxShownLog *log, uint32_t frame, int kind, float alpha, int width, int height, uint64_t micros) {
+static inline uint32_t psx_shown_log_add(PsxShownLog *log, uint32_t frame, int kind, float alpha, int width, int height, uint64_t micros,
+                                         uint32_t previous) {
     const uint32_t sequence = log->sequence++;
     if (log->head - log->tail >= PSX_SHOWN_LOG_SIZE) {
         log->lost++;
@@ -232,6 +234,7 @@ static inline uint32_t psx_shown_log_add(PsxShownLog *log, uint32_t frame, int k
     picture->height = (uint16_t)(height > 0 && height < 65536 ? height : 0);
     picture->kind = (uint8_t)(kind ? 1 : 0);
     picture->micros = micros;
+    picture->previous_plus_one = 1u + (kind && alpha < 1.0f ? previous : frame);
     log->head++;
     return sequence;
 }
@@ -259,13 +262,14 @@ static inline void psx_shown_script_missed(PsxShownScript *s) {
 }
 
 /* An endpoint needs one held frame. A picture between frames needs both. */
-static inline int psx_shown_script_step(PsxShownScript *s, uint32_t frame, int held, float *alpha) {
+static inline int psx_shown_script_step(PsxShownScript *s, uint32_t frame, uint32_t previous, int held, float *alpha) {
     while (s->next < s->count) {
         if (!held) return PSX_SHOWN_WAIT;
         const PsxShownPicture *picture = &s->pictures[s->next];
         if (picture->frame > frame) return PSX_SHOWN_WAIT;
         const float place = picture->kind ? picture->alpha : 1.0f;
-        if (picture->frame < frame || (place < 1.0f && held < 2)) {
+        const int wrong_pair = picture->previous_plus_one && previous != picture->previous_plus_one - 1u;
+        if (picture->frame < frame || (place < 1.0f && (held < 2 || wrong_pair))) {
             psx_shown_script_missed(s);
             continue;
         }

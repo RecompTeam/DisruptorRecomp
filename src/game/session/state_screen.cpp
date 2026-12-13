@@ -8,6 +8,7 @@
 #include "game/input/menu_rows.h"
 #include "game/language/language.h"
 #include "game/session/capsule.h"
+#include "game/ui/options_hint.h"
 #include "mod_plugins.h"
 #include "psx_memory.h"
 #include "savestate.h"
@@ -206,7 +207,7 @@ void pause_draw_entry(CPUState *cpu, uint32_t) {
     const bool paused = psx_mod_read_byte(menu_rows::kPauseState) == menu_rows::kPaused;
     if (!paused || psx_mod_read_word(menu_rows::kPauseAsks) != 0u)
         publish_pause_row({});
-    if (g_hiding.load() || (paused && pause_panel_hidden())) psx_mod_finish_function(cpu);
+    if (capsule::hide_pause(g_hiding.load() || (paused && pause_panel_hidden()))) psx_mod_finish_function(cpu);
 }
 
 PSX_MOD_CONSTRUCTOR(register_disruptor_state_screen) {
@@ -516,6 +517,8 @@ extern "C" void disruptor_state_screen_frame(void) {
 }
 
 extern "C" void disruptor_state_screen_loaded(void) {
+    disruptor::menu::back_sound.store(disruptor::menu::ReturnTo::none);
+    disruptor::capsule::note_slots({});
     using screen::Snap;
     {
         /* The screens the game showed before the load are gone at once, not when their last draw grows old. */

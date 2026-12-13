@@ -23,6 +23,7 @@
 #include "game/movies/runtime.h"
 #include "game/frame/frame_rate.h"
 #include "game/session/capsule.h"
+#include "game/session/main_menu_exit.h"
 #include "game/session/diagnostics.h"
 #include "game/session/intro_skip.h"
 #if DISRUPTOR_DEV_TOOLS

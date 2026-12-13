@@ -117,6 +117,7 @@ void open(Ui &ui, browser::Place place, uint64_t generation = 0) {
 }
 
 void close(Ui &ui) {
+    capsule::note_slots({});
     if (ui.model.place == browser::Place::pause) screen::release_pause_panel(ui.pause_generation);
     ui.phase = Phase::closing;
     ui.closing = Clock::now();
@@ -195,7 +196,11 @@ void act(Ui &ui, browser::Outcome outcome) {
         ui.leaving = true;
         close(ui);
         break;
-    case browser::Do::close: close(ui); break;
+    case browser::Do::close:
+        if (ui.model.place == browser::Place::pause && screen::pause_browser_generation() == ui.pause_generation)
+            back_sound.store(ReturnTo::pause);
+        close(ui);
+        break;
     case browser::Do::nothing: break;
     }
 }
@@ -693,7 +698,8 @@ void draw_pause_cards(ImDrawList *draw, Ui &ui, const screen::Font &font, const 
         const auto &picture = shape.pictures[static_cast<size_t>(slot)];
         const screen::Card &data = ui.cards[static_cast<size_t>(slot)];
         const bool chosen = ui.model.cursor == slot;
-        const auto lines = card_lines(data, slot, language);
+        const auto lines = data.present && !ui.pause_generation
+            ? std::array<std::string, 3>{browser::key_of(slot), {}, {}} : card_lines(data, slot, language);
         const ImVec2 first(card.x, card.y), last(card.x + card.w, card.y + card.h);
         draw->AddRectFilled(first, last, data.present ? IM_COL32(16, 18, 17, 235) : IM_COL32(21, 25, 26, 105));
         if (data.present) {
@@ -888,6 +894,7 @@ bool state_browser_captures() {
 }
 
 bool state_browser_shown() {
+    if (capsule::replay_slots().selected) return true;
     if (state_browser_captures()) return true;
     {
         std::scoped_lock lock(g_mutex);
@@ -968,6 +975,20 @@ bool state_browser_event(const SDL_Event *event, bool allow_actions) {
 
 void draw_state_browser(int width, int height) {
     std::scoped_lock lock(g_mutex);
+    if (const auto view = capsule::replay_slots(); view.selected) {
+        // A replay renders the recorded selection without opening the viewer's save folder.
+        Ui recorded;
+        recorded.model.place = browser::Place::pause;
+        recorded.model.cursor = view.selected - 1;
+        recorded.model.asking = static_cast<browser::Ask>(view.question);
+        recorded.model.yes = view.yes;
+        recorded.model.loads_refused = view.restricted;
+        recorded.read = recorded.model.read = view.ready;
+        for (size_t slot = 0; slot < recorded.cards.size(); ++slot)
+            recorded.cards[slot].loads = recorded.cards[slot].present = (view.occupied & (1u << slot)) != 0;
+        draw_pause(ImGui::GetForegroundDrawList(), recorded, width, height, std::nullopt, disruptor_language_disc_name());
+        return;
+    }
     Ui &ui = g_ui;
     poll(ui);
     if (disruptor_state_screen_hiding()) return;
@@ -999,6 +1020,11 @@ void draw_state_browser(int width, int height) {
     else {
         draw_pause(draw, ui, width, height, pointer, language);
         report_pause_move(ui);
+        capsule::SlotView view{static_cast<uint8_t>(ui.model.cursor + 1), static_cast<uint8_t>(ui.model.asking),
+                               ui.model.yes, ui.read, ui.model.loads_refused};
+        for (size_t slot = 0; slot < ui.cards.size(); ++slot)
+            if (ui.cards[slot].present) view.occupied |= static_cast<uint16_t>(1u << slot);
+        capsule::note_slots(view);
     }
     if (pointer) draw_arrow_at(pointer->first, pointer->second, width, height);
     draw_dark();

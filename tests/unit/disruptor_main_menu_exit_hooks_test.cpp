@@ -1,6 +1,8 @@
 #include "game/language/language.h"
 #include "game/input/menu_pointer.h"
 #include "game/session/main_menu_exit.h"
+#include "game/session/capsule.h"
+#include "game/ui/options_hint.h"
 
 #include "cpu_state.h"
 #include "func_override.h"
@@ -23,6 +25,7 @@ int g_ls_replay_active = 0;
 namespace {
 
 using namespace disruptor::main_menu_exit;
+int g_returns = 0;
 
 int g_failures = 0;
 
@@ -166,6 +169,13 @@ int psx_netplay_active(void) { return g_netplay; }
 const char *disruptor_language_disc_name(void) { return g_language; }
 extern "C" void disruptor_options_hint_open(void) { ++g_options_opens; }
 
+bool disruptor::capsule::title_back_sound(bool requested) { return requested; }
+uint32_t psx_mod_call_guest(CPUState *, uint32_t function, uint32_t resume, uint32_t cue, uint32_t, uint32_t, uint32_t) {
+    expect(function == 0x80012A0Cu && resume == 0x8001C464u && cue == 1u, "the title menu has its own sound bank");
+    ++g_returns;
+    return 0;
+}
+
 bool SDL_PushEvent(SDL_Event *event) {
     ++g_pushed;
     g_pushed_type = event->type;
@@ -175,6 +185,10 @@ bool SDL_PushEvent(SDL_Event *event) {
 namespace {
 
 void test_registration() {
+    disruptor::menu::back_sound.store(disruptor::menu::ReturnTo::title);
+    chosen_with(0, 0);
+    chosen_with(0, 0);
+    expect(g_returns == 1, "returning from options sounds once");
     expect(g_hook_count == 2 && hook_at(kItemDraw) && hook_at(kHandler) && g_activation, "both hooks and the activation are registered at load");
 }
 

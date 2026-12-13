@@ -105,7 +105,9 @@ require(
 replay = capsule[capsule.index("void replay_frame() {") : capsule.index('extern "C" void disruptor_capsule_note_byte(')]
 require(
     replay.index("capsule.seen.push_back(memory_now());") < replay.index("    psx_game_pad_word(0, frame.pad[0]);")
-    and replay.index("if (++capsule.at == capsule.replayed.size()) finish_replay();")
+    and replay.index(
+        "if (++capsule.at == capsule.replayed.size() && (!frame.host.recorded || frame.host.terminal)) finish_replay();"
+    )
     < replay.index("    psx_game_pad_word(0, frame.pad[0]);")
     and "        psx_host_write_byte(frame.byte_at, frame.byte);\n        disruptor_capsule_note_byte(frame.byte_at, frame.byte);"
     in replay
@@ -217,7 +219,8 @@ require(
     and "    std::_Exit(stored ? 0 : 2);\n" in capsule
     and "    if (g_capsule.scripted == 0) return;\n    std::fflush(nullptr);\n    std::_Exit(2);" in capsule
     and "    std::_Exit(!in_step ? 3 : capsule.unwritten != 0 ? 2 : !capsule.presented_whole ? 4 : 0);" in capsule
-    and "        capsule.presented_whole = late == 0 && timeouts == 0;\n" in capsule
+    and "capsule.presented_whole && shown == capsule.shown.size() && !missed && !left && !timeouts" in capsule
+    and "capsule.shown.back().sequence == shown - 1u;" in capsule
     and "    const bool settings = capsule.settings_kept;\n" in capsule,
     "a capsule that was not written whole must not be called recorded, and a script must never be left waiting",
 )
@@ -400,9 +403,13 @@ require(
 temporal_thread = read("psxrecomp/runtime/src/gpu_gl_render_thread.c.inc")
 require(
     "        const uint64_t cycle = kind ? s_interp_shown_cycle : rth_replaying() ? s_rthx_cycle : psx_get_cycle_count();\n"
-    "        SDL_AtomicLock(&s_shown_log_lock);\n        if (s_shown_log.on && (!session || s_shown_log_session == session))\n"
+    "        SDL_AtomicLock(&s_shown_log_lock);\n"
+    in renderer
+    and "if (s_shown_log.on && (!session || s_shown_log_session == session) &&\n"
+    "            psx_shown_frame_of(cycle, s_shown_log_first, s_shown_log_period) >= 4u)\n"
     "            sequence = (int)psx_shown_log_add(&s_shown_log, psx_shown_frame_of(cycle, s_shown_log_first, s_shown_log_period), kind, alpha, ww, wh,\n"
-    "                                              psx_shown_micros(stamp ? stamp : SDL_GetPerformanceCounter(), s_shown_log_began, SDL_GetPerformanceFrequency()));\n"
+    "                                              psx_shown_micros(stamp ? stamp : SDL_GetPerformanceCounter(), s_shown_log_began, SDL_GetPerformanceFrequency()),\n"
+    "                                              kind ? psx_shown_frame_of(s_interp_shown_previous, s_shown_log_first, s_shown_log_period) : 0u);\n"
     in renderer
     and "    s_shown_log_period = period;\n    s_shown_log_began = SDL_GetPerformanceCounter();\n" in renderer
     and "    s_interp_cur_cycle = cycle;\n    s_interp_captures++;\n}\n" in renderer
@@ -428,6 +435,7 @@ require(
 )
 require(
     "        const int step = psx_shown_script_step(&s_script, psx_shown_frame_of(s_interp_cur_cycle, s_script.first, s_script.period),\n"
+    "                                               psx_shown_frame_of(s_interp_picture[s_interp_prev].cycle, s_script.first, s_script.period),\n"
     "                                               s_interp_valid, &scripted);\n"
     in renderer
     and "    double a = scripted >= 0.0f ? (double)scripted : (double)(now - s_interp_start) / (double)s_interp_duration;\n"

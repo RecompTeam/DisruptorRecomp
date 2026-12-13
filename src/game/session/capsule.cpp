@@ -2,7 +2,6 @@
 /* PSX_DISRUPTOR_CAPSULE_FRAMES=<folder> writes each replayed frame as a picture, which is whole only without a window. */
 /* PSX_DISRUPTOR_CAPSULE_RECORD=<frames> is the key for a script: two seconds in, it records that many frames and ends the run. */
 /* PSX_DISRUPTOR_CAPSULE_FROM_BOOT=1 records from the first VBlank with no state, and replays such a capsule from power-on. */
-/* Measured: a loaded state takes its interrupts a few instructions apart, so one frame in four differs in a few bytes, nine in a row at most. */
 #include "game/settings/snapshot_compat.h"
 #include "game/session/capsule.h"
 #include "game/input/baton_choice.h"
@@ -12,6 +11,8 @@
 #include "toml.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +37,7 @@
 #include "game/render/sky_grower.h"
 #include "game/input/vertical_camera.h"
 #include "game/settings/retail_options.h"
+#include "game/session/cheats.h"
 #include "game/session/state_files.h"
 #include "gpu.h"
 #include "gpu_ddgi.h"
@@ -75,6 +77,22 @@ namespace {
 constexpr char kMagic[8] = {'D', 'C', 'A', 'P', 'S', 'U', 'L', '5'};
 constexpr size_t kFrameBytes = 39, kHeadBytes = sizeof(kMagic) + 4 + 8;
 constexpr size_t kAnalogFrameBytes = kFrameBytes + 4;
+constexpr size_t kHostFrameBytes = kAnalogFrameBytes + 6;
+
+uint32_t slot_bits(const SlotView &view) {
+    return view.selected | (view.question << 4) | (view.yes << 6) | (view.ready << 7) |
+           (view.restricted << 8) | (static_cast<uint32_t>(view.occupied) << 9);
+}
+
+SlotView slot_view(uint32_t bits) {
+    return {static_cast<uint8_t>(bits & 15u), static_cast<uint8_t>((bits >> 4) & 3u), (bits & 64u) != 0,
+            (bits & 128u) != 0, (bits & 256u) != 0, static_cast<uint16_t>(bits >> 9)};
+}
+
+uint8_t pause_bits(const PauseTick &tick) {
+    return static_cast<uint8_t>((tick.cursor + 1u) | (tick.states << 2) | (tick.pointed << 3) |
+                                (tick.offered << 4) | (static_cast<unsigned>(tick.sound) << 5));
+}
 
 /* A frame of version 1 has no second byte write, one of version 2 no weapon list, one of version 3 no turn remainder or presenter
  * count, one of version 4 no late pitch. */
@@ -86,6 +104,7 @@ size_t frame_bytes_of(char version) {
     case '4': return 35;
     case '5': return kFrameBytes;
     case '6': return kAnalogFrameBytes;
+    case '7': return kHostFrameBytes;
     default: return 0;
     }
 }
@@ -104,8 +123,10 @@ uint64_t take(std::string_view bytes, size_t at, int count) {
 
 std::string encode(const std::vector<Frame> &frames, uint64_t first_cycle) {
     std::string out(kMagic, sizeof(kMagic));
-    const bool analog = std::any_of(frames.begin(), frames.end(), [](const Frame &frame) { return static_cast<bool>(frame.movement); });
-    if (analog) out.back() = '6';
+    const bool host = !frames.empty() && frames.front().host.recorded;
+    const bool analog = host || std::any_of(frames.begin(), frames.end(), [](const Frame &frame) { return static_cast<bool>(frame.movement); });
+    if (host) out.back() = '7';
+    else if (analog) out.back() = '6';
     put(out, frames.size(), 4);
     put(out, first_cycle, 8);
     for (const Frame &frame : frames) {
@@ -130,6 +151,12 @@ std::string encode(const std::vector<Frame> &frames, uint64_t first_cycle) {
         if (analog) {
             put(out, static_cast<uint16_t>(frame.movement.forward), 2);
             put(out, static_cast<uint16_t>(frame.movement.strafe), 2);
+        }
+        if (host) {
+            put(out, static_cast<unsigned>(frame.host.god_mode) | (frame.host.hidden << 1) |
+                     (frame.host.title_back << 2) | (frame.host.options << 3) | (frame.host.terminal << 4), 1);
+            put(out, frame.host.pause ? pause_bits(*frame.host.pause) : 0, 1);
+            put(out, slot_bits(frame.host.slots), 4);
         }
     }
     return out;
@@ -170,7 +197,7 @@ bool decode(std::string_view bytes, std::vector<Frame> &frames, uint64_t &first_
             const auto late = static_cast<uint32_t>(take(bytes, at + 35, 4));
             std::memcpy(&frame.late_pitch, &late, sizeof(late));
         }
-        if (frame_bytes == kAnalogFrameBytes) {
+        if (frame_bytes >= kAnalogFrameBytes) {
             frame.movement.forward = static_cast<int16_t>(take(bytes, at + kFrameBytes, 2));
             frame.movement.strafe = static_cast<int16_t>(take(bytes, at + kFrameBytes + 2, 2));
             constexpr int64_t rounded_limit = sticks::kFullMovement + 1;
@@ -182,18 +209,45 @@ bool decode(std::string_view bytes, std::vector<Frame> &frames, uint64_t &first_
                 return false;
             }
         }
+        if (frame_bytes == kHostFrameBytes) {
+            const auto flags = take(bytes, at + kAnalogFrameBytes, 1);
+            const auto pause = take(bytes, at + kAnalogFrameBytes + 1, 1);
+            const auto slots = static_cast<uint32_t>(take(bytes, at + kAnalogFrameBytes + 2, 4));
+            const bool terminal = (flags & 16u) != 0;
+            if (flags > 31 || (pause && !(pause & 3u)) || (pause >> 5) > 3 || (slots >> 20) || (slots & 15u) > 11u ||
+                (terminal && (index + 1 != count || flags != 16u || pause || slots || frame.pad[0] != 0xffffu ||
+                              frame.pad[1] != 0xffffu || frame.byte_at || frame.byte2_at || frame.list || frame.movement))) {
+                frames.clear();
+                first_cycle = 0;
+                return false;
+            }
+            frame.host.recorded = true;
+            frame.host.god_mode = (flags & 1u) != 0;
+            frame.host.hidden = (flags & 2u) != 0;
+            frame.host.title_back = (flags & 4u) != 0;
+            frame.host.options = (flags & 8u) != 0;
+            frame.host.terminal = terminal;
+            frame.host.slots = slot_view(slots);
+            if (pause)
+                frame.host.pause = PauseTick{static_cast<uint8_t>((pause & 3u) - 1u), (pause & 4u) != 0, (pause & 8u) != 0,
+                                             (pause & 16u) != 0, static_cast<MenuSound>(pause >> 5)};
+        }
     }
     return true;
 }
 
 std::string shown_list(const std::vector<Shown> &pictures) {
-    std::string out = "sequence,frame,kind,alpha,width,height,micros\n";
+    const bool paired = !pictures.empty() && pictures.front().previous_plus_one;
+    std::string out = "sequence,frame,kind,alpha,width,height,micros";
+    out += paired ? ",previous\n" : "\n";
     char line[128];
     for (const Shown &picture : pictures) {
-        std::snprintf(line, sizeof(line), "%u,%u,%u,%.9g,%u,%u,%llu\n", static_cast<unsigned>(picture.sequence), static_cast<unsigned>(picture.frame),
+        std::snprintf(line, sizeof(line), "%u,%u,%u,%.9g,%u,%u,%llu", static_cast<unsigned>(picture.sequence), static_cast<unsigned>(picture.frame),
                       static_cast<unsigned>(picture.kind), static_cast<double>(picture.alpha), static_cast<unsigned>(picture.width),
                       static_cast<unsigned>(picture.height), static_cast<unsigned long long>(picture.micros));
         out += line;
+        if (paired) out += "," + std::to_string(picture.previous_plus_one - 1u);
+        out += '\n';
     }
     return out;
 }
@@ -205,11 +259,22 @@ bool shown_decode(std::string_view text, std::vector<Shown> &pictures) {
     if (text.substr(0, head.size()) != head) return false;
     const bool timed = text.substr(head.size(), time_head.size()) == time_head;
     size_t at = head.size() + (timed ? time_head.size() : 0);
+    constexpr std::string_view pair_head = ",previous";
+    const bool paired = timed && text.substr(at, pair_head.size()) == pair_head;
+    if (paired) at += pair_head.size();
     if (text.substr(at, 1) != "\n") return false;
     for (++at; at < text.size();) {
         const size_t end = text.find('\n', at);
         if (end == std::string_view::npos) return false;
-        const std::string line(text.substr(at, end - at));
+        std::string line(text.substr(at, end - at));
+        uint32_t previous = 0;
+        if (paired) {
+            const size_t split = line.rfind(',');
+            if (split == std::string::npos) return false;
+            const auto parsed = std::from_chars(line.data() + split + 1, line.data() + line.size(), previous);
+            if (parsed.ec != std::errc{} || parsed.ptr != line.data() + line.size() || previous == UINT32_MAX) return false;
+            line.resize(split);
+        }
         unsigned sequence = 0, frame = 0, kind = 0, width = 0, height = 0;
         unsigned long long micros = 0;
         double alpha = 0.0;
@@ -221,8 +286,11 @@ bool shown_decode(std::string_view text, std::vector<Shown> &pictures) {
             time.find_first_not_of("0123456789") != std::string_view::npos || kind > 1u || !(alpha >= 0.0 && alpha <= 1.0) || width > 65535u || height > 65535u)
             return false;
         if (!read.empty() && (sequence <= read.back().sequence || frame < read.back().frame || micros < read.back().micros)) return false;
-        read.push_back({sequence, frame, static_cast<float>(alpha), static_cast<uint16_t>(width), static_cast<uint16_t>(height),
-                            static_cast<uint8_t>(kind), micros});
+        const float position = static_cast<float>(alpha);
+        if (paired && (previous > frame || ((!kind || position == 1.0f) && previous != frame) ||
+                       (alpha > 0.0 && alpha < 1.0 && (position == 0.0f || position == 1.0f)))) return false;
+        read.push_back({sequence, frame, position, static_cast<uint16_t>(width), static_cast<uint16_t>(height),
+                       static_cast<uint8_t>(kind), micros, paired ? previous + 1u : 0u});
         at = end + 1;
     }
     pictures = std::move(read);
@@ -331,18 +399,20 @@ bool stored_name(std::string_view name, int64_t &began) {
     return true;
 }
 
-uint32_t stored_frames(std::string_view about) {
-    constexpr std::string_view key = "frames = ";
+static std::optional<uint32_t> stored_count(std::string_view about, std::string_view key) {
     for (size_t line = 0; line < about.size(); line = about.find('\n', line) == std::string_view::npos ? about.size() : about.find('\n', line) + 1) {
         if (about.substr(line, key.size()) != key) continue;
         uint64_t frames = 0;
         size_t at = line + key.size();
         for (; at < about.size() && about[at] >= '0' && about[at] <= '9' && frames <= UINT32_MAX; ++at) frames = frames * 10 + static_cast<uint64_t>(about[at] - '0');
         const bool whole = at == about.size() || about[at] == '\n' || about[at] == '\r';
-        return whole && frames <= UINT32_MAX ? static_cast<uint32_t>(frames) : 0u;
+        if (at == line + key.size() || !whole || frames > UINT32_MAX) return std::nullopt;
+        return static_cast<uint32_t>(frames);
     }
-    return 0u;
+    return std::nullopt;
 }
+
+uint32_t stored_frames(std::string_view about) { return stored_count(about, "frames = ").value_or(0u); }
 
 bool stored_aspect(std::string_view about, uint32_t &numerator, uint32_t &denominator) {
     constexpr std::string_view key = "aspect = \"";
@@ -613,7 +683,12 @@ struct Capsule {
             std::fprintf(stderr, "disruptor: capsule: %s holds no readable input.bin\n", replay_of);
             std::exit(2);
         }
-        (void)disruptor::capsule::stored_aspect(disruptor::capsule::whole_file(played / "capsule.toml", 4096), played_aspect[0], played_aspect[1]);
+        const auto about = disruptor::capsule::whole_file(played / "capsule.toml", 4096);
+        (void)disruptor::capsule::stored_aspect(about, played_aspect[0], played_aspect[1]);
+        if (replayed.front().host.recorded && disruptor::capsule::stored_frames(about) != replayed.size()) {
+            std::fprintf(stderr, "disruptor: capsule: incomplete input in %s\n", replay_of);
+            std::exit(2);
+        }
         std::ifstream paged(played / disruptor::capsule::kPagesFile, std::ios::binary);
         (void)disruptor::capsule::pages_decode(std::string((std::istreambuf_iterator<char>(paged)), {}), kRamBytes / disruptor::capsule::kPageBytes,
                                                played_pages);
@@ -623,14 +698,26 @@ struct Capsule {
             std::ifstream list(played / disruptor::capsule::kShownFile, std::ios::binary);
             const std::string listed((std::istreambuf_iterator<char>(list)), {});
             as_shown = disruptor::capsule::shown_decode(listed, shown) && !shown.empty();
-            if (!as_shown) std::fprintf(stderr, "disruptor: capsule: %s holds no readable %s, the replay presents its own pictures\n", replay_of,
-                                        disruptor::capsule::kShownFile);
+            const auto count = disruptor::capsule::stored_count(about, "presented = ");
+            const auto lost = disruptor::capsule::stored_count(about, "lost = ");
+            if (!as_shown || from_boot || (count && *count != shown.size()) || lost.value_or(0) ||
+                (replayed.front().host.recorded && (!count || !lost || !shown.front().previous_plus_one))) {
+                presented_whole = false;
+                std::fprintf(stderr, "disruptor: capsule: no usable presentation script for %s, NOT as shown\n", replay_of);
+            }
         }
         replay = Replay::kAsked;
     }
 };
 
 Capsule g_capsule;
+std::atomic<uint32_t> g_live_slots{0}, g_played_slots{0};
+std::atomic<bool> g_live_options{false}, g_played_options{false};
+
+const disruptor::capsule::HostFrame *played_host() {
+    if (g_capsule.replay != Replay::kOn || !g_capsule.at) return nullptr;
+    return &g_capsule.replayed[g_capsule.at - 1].host;
+}
 
 /* A state goes through the framework's slot 0 with the slot folder turned to the capsule for that one save or load. */
 bool turn_states_to(const fs::path &folder) {
@@ -706,7 +793,7 @@ void take_shown() {
     for (int count; (count = gl_renderer_shown_log_take(taken, 256, &capsule.shown_lost)) > 0;)
         for (int index = 0; index < count; ++index)
             capsule.shown.push_back({taken[index].sequence, taken[index].frame, taken[index].alpha, taken[index].width, taken[index].height,
-                                     taken[index].kind, taken[index].micros});
+                                     taken[index].kind, taken[index].micros, taken[index].previous_plus_one});
 }
 
 /* The open frame gets what the last VBlank left in the pads and wrote into the game. */
@@ -725,6 +812,8 @@ void close_frame() {
     capsule.open.late_pitch = pitch;
     capsule.early_noted = false;
     capsule.open.residual = capsule.notes.residual;
+    capsule.open.host.slots = disruptor::capsule::slot_view(g_live_slots.load());
+    capsule.open.host.options = g_live_options.load();
     capsule.open.captures = static_cast<uint32_t>(gl_renderer_shown_captures() - capsule.shown_base);
     take_shown();
     capsule.recorded.push_back(capsule.open);
@@ -733,6 +822,8 @@ void close_frame() {
 
 void open_frame() {
     g_capsule.open = Frame{};
+    g_capsule.open.host.recorded = true;
+    g_capsule.open.host.god_mode = disruptor_cheats_god_mode_enabled() != 0;
     g_capsule.open.memory = memory_now();
     if (g_capsule.recorded.size() < disruptor::capsule::kPagedFrames)
         g_capsule.pages.push_back(disruptor::capsule::page_digests(memory_get_ram_ptr(), kRamBytes));
@@ -878,6 +969,7 @@ void finish_recording(const char *why) {
     Capsule &capsule = g_capsule;
     close_frame();
     Frame last;
+    last.host.terminal = true;
     last.pitch = last.late_pitch = capsule.open.late_pitch;
     last.memory = memory_now();
     capsule.recorded.push_back(last);
@@ -954,7 +1046,8 @@ void report_dma_replay(const char *event_path) {
     if (capsule.as_shown) {
         unsigned shown = 0, missed = 0, late = 0, timeouts = 0, left = 0;
         gl_renderer_shown_script_counts(&shown, &missed, &late, &timeouts, &left);
-        capsule.presented_whole = late == 0 && timeouts == 0;
+        capsule.presented_whole = capsule.presented_whole && shown == capsule.shown.size() && !missed && !left && !timeouts &&
+                                  capsule.shown.back().sequence == shown - 1u;
         std::fprintf(stderr,
                      "disruptor: capsule: presented %u of the %zu recorded pictures, %u could not be (%u after the first), %u waits given up, "
                      "%u still to come: %s\n",
@@ -962,6 +1055,11 @@ void report_dma_replay(const char *event_path) {
     }
     const disruptor::capsule::Verdict verdict = disruptor::capsule::judge(capsule.replayed, capsule.seen);
     const bool in_step = verdict.in_step;
+    if (verdict.compared) {
+        std::fprintf(stderr, "disruptor: capsule: RAM %s, %zu mismatches\n",
+                     verdict.same != verdict.compared ? "different" : verdict.scripted ? "partially checked" : "exact",
+                     verdict.compared - verdict.same);
+    }
     std::fprintf(stderr,
                  "disruptor: capsule: replayed %zu frames and %s: the game's memory is the recording's at %zu of the %zu it holds, last at frame %zu, "
                  "%zu apart at most in a row, %zu frames of a script; run %016llx\n",
@@ -987,6 +1085,7 @@ void report_dma_replay(const char *event_path) {
 
 void replay_frame() {
     Capsule &capsule = g_capsule;
+    if (capsule.at == capsule.replayed.size()) finish_replay();
     const Frame &frame = capsule.replayed[capsule.at];
     if (!capsule.pose.empty()) {
         char line[96];
@@ -1019,7 +1118,18 @@ void replay_frame() {
                      named.c_str(), apart.size() > 16 ? " ..." : "");
     }
     if (!capsule.pictures.empty()) write_picture(capsule.at);
-    if (++capsule.at == capsule.replayed.size()) finish_replay();
+    // A normal recording ends in a memory-only sample. A load can end it on a playable tick.
+    if (++capsule.at == capsule.replayed.size() && (!frame.host.recorded || frame.host.terminal)) finish_replay();
+    if (frame.host.recorded) {
+        g_played_slots.store(disruptor::capsule::slot_bits(frame.host.slots));
+        g_played_options.store(frame.host.options);
+        if (frame.host.god_mode != (disruptor_cheats_god_mode_enabled() != 0) &&
+            disruptor_cheats_set_god_mode(frame.host.god_mode) != DISRUPTOR_CHEAT_OK) {
+            std::fprintf(stderr, "disruptor: capsule: the recorded God mode is unavailable at frame %zu\n", capsule.at - 1);
+            std::fflush(nullptr);
+            std::_Exit(2);
+        }
+    }
     psx_game_pad_word(0, frame.pad[0]);
     psx_game_pad_word(1, frame.pad[1]);
     disruptor::sticks::set_movement(frame.movement);
@@ -1039,6 +1149,36 @@ void replay_frame() {
 }
 
 }  /* namespace */
+
+std::optional<disruptor::capsule::PauseTick> disruptor::capsule::replay_pause() {
+    const HostFrame *frame = played_host();
+    return frame ? frame->pause : std::nullopt;
+}
+
+disruptor::capsule::MenuSound disruptor::capsule::pause_sound(PauseTick tick) {
+    if (const HostFrame *frame = played_host(); frame && frame->recorded)
+        tick.sound = frame->pause ? frame->pause->sound : MenuSound::quiet;
+    if (g_capsule.recording == Recording::kOn) g_capsule.open.host.pause = tick;
+    return tick.sound;
+}
+
+bool disruptor::capsule::hide_pause(bool live) {
+    const HostFrame *frame = played_host();
+    const bool hidden = frame && frame->recorded ? frame->hidden : live;
+    if (g_capsule.recording == Recording::kOn) g_capsule.open.host.hidden = hidden;
+    return hidden;
+}
+
+bool disruptor::capsule::title_back_sound(bool requested) {
+    if (const HostFrame *frame = played_host()) requested = frame->title_back;
+    if (g_capsule.recording == Recording::kOn) g_capsule.open.host.title_back = requested;
+    return requested;
+}
+
+void disruptor::capsule::note_slots(SlotView view) { g_live_slots.store(slot_bits(view)); }
+disruptor::capsule::SlotView disruptor::capsule::replay_slots() { return slot_view(g_played_slots.load()); }
+void disruptor::capsule::note_options(bool visible) { g_live_options.store(visible); }
+bool disruptor::capsule::replay_options() { return g_played_options.load(); }
 
 std::filesystem::path disruptor::capsule::home() {
     std::error_code failed;
@@ -1331,10 +1471,13 @@ extern "C" void disruptor_capsule_after_input(void) {
         capsule.shown_base = gl_renderer_shown_captures();
         if (capsule.as_shown) {
             std::vector<PsxShownPicture> script;
-            for (const Shown &picture : capsule.shown) script.push_back({picture.sequence, picture.frame, picture.alpha, picture.width, picture.height, picture.kind, picture.micros});
+            for (const Shown &picture : capsule.shown)
+                script.push_back({picture.sequence, picture.frame, picture.alpha, picture.width, picture.height, picture.kind,
+                                  picture.micros, picture.previous_plus_one});
             if (!gl_renderer_shown_script(script.data(), static_cast<int>(script.size()), capsule.played_first_cycle, kVBlankCycles)) {
                 std::fprintf(stderr, "disruptor: capsule: the presenter takes no script, the replay presents its own pictures\n");
                 capsule.as_shown = false;
+                capsule.presented_whole = false;
             }
         }
     }

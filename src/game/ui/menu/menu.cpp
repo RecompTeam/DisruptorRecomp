@@ -8,6 +8,7 @@ extern "C" const std::size_t disruptor_window_icon_bmp_size;
 DevMenuState g_menu;
 
 namespace {
+ReturnTo hint_parent = ReturnTo::none;
 
 // The launcher's icon on the game's window and in the taskbar.
 void set_window_icon(SDL_Window *window) {
@@ -144,6 +145,8 @@ void set_menu_open(bool open) {
             (void)disruptor_mouse_set_captured(0);
         g_menu.open = true;
     } else {
+        if (g_menu.options_hint) back_sound.store(hint_parent);
+        capsule::note_options(false);
         g_menu.open = false;
         g_menu.options_hint = false;
         g_menu.options_hint_button = -1;
@@ -158,7 +161,9 @@ void set_menu_open(bool open) {
 extern "C" void disruptor_options_hint_open(void) {
     gl_renderer_render_thread_sync("options hint");
     if (!g_menu.imgui_ready || g_menu.open) return;
+    hint_parent = disruptor_main_menu_shown() ? ReturnTo::title : ReturnTo::pause;
     g_menu.options_hint = true;
+    capsule::note_options(true);
     g_menu.options_hint_button = -1;
     set_menu_open(true);
 }
@@ -283,6 +288,7 @@ void draw_menu() {
 }
 
 void open_settings_from_options_hint() {
+    capsule::note_options(false);
     g_menu.options_hint = false;
     g_menu.options_hint_button = -1;
 }
@@ -445,6 +451,7 @@ std::uint32_t crosshair_apart();
 void take_crosshair();
 
 uint32_t current_flags(void *) {
+    if (capsule::replay_options()) return PSX_HOST_UI_VISIBLE;
     if (disruptor_selection_wheel_open())
         return PSX_HOST_UI_VISIBLE;
     if (!g_menu.open || !g_menu.imgui_ready) {
@@ -651,6 +658,13 @@ void render_gl(void *, int width, int height) {
         begin_plain_frame(width, height);
         disruptor::wheel::draw(width, height);
         draw_achievements_overlay(width, height);
+        end_frame();
+        return;
+    }
+    if (!g_menu.open && capsule::replay_options() && initialize_imgui()) {
+        begin_plain_frame(width, height);
+        draw_pause_row_behind_menu(width, height);
+        draw_options_hint();
         end_frame();
         return;
     }

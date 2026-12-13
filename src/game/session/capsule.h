@@ -14,6 +14,37 @@
 
 namespace disruptor::capsule {
 
+enum class MenuSound : uint8_t { quiet, move, accept, back };
+
+struct PauseTick {
+    uint8_t cursor = 0;
+    bool states = false, pointed = false, offered = false;
+    MenuSound sound = MenuSound::quiet;
+};
+
+struct SlotView {
+    uint8_t selected = 0;  // 1 to 11, zero while closed
+    uint8_t question = 0;
+    bool yes = false, ready = false, restricted = false;
+    uint16_t occupied = 0;
+};
+
+struct HostFrame {
+    bool recorded = false, god_mode = false, hidden = false, title_back = false;
+    std::optional<PauseTick> pause;
+    SlotView slots;
+    bool options = false, terminal = false;
+};
+
+std::optional<PauseTick> replay_pause();
+MenuSound pause_sound(PauseTick tick);
+bool title_back_sound(bool requested);
+bool hide_pause(bool live);
+void note_slots(SlotView view);
+SlotView replay_slots();
+void note_options(bool visible);
+bool replay_options();
+
 /* What went into the game at one VBlank, and what its memory was then. */
 struct Frame {
     uint16_t pad[2] = {0xFFFF, 0xFFFF}; /* active low, as the game reads them */
@@ -28,6 +59,7 @@ struct Frame {
     float residual = 0.0f;              /* the part of a game step smooth aim turned the picture by */
     uint32_t captures = 0;              /* game frames handed to the presenter since the recording began */
     sticks::Movement movement;
+    HostFrame host;
 
     void note_byte(uint32_t address, uint8_t value) {
         if (byte_at == 0u || byte_at == address) {
@@ -53,6 +85,7 @@ struct Shown {
     uint16_t width = 0, height = 0;
     uint8_t kind = 0;
     uint64_t micros = 0;
+    uint32_t previous_plus_one = 0;
 };
 inline constexpr const char *kShownFile = "presented.csv", *kMarksFile = "marks.csv";
 std::string shown_list(const std::vector<Shown> &pictures);
@@ -107,7 +140,7 @@ std::vector<Stored> stored(const std::filesystem::path &all);
 /* The newest capsule whose recording was finished, or nothing. */
 std::string newest(const std::vector<Stored> &kept);
 /* The vertical look a capsule begins with: false unless its note and its input are whole and of one length. */
-inline constexpr uintmax_t kInputBytes = 2u << 20; /* the longest recording, ten minutes, is 1.26 MB */
+inline constexpr uintmax_t kInputBytes = 2u << 20;
 bool begins(const std::filesystem::path &folder, float &pitch);
 /* Removes one capsule's folder. A name that is no capsule's is refused, so nothing else under `all` or outside it can be named. */
 bool discard(const std::filesystem::path &all, std::string_view name);

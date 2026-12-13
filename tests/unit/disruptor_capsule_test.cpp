@@ -412,6 +412,17 @@ void test_the_shown_pictures_survive_their_list() {
     expect(list.rfind("sequence,frame,kind,alpha,width,height,micros\n0,0,0,1,3840,2160,0\n1,1,1,0.25,3840,2160,8333\n", 0) == 0,
            "the list has a header and a line a picture");
     std::vector<Shown> back;
+    const std::string paired = disruptor::capsule::shown_list({{0, 8, .5f, 960, 540, 1, 1000, 5}});
+    expect(disruptor::capsule::shown_decode(paired, back) && back.front().previous_plus_one == 5 &&
+           paired.ends_with(",1000,4\n"), "the presentation keeps the earlier endpoint, even across a skipped frame");
+    expect(!disruptor::capsule::shown_decode(paired.substr(0, paired.size() - 2) + "9\n", back),
+           "a future earlier endpoint is rejected");
+    const std::string header = "sequence,frame,kind,alpha,width,height,micros,previous\n";
+    expect(!disruptor::capsule::shown_decode(header + "0,11,1,0.999999999,960,540,1000,9\n", back) && back.empty(),
+           "rounding to a native endpoint cannot bypass the previous frame check");
+    expect(disruptor::capsule::shown_decode(header + "0,11,1,0.99999994,960,540,1000,9\n", back) &&
+           back.front().alpha < 1.f && back.front().previous_plus_one == 10,
+           "a representable position just before the endpoint remains intermediate");
     expect(disruptor::capsule::shown_decode(list, back) && back.size() == 3 && back[2].sequence == 3 && back[2].frame == 1 && back[2].kind == 1 &&
                back[2].alpha == 0.758125f && back[1].width == 3840 && back[1].height == 2160 && back[1].micros == 8333 && back[2].micros == 7200000025ull,
            "what was written is what is read, a lost picture's number left out");
@@ -468,7 +479,34 @@ void test_a_replay_is_judged_by_the_frames_it_can_compare() {
     expect(!disruptor::capsule::judge(recorded, {}).in_step, "a replay that saw nothing is not in step");
 }
 
+void test_host_choices_round_trip() {
+    using namespace disruptor::capsule;
+    std::vector<Frame> frames(2), replay;
+    frames[0].host = {true, true, true, false, PauseTick{2, false, true, true, MenuSound::back}, {11, 3, true, true, false, 1025}};
+    frames[0].movement.forward = -500;
+    frames[1].host.recorded = frames[1].host.title_back = true;
+    const auto bytes = encode(frames, 122);
+    uint64_t first = 0;
+    expect(bytes.substr(0, 8) == "DCAPSUL7" && decode(bytes, replay, first) && first == 122 &&
+           replay[0].host.hidden && replay[0].host.god_mode && replay[0].host.pause &&
+           replay[0].host.pause->sound == MenuSound::back && replay[0].host.pause->cursor == 2 &&
+           replay[0].host.slots.occupied == 1025 && replay[0].host.slots.selected == 11 && replay[0].host.slots.yes &&
+           replay[0].movement.forward == -500 && replay[1].host.title_back && !replay[1].host.pause &&
+           encode(replay, first) == bytes, "the menu, cue, slots, analog input and session mode share a tick");
+    for (size_t field : {0u, 1u, 2u, 5u}) {
+        std::string bad = bytes;
+        bad[20 + 43 + field] = static_cast<char>(255);
+        expect(!decode(bad, replay, first) && replay.empty() && first == 0, "an unknown host field or slot is refused");
+    }
+    frames[1].host.terminal = true;
+    expect(!decode(encode(frames, 122), replay, first), "a final RAM sample may not swallow a return sound");
+    frames[1].host.title_back = false;
+    expect(decode(encode(frames, 122), replay, first) && replay.back().host.terminal,
+           "a final memory-only sample has its own marker");
+}
+
 int main() {
+    test_host_choices_round_trip();
     test_the_shown_pictures_survive_their_list();
     test_marks_are_listed_with_their_pictures();
     test_a_replay_is_judged_by_the_frames_it_can_compare();

@@ -70,6 +70,7 @@ def bitmap_to_png(source: Path) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("capsule", type=Path, help="the capsule's folder")
+    parser.add_argument("--exact", action="store_true", help="require every recorded RAM digest to match")
     parser.add_argument("--pictures", type=Path, help="write every replayed frame here as a PNG, with memory.txt")
     parser.add_argument("--game", type=Path, help="the game executable (default: the build directory's)")
     parser.add_argument("--pose", type=Path, help="write the camera's place and heading at every frame here as CSV")
@@ -83,7 +84,7 @@ def main() -> int:
         parser.error(f"not a capsule: {capsule}")
     game = (args.game or find_game(build_directory())).resolve()
     theirs, ours = capsule / "settings.toml", game.parent / "settings.toml"
-    if theirs.is_file() and (not ours.is_file() or theirs.read_bytes() != ours.read_bytes()):
+    if not args.exact and theirs.is_file() and (not ours.is_file() or theirs.read_bytes() != ours.read_bytes()):
         print(
             f"note: {ours} is not the capsule's settings.toml. Copy the capsule's there if the replay leaves the recording."
         )
@@ -102,8 +103,29 @@ def main() -> int:
         environment["PSX_DISRUPTOR_CAPSULE_POSE"] = str(args.pose.resolve())
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
-    command = [str(game), "--headless", "--no-launcher", "--game", "game.toml", "--disc", str(args.disc.resolve())]
-    with tempfile.TemporaryDirectory(dir=args.pictures) if args.pictures else nullcontext() as temporary:
+    command = [str(game), "--no-launcher", "--game", "game.toml", "--disc", str(args.disc.resolve())]
+    with (
+        tempfile.TemporaryDirectory() if args.exact else nullcontext() as profile,
+        tempfile.TemporaryDirectory(dir=args.pictures) if args.pictures else nullcontext() as temporary,
+    ):
+        if profile:
+            if not theirs.is_file():
+                parser.error("Exact playback needs the recorded settings.toml")
+            directory = Path(profile).resolve()
+            (directory / "settings.toml").write_bytes(theirs.read_bytes())
+            saves = directory / "saves"
+            saves.mkdir()
+            command.extend(["--memcard-dir", str(saves)])
+            environment.update(
+                PSX_USER_DIR=str(directory),
+                PSX_HIDDEN_WINDOW="1",
+                PSX_LOW_LATENCY_INPUT="0",
+                SDL_AUDIODRIVER="dummy",
+                SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN="1",
+                SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0",
+            )
+        else:
+            command.insert(1, "--headless")
         if temporary is not None:
             environment["PSX_DISRUPTOR_CAPSULE_FRAMES"] = str(Path(temporary).resolve())
         finished = subprocess.run(
@@ -130,6 +152,9 @@ def main() -> int:
     if finished.returncode == 0 and not confirmed:
         print("The game exited before confirming replay equivalence.", file=sys.stderr)
         return 2
+    if args.exact and finished.returncode == 0 and "disruptor: capsule: RAM exact, 0 mismatches" not in said:
+        print("The replay did not confirm every RAM digest.", file=sys.stderr)
+        return 3
     return finished.returncode
 
 

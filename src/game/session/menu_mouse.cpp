@@ -49,7 +49,7 @@ constexpr std::chrono::milliseconds kFresh{100};
 /* The pause tick's buttons: this frame's and the last frame's, a press is one down now and not then. */
 constexpr uint32_t kPadNow = 0x80077670u, kPadBefore = 0x80077674u;
 constexpr uint32_t kPauseBlink = 0x800716DCu; /* gp+1424, counts the pause's ticks: a chosen line is lit 16 of 32 */
-constexpr uint32_t kPlaySound = 0x80012A0Cu, kMoveSound = 27u, kAcceptSound = 28u;
+constexpr uint32_t kPlaySound = 0x80012A0Cu, kMoveSound = 27u, kAcceptSound = 28u, kBackSound = 29u;
 constexpr uint32_t kTinyFont = 0x80071358u, kTinyWidths = 0x80056E80u, kSmallFont = 0x80071398u;
 constexpr int kMenuClutX = 0, kMenuClutY = 481, kPlayClutX = 512, kPlayClutY = 177;
 constexpr uint32_t kMissionNames = 108u; /* the menu text's offset of the first mission's name */
@@ -478,12 +478,20 @@ std::vector<screen::Run> pause_row_runs(bool lit) {
 /* After the pointer's choice of a line: the presses that step onto SAVE STATES or choose it are taken from this frame's
  * by marking them down the frame before too, and the row is given to the host to draw. */
 void pause_states(CPUState *cpu, bool pointer_changed) {
+    const bool back = disruptor::menu::take_back_sound(disruptor::menu::ReturnTo::pause);
     if (!paused()) {
         g_pause_states = false;
         return;
     }
-    const bool offered = states_offered();
+    using disruptor::capsule::MenuSound;
+    const auto recorded = disruptor::capsule::replay_pause();
+    const bool offered = recorded ? recorded->offered : states_offered();
     const bool asking = psx_mod_read_word(rows::kPauseAsks) != 0u;
+    if (recorded) {
+        pointer_changed = recorded->pointed;
+        g_pause_states = recorded->states;
+        if (pointer_changed) psx_mod_write_word(rows::kPauseCursor, recorded->cursor);
+    }
     const uint32_t cursor = psx_mod_read_word(rows::kPauseCursor);
     const uint32_t now = psx_mod_read_word(kPadNow), before = psx_mod_read_word(kPadBefore);
     const uint32_t pressed = (now ^ before) & now;
@@ -504,9 +512,18 @@ void pause_states(CPUState *cpu, bool pointer_changed) {
     const bool hover = pointer_changed && !(pressed & states::kChoices) &&
                        !(asking && (pressed & (states::kLeft | states::kRight)));
     const bool navigate = cue == browser::PauseCue::moved || moved || hover;
-    if (cpu && (navigate || confirm) && !psx_netplay_active() && !g_ls_mode && !g_ls_replay_active)
-        psx_mod_call_guest(cpu, kPlaySound, confirm ? 0x80039730u : 0x800395B4u,
-                           confirm ? kAcceptSound : kMoveSound, 0, 0, 0);
+    if (cpu && !psx_netplay_active() && !g_ls_mode && !g_ls_replay_active) {
+        const auto sound = disruptor::capsule::pause_sound({
+            static_cast<uint8_t>(cursor <= states::kOptions ? cursor : 0u), on_states, pointer_changed, offered,
+            back && !(step.pressed & states::kChoices) ? MenuSound::back :
+            confirm ? MenuSound::accept : navigate ? MenuSound::move : MenuSound::quiet});
+        if (sound == MenuSound::back)
+            psx_mod_call_guest(cpu, kPlaySound, 0x80039718u, kBackSound, 0, 0, 0);
+        else if (sound != MenuSound::quiet) {
+            const bool accept = sound == MenuSound::accept;
+            psx_mod_call_guest(cpu, kPlaySound, accept ? 0x80039730u : 0x800395B4u, accept ? kAcceptSound : kMoveSound, 0, 0, 0);
+        }
+    }
     if (!offered) {
         if (screen::pause_panel_hidden()) screen::release_pause_panel();
         screen::publish_pause_row({});

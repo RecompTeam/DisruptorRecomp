@@ -252,8 +252,8 @@ void test_live_display_canceled_optional_reserves_the_endpoint_at_higher_ratios(
 void test_the_log_numbers_pictures_from_its_start() {
     auto log = std::make_unique<PsxShownLog>();
     psx_shown_log_begin(log.get());
-    expect(psx_shown_log_add(log.get(), 0u, 0, 1.0f, 3840, 2160, 0u) == 0u, "the first picture is number 0");
-    expect(psx_shown_log_add(log.get(), 1u, 1, 0.25f, 3840, 2160, 8333u) == 1u, "the next one 1");
+    expect(psx_shown_log_add(log.get(), 0u, 0, 1.0f, 3840, 2160, 0u, 0u) == 0u, "the first picture is number 0");
+    expect(psx_shown_log_add(log.get(), 1u, 1, 0.25f, 3840, 2160, 8333u, 0u) == 1u, "the next one 1");
     PsxShownPicture out[4]{};
     expect(psx_shown_log_take(log.get(), out, 4u) == 2u, "both are taken");
     expect(out[0].frame == 0u && out[0].kind == 0u && out[0].alpha == 1.0f, "a game frame's own swap in the log's first VBlank");
@@ -269,11 +269,11 @@ void test_the_log_numbers_pictures_from_its_start() {
 void test_a_full_log_counts_the_lost_and_keeps_numbering() {
     auto log = std::make_unique<PsxShownLog>();
     psx_shown_log_begin(log.get());
-    for (uint32_t i = 0; i < PSX_SHOWN_LOG_SIZE + 3u; ++i) psx_shown_log_add(log.get(), i, 1, 0.5f, 640, 360, i);
+    for (uint32_t i = 0; i < PSX_SHOWN_LOG_SIZE + 3u; ++i) psx_shown_log_add(log.get(), i, 1, 0.5f, 640, 360, i, 0u);
     expect(log->lost == 3u, "pictures past a full ring are counted lost");
     std::vector<PsxShownPicture> out(PSX_SHOWN_LOG_SIZE);
     expect(psx_shown_log_take(log.get(), out.data(), PSX_SHOWN_LOG_SIZE) == PSX_SHOWN_LOG_SIZE, "the ring gives what it kept");
-    expect(psx_shown_log_add(log.get(), 0u, 1, 0.5f, 640, 360, 0u) == PSX_SHOWN_LOG_SIZE + 3u, "the next picture's number counts the lost ones");
+    expect(psx_shown_log_add(log.get(), 0u, 1, 0.5f, 640, 360, 0u, 0u) == PSX_SHOWN_LOG_SIZE + 3u, "the next picture's number counts the lost ones");
     PsxShownPicture one{};
     expect(psx_shown_log_take(log.get(), &one, 1u) == 1u && one.sequence == PSX_SHOWN_LOG_SIZE + 3u, "and it is kept once there is room");
 }
@@ -297,20 +297,20 @@ void test_the_script_presents_each_picture_at_its_game_frame() {
     std::vector<PsxShownPicture> pictures = script_of({{1u, 0.25f}, {1u, 0.75f}, {2u, 0.5f}, {3u, 1.0f}});
     PsxShownScript script{pictures.data(), static_cast<uint32_t>(pictures.size()), 0, 0, 0, 0, 0, 0, 0};
     float alpha = -1.0f;
-    expect(psx_shown_script_step(&script, 0u, 2, &alpha) == PSX_SHOWN_WAIT, "it waits for the game frame its first picture follows");
+    expect(psx_shown_script_step(&script, 0u, 0u, 2, &alpha) == PSX_SHOWN_WAIT, "it waits for the game frame its first picture follows");
     expect(!psx_shown_script_drained(&script, 1u) && psx_shown_script_drained(&script, 0u),
            "the game frame after the waiting one may come, the one after a picture still owed may not");
-    expect(psx_shown_script_step(&script, 1u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 0.25f, "then the first picture at its place");
+    expect(psx_shown_script_step(&script, 1u, 0u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 0.25f, "then the first picture at its place");
     psx_shown_script_presented(&script);
-    expect(psx_shown_script_step(&script, 1u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 0.75f, "then the second one of that frame");
+    expect(psx_shown_script_step(&script, 1u, 0u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 0.75f, "then the second one of that frame");
     psx_shown_script_presented(&script);
     expect(psx_shown_script_drained(&script, 1u), "with both shown the next game frame may come");
-    expect(psx_shown_script_step(&script, 1u, 2, &alpha) == PSX_SHOWN_WAIT, "and nothing more is drawn before it");
-    expect(psx_shown_script_step(&script, 2u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 0.5f, "the next frame's picture");
+    expect(psx_shown_script_step(&script, 1u, 0u, 2, &alpha) == PSX_SHOWN_WAIT, "and nothing more is drawn before it");
+    expect(psx_shown_script_step(&script, 2u, 0u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 0.5f, "the next frame's picture");
     psx_shown_script_presented(&script);
-    expect(psx_shown_script_step(&script, 3u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 1.0f, "a game frame's own swap shows that frame");
+    expect(psx_shown_script_step(&script, 3u, 0u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 1.0f, "a game frame's own swap shows that frame");
     psx_shown_script_presented(&script);
-    expect(psx_shown_script_step(&script, 4u, 2, &alpha) == PSX_SHOWN_DONE && script.shown == 4u && script.missed == 0u,
+    expect(psx_shown_script_step(&script, 4u, 0u, 2, &alpha) == PSX_SHOWN_DONE && script.shown == 4u && script.missed == 0u,
            "the script ends with every picture shown");
 }
 
@@ -318,15 +318,21 @@ void test_a_game_frames_own_swap_shows_that_frame() {
     std::vector<PsxShownPicture> pictures = {{0u, 2u, 0.3f, 640, 360, 0u}};
     PsxShownScript script{pictures.data(), 1u, 0, 0, 0, 0, 0, 0, 0};
     float alpha = -1.0f;
-    expect(psx_shown_script_step(&script, 2u, 1, &alpha) == PSX_SHOWN_PRESENT && alpha == 1.0f,
+    expect(psx_shown_script_step(&script, 2u, 0u, 1, &alpha) == PSX_SHOWN_PRESENT && alpha == 1.0f,
            "a swap the game made itself shows the later frame whatever place it was logged with");
 }
 
 void test_one_retained_frame_cannot_interpolate() {
+    PsxShownPicture pair{0u, 8u, 0.5f, 960, 540, 1u, 0u, 5u};
+    PsxShownScript match{&pair, 1u}, mismatch{&pair, 1u};
+    float mix = 0.0f;
+    expect(psx_shown_script_step(&match, 8u, 4u, 2, &mix) == PSX_SHOWN_PRESENT && mix == .5f &&
+           psx_shown_script_step(&mismatch, 8u, 6u, 2, &mix) == PSX_SHOWN_DONE && mismatch.missed == 1u,
+           "4 to 8 and 6 to 8 have different endpoints even with identical alpha");
     std::vector<PsxShownPicture> pictures = script_of({{2u, 0.5f}, {2u, 1.0f}});
     PsxShownScript script{pictures.data(), 2u, 0, 0, 0, 0, 0, 0, 0};
     float alpha = -1.0f;
-    expect(psx_shown_script_step(&script, 2u, 1, &alpha) == PSX_SHOWN_PRESENT && alpha == 1.0f && script.missed == 1u,
+    expect(psx_shown_script_step(&script, 2u, 0u, 1, &alpha) == PSX_SHOWN_PRESENT && alpha == 1.0f && script.missed == 1u,
            "one retained frame can show an endpoint but not an intermediate picture");
 }
 
@@ -343,15 +349,15 @@ void test_pictures_it_can_no_longer_draw_are_missed() {
     std::vector<PsxShownPicture> pictures = script_of({{0u, 0.5f}, {1u, 0.5f}, {2u, 0.3f}, {2u, 0.6f}, {4u, 0.5f}});
     PsxShownScript script{pictures.data(), static_cast<uint32_t>(pictures.size()), 0, 0, 0, 0, 0, 0, 0};
     float alpha = -1.0f;
-    expect(psx_shown_script_step(&script, 0u, 0, &alpha) == PSX_SHOWN_WAIT && script.next == 0u && script.missed == 0u,
+    expect(psx_shown_script_step(&script, 0u, 0u, 0, &alpha) == PSX_SHOWN_WAIT && script.next == 0u && script.missed == 0u,
            "the first saved frame waits for a snapshot without being missed");
-    expect(psx_shown_script_step(&script, 2u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 0.3f && script.missed == 2u,
+    expect(psx_shown_script_step(&script, 2u, 0u, 2, &alpha) == PSX_SHOWN_PRESENT && alpha == 0.3f && script.missed == 2u,
            "a picture of a game frame already replaced is missed, the current frame's is drawn");
     psx_shown_script_presented(&script);
     psx_shown_script_presented(&script);
-    expect(psx_shown_script_step(&script, 3u, 2, &alpha) == PSX_SHOWN_WAIT && psx_shown_script_drained(&script, 3u),
+    expect(psx_shown_script_step(&script, 3u, 0u, 2, &alpha) == PSX_SHOWN_WAIT && psx_shown_script_drained(&script, 3u),
            "a game frame with no picture of its own lets the next come at once");
-    expect(psx_shown_script_step(&script, 5u, 2, &alpha) == PSX_SHOWN_DONE && script.missed == 3u && script.shown == 2u,
+    expect(psx_shown_script_step(&script, 5u, 0u, 2, &alpha) == PSX_SHOWN_DONE && script.missed == 3u && script.shown == 2u,
            "a frame passed by is missed too");
     expect(script.late == 1u, "only the picture missed after one was shown counts as the replay falling behind");
 }
