@@ -327,9 +327,12 @@ require(
     and "EDGE_DISSOLVE_FROM" not in renderer
     and "#define EDGE_CLEAR_WIDTH 256 " in renderer
     and "#define EDGE_CLEAR_HEIGHT 192\n" in renderer
-    and '    "  if (dissolve > 0.0 && dst_factor == 0.0) {  /* where the sky or a background like the fog shows through: no filler, its colour thinned, its depth kept */\\n"\n'
+    and '    "  if (dissolve > 0.0 && dst_factor == 0.0) {\\n"\n'
     '    "    if (u_visual_options.w > 0.0) discard;\\n"\n'
-    '    "    if (u_semipass == 0) { rgb *= 1.0 - dissolve; dst_factor = dissolve; }\\n"\n'
+    '    "    if (u_semipass == 0) {\\n"\n'
+    in renderer
+    and '    "      if (u_dissolve.z < 0.5) rgb = mix(rgb, u_clear.rgb, dissolve);\\n"\n'
+    '    "      else { rgb *= 1.0 - dissolve; dst_factor = dissolve; }\\n"\n'
     in renderer
     and "u_semipass >= 3) discard" not in renderer
     and renderer.index('"  if (dissolve > 0.0 && dst_factor == 0.0) {')
@@ -369,8 +372,8 @@ require(
     "under the smooth fade the world dissolves over the last 64 units before the depth the game drops whole polygons at (far + 160, "
     "the drawn far, so the edge margin does not move it) while the game draws the sky behind it (a sky tile "
     "in the last five seconds), or where its texture's last fog shade is within a step of the frame's background (the last "
-    "fill over the whole drawing area): what shows through is that background or farther fogged geometry. An opaque pixel is thinned by the second blend "
-    "output in every pass, a batch only where its colour pass blends so; its fillers and outlines are dropped, its depth kept, "
+    "fill over the whole drawing area). Indoor fog blends into the clear colour so grown copies cannot show through. "
+    "The sky still shows through via the second blend output. Fillers and outlines are dropped, depth kept, "
     "for the void fill and the rim eraser read depth as geometry",
 )
 finish = (

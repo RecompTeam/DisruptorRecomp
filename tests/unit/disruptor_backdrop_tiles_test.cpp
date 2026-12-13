@@ -756,6 +756,13 @@ void test_sky_behind_the_world() {
     expect(disruptor_backdrop_tiles_sky_behind(read_word(kVBlanks)) == 1, "for five seconds after it");
     seed_word(kVBlanks, 1301u);
     expect(disruptor_backdrop_tiles_sky_behind(read_word(kVBlanks)) == 0, "and no longer");
+    seed_word(0x80071354u, 1u);
+    seed_word(0x80071518u, 1u);
+    seed_word(0x80077630u, 151u);
+    run_seam(cpu, kLeftSeam, kLeftWord);
+    run_seam(cpu, kQueuedSeam, kQueuedWord);
+    expect(disruptor_backdrop_tiles_sky_behind(1303u) == 1, "a fresh opening still shows sky in Training");
+    expect(disruptor_backdrop_tiles_sky_behind(1304u) == 0, "the green corridor returns to solid fog after the turn");
     *g_marks = PsxWsScreenTiles{};
 }
 

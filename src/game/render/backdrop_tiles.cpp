@@ -57,6 +57,7 @@ int32_t g_own_left = 0;
 int32_t g_margin = 0;
 bool g_sky_seen = false;
 uint32_t g_sky_at = 0u;
+uint32_t g_sky_lifetime = kSkyVBlanks;
 uint32_t g_cells_read_at = ~0u;
 disruptor::sky_panorama::Cells g_cells_told;
 
@@ -67,6 +68,11 @@ void tell_panorama(const CPUState *cpu) {
     if (now == g_cells_read_at) return;
     g_cells_read_at = now;
     const auto word = [cpu](uint32_t address) { return cpu->read_word(address); };
+    // A turn in Training's green corridor queues a side opening that is gone two ticks later.
+    const uint32_t sector = word(0x80077630u) & 255u;
+    const bool corridor = (sector >= 128u && sector <= 130u) || sector == 150u || sector == 151u;
+    g_sky_lifetime = corridor && (word(0x80071354u) & 255u) == 1u && (word(0x80071518u) & 255u) == 1u
+        ? 2u : kSkyVBlanks;
     const uint32_t descriptor = cpu->read_word(sky::kDescriptorPointer);
     const sky::Cells cells = sky::read(word, descriptor);
     const bool changed = !(cells == g_cells_told);
@@ -147,5 +153,5 @@ extern "C" void disruptor_backdrop_tiles_instruction_hook(
 
 /* Whether the world stands against the sky: indoors the void behind it is the clear colour, which nothing should show. */
 extern "C" int disruptor_backdrop_tiles_sky_behind(uint32_t vblanks) {
-    return g_sky_seen && vblanks - g_sky_at <= kSkyVBlanks ? 1 : 0;
+    return g_sky_seen && vblanks - g_sky_at <= g_sky_lifetime ? 1 : 0;
 }
