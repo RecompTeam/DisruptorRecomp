@@ -162,7 +162,7 @@ $Build = Join-Path $Root $BuildName
 $BuildFresh = @(Get-CMakeFreshArguments $Build)
 Invoke-Checked {
     cmake @BuildFresh -S $Root -B $Build @Generator -DCMAKE_BUILD_TYPE=Release `
-        -DPSX_RECOMP_UI=OFF -DPSX_ENABLE_VULKAN=OFF
+        -DPSX_RECOMP_UI=OFF
 }
 Invoke-Checked { cmake --build $Build --config Release --parallel }
 Invoke-Checked { ctest --test-dir $Build -C Release --output-on-failure }

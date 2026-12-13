@@ -444,8 +444,7 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
                                   ? settings.diagnostic_view : 0);
     }
     // A file may name one half of the list: the other is off, as the list starts.
-    gl_renderer_set_multisampling(settings.multisampling);
-    gl_renderer_set_sample_shading(settings.sample_shading ? 1 : 0);
+    set_display_samples(settings.multisampling, settings.sample_shading);
     if (!env_override_present("PSX_TEXTURE_FILTER") && !env_override_present("PSX_TEXTURE_LOD") && !env_override_present("PSX_ANISO"))
         set_texture_filtering(stored(settings, *find_option("disruptor.texture_filtering")));
     (void)disruptor_far_rendering_set_preset(stored(settings, *find_option("disruptor.draw_distance")));
@@ -587,8 +586,7 @@ void apply_pending_preferences() {
         changed("disruptor.occlusion_strength"))
         gl_renderer_set_ssao_shape(static_cast<float>(pending.occlusion_reach), pending.occlusion_strength / 100.0f);
     if (changed("disruptor.multisampling")) {
-        gl_renderer_set_multisampling(pending.multisampling);
-        gl_renderer_set_sample_shading(pending.sample_shading ? 1 : 0);
+        set_display_samples(pending.multisampling, pending.sample_shading);
     }
     if (changed("disruptor.texture_filtering"))
         set_texture_filtering(stored(pending, *find_option("disruptor.texture_filtering")));

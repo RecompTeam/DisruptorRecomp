@@ -109,6 +109,13 @@ static constexpr std::string_view lighting_scene_pipeline = "8bd590ecd3beaad01d9
 static constexpr std::string_view sprite_clip_pipeline = "661520a00343d510133dbc102db658c5afc276cff935602abd2de43c77192954";
 // Adjacent picture bounds live only in the transient sprite tags and draw commands.
 static constexpr std::string_view impact_art_pipeline = "f70d6b3e49d0def3308523114a8f6e6be6cb51dd90849dd6add6376cb3f6e41a";
+// The GP1 mode-change notification updates renderer-owned resources. The guest and provider layouts are identical.
+static constexpr std::string_view vulkan_scanout_pipeline = "4bca85527013efb08d0977bbb5179fa6d4baad12c404eb16cfeae1be92f9e523";
+// The rotated display culls GP0 submissions without changing the state wire or any provider schema.
+static constexpr std::string_view unordered_view_pipeline = "21851713fc5df3089775b1eb3e94f6d3ed5d2316a74f4a25ff3e2b97be5cf691";
+static constexpr std::string_view rotating_view_pipeline = "7852815cabaea5f06c5746d8f987091dd08440d9c7f508ff77a4f4b3eaf27f3d";
+// Vulkan presentation changes the display only, leaving the snapshot providers unchanged.
+static constexpr std::string_view vulkan_display_pipeline = "897adc6fc571c3b077d118c7ba1fd8678177577d553758c52d54699018482bf5";
 static bool frame_state_layout(std::string_view id) {
     return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline ||
         id == camera_projection_pipeline || id == camera_frame_pipeline || id == projected_light_pipeline ||
@@ -116,7 +123,7 @@ static bool frame_state_layout(std::string_view id) {
         id == relocated_visibility_pipeline || id == projected_backdrop_pipeline || id == blast_animation_pipeline ||
         id == drain_animation_pipeline || id == drain_source_animation_pipeline || id == blast_wave_pipeline ||
         id == menu_light_pipeline || id == temporal_world_pipeline || id == lighting_scene_pipeline || id == sprite_clip_pipeline ||
-        id == impact_art_pipeline;
+        id == impact_art_pipeline || id == vulkan_display_pipeline || id == vulkan_scanout_pipeline || id == rotating_view_pipeline || id == unordered_view_pipeline;
 }
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {

@@ -1,18 +1,20 @@
-diff --git a/runtime/include/gpu_vk_renderer.h b/runtime/include/gpu_vk_renderer.h
-index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..ad798ee042f474eb144d1b7dfe625b403396c2ce 100644
---- a/runtime/include/gpu_vk_renderer.h
-+++ b/runtime/include/gpu_vk_renderer.h
-@@ -12,6 +12,9 @@
+diff --git a/runtime\include\gpu_vk_renderer.h b/runtime\include\gpu_vk_renderer.h
+index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..1bff3916edef7e934ac7e1506903c9f6aa05fc24 100644
+--- a/runtime\include\gpu_vk_renderer.h
++++ b/runtime\include\gpu_vk_renderer.h
+@@ -12,6 +12,11 @@
   *
   * The backend supplies its vtable through vk_backend_get() (NULL until a context
   * is created and the pipeline is ready). */
 +
 +#include <stdint.h>
++#include <stddef.h>
 +#include "display_scanout.h"
++#include "gpu_presentation.h"
  
  struct SDL_Window;
  
-@@ -38,7 +41,7 @@
+@@ -38,7 +43,7 @@
  /* Present an ARGB8888 image as a letterboxed quad (24-bit FMV frames and the
   * display-disabled clear). force_4_3 pillarboxes at native 4:3. */
  void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
@@ -21,3 +23,64 @@ index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..ad798ee042f474eb144d1b7dfe625b40
  void vk_renderer_present_blank(void);
  
  /* Sync the GPU VRAM image down into the CPU VRAM mirror (screenshots, debug
+@@ -51,6 +56,60 @@
+ /* Set the present policy: 1=tear-free, 0=IMMEDIATE (lowest latency, may tear),
+  * -1=MAILBOX. Tear-free prefers MAILBOX because the frontend already paces
+  * frames; unsupported modes fall back to FIFO (always available). */
++void vk_renderer_set_multisampling(int count, int per_sample);
++int vk_renderer_multisampling(void);
++int vk_renderer_sample_shading(void);
++/* Startup and scripts retain the requested mode even when this swapchain only offers FIFO. */
++int vk_renderer_configure_interpolation(int enabled, double refresh, int requested, int mode);
++int vk_renderer_set_interpolation(int enabled, double refresh, int requested, int mode);
++int vk_renderer_interpolation_enabled(void);
++int vk_renderer_records_geometry(void);
++void vk_renderer_interpolation_stats(uint64_t out[6]);
++void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle, void (*wait_until)(uint64_t), int allowed,int linear);
++void vk_renderer_shown_log_begin(uint64_t first,uint64_t period);
++void vk_renderer_shown_log_end(void);
++int vk_renderer_shown_log_take(PsxShownPicture *out,int room,unsigned *lost);
++uint64_t vk_renderer_shown_captures(void);
++void vk_renderer_set_texture_lod(int levels,int anisotropy);
++int vk_renderer_internal_scale_live_capable(void);
++int vk_renderer_set_internal_scale_live(int asked);
++typedef struct {
++    float x, y, depth;
++    uint32_t rgb;
++    uint64_t identity;
++    uint8_t u, v;
++} PsxVkViewCorner;
++typedef struct {
++    PsxVkViewCorner corner[4];
++    uint16_t clut, page;
++    uint8_t command;
++    uint32_t bucket, before;
++    int order, left, right;
++    size_t sequence;
++} PsxViewQuad;
++static inline int psx_view_opaque_quad(uint32_t command) {
++    return command == 0x3cu || command == 0x3du;
++}
++void vk_renderer_begin_view_faces(int top,int game);
++int vk_renderer_collecting_view_faces(void);
++int vk_renderer_view_bounds_intersect(const uint32_t screen[4]);
++void vk_renderer_stage_view_quad(const PsxViewQuad *face);
++extern int vk_renderer_pending_view_links;
++void vk_renderer_visit_view_link(uint32_t address);
++void vk_renderer_set_fog_range(float start,float end);
++void vk_renderer_set_gap_fill(int enabled);
++void vk_renderer_set_fade(int on,int rows,float start,float step,float side,int power);
++void vk_renderer_set_fade_blocks(const int *blocks,int count);
++void vk_renderer_set_world_depth(int enabled);
++void vk_renderer_set_sprite_depth_read(int enabled);
++void vk_renderer_gpu_busy_enable(int enabled);
++double vk_renderer_gpu_busy_ms(int *count);
++int gpu_shown_snapshot_claim(void);
++void gpu_shown_snapshot_store(uint8_t *rgb,int width,int height,int sequence);
++int vk_renderer_snapshot_supported(void);
++void vk_renderer_snapshot_poll(void);
++int vk_renderer_shown_script(const PsxShownPicture *pictures, int count, uint64_t first, uint64_t period);
++void vk_renderer_shown_counts(unsigned *shown,unsigned *missed,unsigned *late,unsigned *timeouts,unsigned *left);
+ void vk_renderer_set_present_mode(int mode);
+ void vk_renderer_set_display_aspect(int num, int den);
+ 

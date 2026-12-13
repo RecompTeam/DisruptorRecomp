@@ -3,6 +3,30 @@
 extern const unsigned char disruptor_archive_atlas[];
 extern const size_t disruptor_archive_atlas_size;
 
+#ifdef PSX_HAVE_VULKAN
+size_t psx_vk_surface_data(uint32_t *words) {
+    const size_t seams = 96 * 36;
+    const size_t bytes = (seams + 2 + DISRUPTOR_ARCHIVE_FRAME_WIDTH * DISRUPTOR_ARCHIVE_FRAME_HEIGHT *
+                          DISRUPTOR_ARCHIVE_FRAME_COUNT) * sizeof(uint32_t);
+    if (!words) return bytes;
+    memset(words,0,bytes);
+    for (size_t i = 0; i < sizeof fortress_water_patch_entries / sizeof *fortress_water_patch_entries; ++i)
+        words[fortress_water_patch_entries[i][0]] = fortress_water_patch_entries[i][1];
+    int width = 0, height = 0;
+    unsigned char *pixels = stbi_load_from_memory(disruptor_archive_atlas,(int)disruptor_archive_atlas_size,
+                                                 &width,&height,NULL,4);
+    if (pixels && width == DISRUPTOR_ARCHIVE_FRAME_WIDTH &&
+        height == DISRUPTOR_ARCHIVE_FRAME_HEIGHT * DISRUPTOR_ARCHIVE_FRAME_COUNT) {
+        words[seams] = width;
+        words[seams+1] = height;
+        memcpy(words+seams+2,pixels,(size_t)width*height*4);
+    }
+    stbi_image_free(pixels);
+    return bytes;
+}
+
+#endif
+
 static int s_archive_frame;
 static int32_t s_archive_eye[3];
 static GLuint s_archive_atlas;

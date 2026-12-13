@@ -125,10 +125,12 @@ require(
 for name in menu_files[1:]:
     source = read(name)
     require(
-        source.startswith('#include "game/ui/menu/menu.h"\n\nnamespace disruptor::menu {\n')
+        source.startswith('#include "game/ui/menu/menu.h"\n')
+        and "namespace disruptor::menu {\n" in source
         and source.endswith("}  // namespace disruptor::menu\n")
         and source.count("namespace disruptor::menu {") == 1
-        and "#include" not in source[10:],
+        and "#include" not in source.split("namespace disruptor::menu {", 1)[1]
+        and (name.endswith("/menu.cpp") or source.count("#include") == 1),
         f"{name} must hold its definitions in the menu's namespace, behind the menu's one header",
     )
 for tab in ("controls", "enhancements", "audio", "experimental", "debug", "cheats", "system", "language"):
@@ -324,7 +326,7 @@ require(
     and "psx_game_crosshair_use_snapshot(0, 0);" in function_body(gl, "render_host_ui_for_swap")
     and "    if (psx_host_ui_render_apart()) {\n        if (g_menu.imgui_ready) render_crosshair_apart(width, height);\n"
     "        return;\n    }\n"
-    in function_body(menu, "render_gl")
+    in function_body(menu, "render_menu")
     and "disruptor_mouse_crosshair_shown" not in function_body(menu, "render_crosshair_apart")
     and "impact_indicator::shown(" not in function_body(menu, "render_crosshair_apart")
     and menu.count('gl_renderer_render_thread_sync("menu")') == 2
@@ -599,7 +601,7 @@ require(
     "mouse mod must cooperate with host menu input capture",
 )
 require(
-    "draw_pause_row_behind_menu(width, height);" in function_body(menu, "render_gl")
+    "draw_pause_row_behind_menu(width, height);" in function_body(menu, "render_menu")
     and "draw_pause_row(width, height, ImGui::GetBackgroundDrawList());" in read("src/game/ui/menu/state_browser.cpp"),
     "the host SAVE STATES line is drawn behind the modern settings, not lost or placed over the settings window",
 )
@@ -1127,7 +1129,7 @@ staged_keys = set(re.findall(r'\bmark\("([\w.]+)"', menu)) | set(
 )
 applied_keys = set(re.findall(r'\bchanged\("([\w.]+)"\)', function_body(menu, "apply_pending_preferences")))
 legacy_light_offsets = {"disruptor.sun_turn", "disruptor.sun_raise"}
-launcher_only = {"disruptor.hd_movies"}
+launcher_only = {"disruptor.hd_movies", "video.renderer"}
 restart_only = {"disruptor.enhanced_skyboxes"}
 automatic_render_controls = {
     "disruptor.render_thread",
@@ -1147,7 +1149,7 @@ fixed_light_amounts = {
     "disruptor.shot_light_strength",
 }
 require(
-    len(shared_keys) == 95
+    len(shared_keys) == 96
     and staged_keys
     == shared_keys
     - legacy_light_offsets

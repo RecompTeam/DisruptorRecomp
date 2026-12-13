@@ -2443,6 +2443,7 @@ static int ddgi_probe_copy(DdgiProbeAtlas *to, const DdgiProbeAtlas *from) {
         }
     }
     if (s_ddgi_copy_failed) {
+        if (s_ddgi_vk_active) return 0;
         for (int field = 0; field < DDGI_PROBE_FIELDS; ++field) if (counts[field]) {
             const int w = ddgi_probe_width(field), h = ddgi_probe_height(field);
             p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, from->fbo[field]);
@@ -2631,7 +2632,7 @@ static void ddgi_probe_update(DdgiFrame *now) {
     if (!wide_transfer_succeeded()) goto probe_failed;
     if (bank->ready) p_glDeleteSync(bank->ready);
     bank->ready = s_interp_enabled ? p_glFenceSync(PSXGL_SYNC_GPU_COMMANDS_COMPLETE, 0) : NULL;
-    if (s_interp_enabled && !bank->ready) goto probe_failed;
+    if (s_interp_enabled && !s_ddgi_vk_active && !bank->ready) goto probe_failed;
     const uint64_t stamp = ++s_ddgi_probe_serial;
     if (target != previous && s_ddgi_probe_head.stamp) memcpy(bank->tile, s_ddgi_probe_bank[previous].tile, sizeof bank->tile);
     for (int probe = 0; probe < DDGI_PROBES; ++probe) {
@@ -3010,7 +3011,7 @@ static void ddgi_update(float cy) {
         ssao_mode();
         fprintf(stdout, "psxrecomp: GL probe lighting could not start, switched off\n");
     } else {
-        const int timing = getenv("PSX_DDGI") != NULL;
+        const int timing = !s_ddgi_vk_active && getenv("PSX_DDGI") != NULL;
         if (timing) {
             if (!s_ddgi_query) p_glGenQueries(1, &s_ddgi_query);
             if (s_ddgi_query_open && s_ddgi_updates % 60u == 31u) {
@@ -3056,8 +3057,17 @@ static void ddgi_update(float cy) {
         }
         /* The picture was drawn turned about the eye by the smooth turn's part of a step: the rows that read it are too. */
         psx_ddgi_turn_rows(now->rows, shot->turn);
+#ifdef PSX_HAVE_VULKAN
+        if (s_ddgi_vk_active && s_ddgi_vk_pitch_sin != 0.0f) {
+            for (int k=0;k<4;++k) {
+                const float y=now->rows[1][k],z=now->rows[2][k];
+                now->rows[1][k]=s_ddgi_vk_pitch_cos*y+s_ddgi_vk_pitch_sin*z;
+                now->rows[2][k]=s_ddgi_vk_pitch_cos*z-s_ddgi_vk_pitch_sin*y;
+            }
+        }
+#endif
         for (int a = 0; a < 3; ++a) now->offset[a] = (float)cam.offset[a];
-        now->centre_y = (float)cam.centre_y16 / 65536.0f;
+        now->centre_y = s_ddgi_vk_active ? 120.0f : (float)cam.centre_y16 / 65536.0f;
         now->focal = (float)cam.focal;
         psx_ddgi_camera_back(now->rows, now->offset, now->back, now->eye);
         static int no_grid = -1;
@@ -3520,7 +3530,7 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     /* The air reaches as far as the fog leaves anything, a long way where there is none. */
     const float air_far = s_fade_rows > 1 && s_fade_step > 0.0f ? s_fade_start + s_fade_step * (float)s_fade_rows : 8000.0f;
     const float air_density = s_ddgi_shadows && !teleport_warp && (f->air >= 0 || directional) ? f->air_set[0] : 0.0f;
-    const char *dump_path = getenv("PSX_DDGI_AIR_DUMP"), *dump_at = getenv("PSX_DDGI_AIR_DUMP_AT");
+    const char *dump_path = s_ddgi_vk_active ? NULL : getenv("PSX_DDGI_AIR_DUMP"), *dump_at = getenv("PSX_DDGI_AIR_DUMP_AT");
     const int sky_target = maps && (f->sun_colour[0] + f->sun_colour[1] + f->sun_colour[2]) > 0.0f && !f->air_ends;
     const int sky_weights = sky_target && f->sky_fill[3] > 0.0f &&
                             !s_ddgi_lamp_view && f->air_set[4] <= 0.5f && !(dump_path && dump_at);
@@ -3563,7 +3573,7 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     if (fast_lamps) p_glUniform4fv(ctx->la.lamp, fast_lamps * 3, lamps);
     static GLuint timer[2];
     static unsigned passes[2];
-    const int slot = thread ? 1 : 0, timing = getenv("PSX_DDGI") != NULL;
+    const int slot = thread ? 1 : 0, timing = !s_ddgi_vk_active && getenv("PSX_DDGI") != NULL;
     if (timing) {
         if (!timer[slot]) p_glGenQueries(1, &timer[slot]);
         else if (passes[slot] % 120u == 119u) {

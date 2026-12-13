@@ -452,23 +452,22 @@ require(
     "setting of its own, so an older file keeps them, and the launcher's Enhancements page shows the anti-aliasing list alone",
 )
 require(
-    "    gl_renderer_set_sample_shading(settings.sample_shading ? 1 : 0);\n" in menu
+    "    set_display_samples(settings.multisampling, settings.sample_shading);\n" in menu
     and '"disruptor.sample_shading"' not in menu + enhancements + experimental
     and "mark_sample_shading" not in menu + enhancements + experimental,
     "supersampling is the anti-aliasing list's shading: no row of its own, and every start applies it",
 )
 require(
     '    const Option& antialiasing = *find_option("disruptor.multisampling");\n'
-    "    running.multisampling = gl_renderer_multisampling();\n"
-    "    running.sample_shading = gl_renderer_sample_shading() != 0;\n"
+    "    running.multisampling = display_samples();\n"
+    "    running.sample_shading = display_sample_shading();\n"
     "    int level = antialiasing.get(running);\n"
     '    const bool sampling_applies = applies("disruptor.multisampling");\n'
     "    if (!sampling_applies) ImGui::BeginDisabled();\n"
     "    ImGui::SetNextItemWidth(260.0f);\n"
     '    if (option_list("disruptor.multisampling", &level)) {\n'
     "        antialiasing.set(running, level);\n"
-    "        gl_renderer_set_multisampling(running.multisampling);\n"
-    "        gl_renderer_set_sample_shading(running.sample_shading ? 1 : 0);\n"
+    "        set_display_samples(running.multisampling, running.sample_shading);\n"
     "        mark_antialiasing(level);\n"
     "    }\n"
     "    if (!sampling_applies) ImGui::EndDisabled();\n"
@@ -476,12 +475,12 @@ require(
     and "multisampling" not in experimental
     and "downscale_averaging" not in enhancements + experimental
     and "edge_smoothing" not in enhancements + experimental
-    and "    gl_renderer_set_multisampling(settings.multisampling);\n" in menu
+    and "    set_display_samples(settings.multisampling, settings.sample_shading);\n" in menu
     and "    gl_renderer_set_downscale_averaging(0);\n    gl_renderer_set_edge_smoothing(0);\n" in menu
     and "gl_renderer_set_downscale_averaging(settings" not in menu
     and "gl_renderer_set_edge_smoothing(settings" not in menu
-    and '    if (changed("disruptor.multisampling")) {\n        gl_renderer_set_multisampling(pending.multisampling);\n'
-    "        gl_renderer_set_sample_shading(pending.sample_shading ? 1 : 0);\n    }\n"
+    and '    if (changed("disruptor.multisampling")) {\n'
+    "        set_display_samples(pending.multisampling, pending.sample_shading);\n    }\n"
     in menu
     and 'changed("disruptor.downscale_averaging")' not in menu
     and 'changed("disruptor.edge_smoothing")' not in menu

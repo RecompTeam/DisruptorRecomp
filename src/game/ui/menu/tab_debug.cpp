@@ -44,12 +44,12 @@ unsigned load_picture(const fs::path &file, float *tall) {
     std::string_view rgb;
     if (!disruptor::capsule::preview_decode(bytes, width, height, rgb)) return 0;
     if (tall) *tall = static_cast<float>(height) / static_cast<float>(width);
-    return gl_renderer_picture(reinterpret_cast<const unsigned char *>(rgb.data()), static_cast<int>(width), static_cast<int>(height));
+    return menu_picture(reinterpret_cast<const unsigned char *>(rgb.data()), static_cast<int>(width), static_cast<int>(height));
 }
 
 /* Under the mouse a capsule's pictures play in order, four a second: they were taken two a second. */
 void drop_film() {
-    for (const unsigned picture : g_menu.capsule_film) gl_renderer_picture_free(picture);
+    for (const unsigned picture : g_menu.capsule_film) menu_picture_free(picture);
     g_menu.capsule_film.clear();
     g_menu.capsule_film_of.clear();
 }
@@ -66,7 +66,7 @@ void draw_film(const fs::path &folder, const disruptor::capsule::Stored &kept, f
     if (g_menu.capsule_film.empty()) return;
     const unsigned picture = g_menu.capsule_film[static_cast<size_t>(ImGui::GetTime() * 4.0) % g_menu.capsule_film.size()];
     ImGui::BeginTooltip();
-    if (picture) ImGui::Image(static_cast<ImTextureID>(picture), ImVec2(480.0f, 480.0f * tall));
+    if (picture) ImGui::Image(menu_texture(picture), ImVec2(480.0f, 480.0f * tall));
     ImGui::EndTooltip();
 }
 
@@ -78,7 +78,7 @@ void draw_capsules() {
         g_menu.capsules_read = ImGui::GetTime();
         for (auto thumb = g_menu.capsule_thumbs.begin(); thumb != g_menu.capsule_thumbs.end();) {
             const bool listed = std::any_of(g_menu.capsules.begin(), g_menu.capsules.end(), [&](const capsule::Stored &kept) { return kept.name == thumb->first; });
-            if (!listed) gl_renderer_picture_free(thumb->second.picture);
+            if (!listed) menu_picture_free(thumb->second.picture);
             thumb = listed ? std::next(thumb) : g_menu.capsule_thumbs.erase(thumb);
         }
         if (std::none_of(g_menu.capsules.begin(), g_menu.capsules.end(), [](const capsule::Stored &kept) { return kept.name == g_menu.capsule_film_of; })) drop_film();
@@ -111,7 +111,7 @@ void draw_capsules() {
         const bool asked = g_menu.capsule_asked == kept.name;
         DevMenuState::CapsuleThumb &thumb = g_menu.capsule_thumbs[kept.name];
         if (thumb.pictures != kept.pictures || thumb.revised != kept.revised) {
-            gl_renderer_picture_free(thumb.picture);
+            menu_picture_free(thumb.picture);
             thumb.picture = kept.pictures ? load_picture(all / kept.name / capsule::preview_name(kept.pictures - 1), &thumb.tall) : 0;
             thumb.pictures = kept.pictures;
             thumb.revised = kept.revised;
@@ -119,7 +119,7 @@ void draw_capsules() {
         ImGui::TableNextRow();
         ImGui::PushID(kept.name.c_str());
         ImGui::TableNextColumn();
-        if (thumb.picture) ImGui::Image(static_cast<ImTextureID>(thumb.picture), ImVec2(wide, wide * thumb.tall));
+        if (thumb.picture) ImGui::Image(menu_texture(thumb.picture), ImVec2(wide, wide * thumb.tall));
         else ImGui::Dummy(ImVec2(wide, wide * 0.5625f));
         if (thumb.picture && ImGui::IsItemHovered()) draw_film(all / kept.name, kept, thumb.tall);
         ImGui::TableNextColumn();

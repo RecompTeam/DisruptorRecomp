@@ -71,6 +71,10 @@ require(
 
 require(
     """static void ssao_mode(void) {
+    publish_vk_ambient();
+#ifdef PSX_HAVE_VULKAN
+    if (gr_backend()==GR_BACKEND_VULKAN) vk_renderer_set_light_enabled(ddgi_wanted() && !s_uv_view);
+#endif
     const int mode = s_uv_view ? 0 : s_ssao_view ? s_ssao_view + 1 : (s_ssao_on || ddgi_wanted());
     if (mode && !s_ssao) memset(s_wide_depth_shown, 0xFF, sizeof s_wide_depth_shown);
     s_ssao = mode;
@@ -90,11 +94,13 @@ void gl_renderer_set_ssao_view(int view) {
     and """void gl_renderer_set_ssao_tilt(float tilt) {
     GL_RT_SYNC(__func__);
     if (tilt >= 0.0f && tilt < 0.95f) s_ssao_tilt = tilt;
+    publish_vk_ambient();
 }
 void gl_renderer_set_ssao_shape(float radius, float strength) {
     GL_RT_SYNC(__func__);
     if (radius > 0.0f) s_ssao_radius = radius;
     if (strength >= 0.0f) s_ssao_strength = strength;
+    publish_vk_ambient();
 }
 """
     in renderer

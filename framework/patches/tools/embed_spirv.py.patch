@@ -1,0 +1,13 @@
+diff --git a/tools\embed_spirv.py b/tools\embed_spirv.py
+index d9493c06319a25d983cc689a0cdb065dbd6b61e8..abc7d44fd58f9b8eeac9329372b4e66a5617ea32 100644
+--- a/tools\embed_spirv.py
++++ b/tools\embed_spirv.py
+@@ -45,7 +45,7 @@
+       for sh in a.shaders:
+         name, stage = ident(sh)
+         spv = os.path.join(scratch, os.path.basename(sh) + ".spv")
+-        cmd = [a.glslc, "--target-env=vulkan1.1", "-O", sh, "-o", spv]
++        cmd = [a.glslc, "--target-env=vulkan1.1", "-O", "-I" + os.path.dirname(os.path.abspath(a.out)), sh, "-o", spv]
+         r = subprocess.run(cmd, capture_output=True, text=True)
+         if r.returncode != 0:
+             sys.stderr.write("glslc failed for %s:\n%s\n" % (sh, r.stderr))

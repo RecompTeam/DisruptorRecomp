@@ -1,0 +1,1043 @@
+/* A bracket owns the exact texture versions and ordered display vertices used by its two real frames. */
+enum { VK_HISTORY_TEXTURES = 128, VK_HISTORY_COMMANDS = 2048 };
+typedef union {
+    TexVert tex;
+    Vert geo;
+} VkHistoryVertex;
+typedef struct {
+    int first, count, textured, texture, retail, held, sorted, gap, grown, semi, mask, check, filter, twin[4], top, end,
+        left, right, nearest, palette;
+} VkHistoryCommand;
+typedef struct {
+    int active, bad, width, height, top, base_x, world, nc, nt;
+    uint16_t clear;
+    uint32_t material_tick;
+    uint64_t refs[2];
+    VkDescriptorSet panorama;
+    int sky_texture;
+    VkSkyParams sky;
+#ifdef PSX_HAS_GAME_HOST
+    VkAtmosphere atmosphere;
+#endif
+    GpuTemporalBuffer commands, vertices, triangles;
+    GpuTemporalCachedIndex index;
+} VkRecordedScene;
+typedef struct {
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    VkImageLayout layout;
+    VkDescriptorSet set;
+    uint64_t revision, stamp[HISTORY_ROWS][HISTORY_COLS];
+    VkTileMask locked, ready;
+    unsigned users;
+} VkRecordedTexture;
+typedef struct {
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    void *map;
+    size_t room;
+} VkReplayBuffer;
+
+static VkRecordedScene s_building[VK_WIDE_GAME_SURF][2], s_last_scene, s_now_scene;
+static VkRecordedTexture s_recorded_textures[VK_HISTORY_TEXTURES];
+static VkDescriptorPool s_recorded_pool;
+static int s_recent_texture = -1;
+static VkReplayBuffer s_replay_buffers[VK_FRAMES];
+static GpuTemporalMeshWorkspace s_motion_workspace;
+static GpuTemporalBuffer s_from_buf, s_matches_buf, s_old_from_buf, s_old_to_buf, s_gone_buf;
+static GpuTemporalCamera s_motion_camera;
+static GpuTemporalMeshStats s_motion_stats;
+static uint64_t s_bracket, s_last_drawn_bracket, s_match_bracket;
+static uint64_t s_extra_cost, s_costly_until, s_cost_sample, s_last_native_deadline;
+static int s_pair_moving;
+static PsxShownScript s_vk_script;
+void vk_renderer_shown_log_begin(uint64_t first, uint64_t period) {
+    psx_shown_log_begin(&s_vk_shown_log);
+    s_shown_first = first;
+    s_shown_period = period;
+    s_shown_epoch = SDL_GetPerformanceCounter();
+}
+void vk_renderer_shown_log_end(void) {
+    s_vk_shown_log.on = 0;
+}
+int vk_renderer_shown_log_take(PsxShownPicture *out, int room, unsigned *lost) {
+    if (lost)
+        *lost = s_vk_shown_log.lost;
+    return out && room > 0 ? (int)psx_shown_log_take(&s_vk_shown_log, out, (uint32_t)room) : 0;
+}
+uint64_t vk_renderer_shown_captures(void) {
+    return s_base_count;
+}
+
+static void recorded_clear(VkRecordedScene *s) {
+    for (int k = 0; k < VK_HISTORY_TEXTURES; ++k)
+        if ((s->refs[k / 64] >> (k % 64)) & 1u)
+            if (!--s_recorded_textures[k].users)
+                memset(&s_recorded_textures[k].locked, 0, sizeof(VkTileMask));
+    s->refs[0] = s->refs[1] = 0;
+    s->active = s->bad = s->nt = s->nc = s->world = 0;
+    s->index.count = -1;
+    s->panorama = VK_NULL_HANDLE;
+    s->sky_texture = -1;
+}
+static void recorded_free(VkRecordedScene *s) {
+    recorded_clear(s);
+    free(s->commands.data);
+    free(s->vertices.data);
+    free(s->triangles.data);
+    free(s->index.storage.data);
+    *s = (VkRecordedScene){0};
+}
+#include "gpu_vk_color_between.c.inc"
+static void between_invalidate(void) {
+    color_reset();
+    for (int i = 0; i < VK_WIDE_GAME_SURF; ++i)
+        for (int band = 0; band < 2; ++band)
+            recorded_clear(&s_building[i][band]);
+    recorded_clear(&s_last_scene);
+    recorded_clear(&s_now_scene);
+    memset(&s_motion_camera, 0, sizeof s_motion_camera);
+    s_pair_moving = 0;
+    s_extra_cost = s_cost_sample = s_costly_until = 0;
+    s_last_native_deadline = 0;
+    ++s_cadence_epoch;
+    memset(&s_cadence,0,sizeof s_cadence);
+    s_last_drawn_bracket = s_match_bracket = 0;
+    ++s_bracket;
+}
+static void between_shutdown(void) {
+    between_invalidate();
+    for (int i = 0; i < VK_WIDE_GAME_SURF; ++i)
+        for (int band = 0; band < 2; ++band)
+            recorded_free(&s_building[i][band]);
+    recorded_free(&s_last_scene);
+    recorded_free(&s_now_scene);
+    if (s_recorded_pool)
+        p_vkDestroyDescriptorPool(s_dev, s_recorded_pool, NULL);
+    s_recorded_pool = VK_NULL_HANDLE;
+    s_recent_texture = -1;
+    for (int i = 0; i < VK_HISTORY_TEXTURES; ++i) {
+        VkRecordedTexture *t = &s_recorded_textures[i];
+        if (t->view)
+            p_vkDestroyImageView(s_dev, t->view, NULL);
+        if (t->image)
+            p_vkDestroyImage(s_dev, t->image, NULL);
+        if (t->memory)
+            p_vkFreeMemory(s_dev, t->memory, NULL);
+        *t = (VkRecordedTexture){0};
+    }
+    for (int i = 0; i < VK_FRAMES; ++i) {
+        VkReplayBuffer *b = &s_replay_buffers[i];
+        if (b->map)
+            p_vkUnmapMemory(s_dev, b->memory);
+        if (b->buffer)
+            p_vkDestroyBuffer(s_dev, b->buffer, NULL);
+        if (b->memory)
+            p_vkFreeMemory(s_dev, b->memory, NULL);
+        *b = (VkReplayBuffer){0};
+    }
+    GpuTemporalBuffer *scratch[] = {&s_from_buf,
+                                    &s_matches_buf,
+                                    &s_old_from_buf,
+                                    &s_old_to_buf,
+                                    &s_gone_buf,
+                                    &s_motion_workspace.arrays,
+                                    &s_motion_workspace.pair_tables,
+                                    &s_motion_workspace.reverse_index};
+    for (unsigned i = 0; i < sizeof scratch / sizeof *scratch; ++i) {
+        free(scratch[i]->data);
+        *scratch[i] = (GpuTemporalBuffer){0};
+    }
+    free(s_motion_workspace.nodes);
+    s_motion_workspace = (GpuTemporalMeshWorkspace){0};
+    free(s_vk_script.pictures);
+    s_vk_script = (PsxShownScript){0};
+    s_between_scripted = 0;
+}
+static int patchable(const VkRecordedTexture *t, const VkTileMask *needed, VkTileMask *dirty) {
+    for (int y = 0; y < HISTORY_ROWS; ++y) {
+        uint32_t missing = 0, read = needed->row[y];
+        if (t->revision == s_raw_revision)
+            read &= ~t->ready.row[y];
+        while (read) {
+            unsigned x = first_tile(read);
+            uint32_t bit = UINT32_C(1) << x;
+            read &= ~bit;
+            if (t->stamp[y][x] == s_tile_stamp[y][x])
+                continue;
+            if (t->users && (t->locked.row[y] & bit))
+                return 0;
+            missing |= bit;
+        }
+        dirty->row[y] = missing;
+    }
+    return 1;
+}
+static VkTileMask recorded_footprint(uint32_t first, uint32_t count) {
+    VkTileMask mask = {0};
+    if (s_tb_retail) {
+        memset(&mask, 0xff, sizeof mask);
+        return mask;
+    }
+    int previous = -1;
+    for (uint32_t vertex = first; vertex < first + count; vertex += 3) {
+        const float *v = s_tmap[vertex].v;
+        /* Animated materials can read other atlas cells and palettes outside their current UV rectangle. */
+        if (v[33] != 0.f) { memset(&mask,0xff,sizeof mask); return mask; }
+        int px = (int)v[8], py = (int)v[9], cx = (int)v[10], cy = (int)v[11], depth = (int)v[12];
+        int key = (px >> 6) | ((py >> 8) << 4) | (depth << 5) | ((cx >> 4) << 7) | (cy << 13);
+        if (key == previous)
+            continue;
+        previous = key;
+        /* Texture windows, xBR and derivative-based filters can read outside a triangle's nominal UV bounds. */
+        tile_rect(&mask, px, py, 64 << depth, 256);
+        if (depth < 2) {
+            const int words = depth ? 256 : 16;
+            tile_rect(&mask, cx, cy, words, 1);
+            int base = palette_first(cx, cy);
+            if (base >= 0)
+                tile_rect(&mask, cx, base, words, s_fade.rows);
+        }
+    }
+    return mask;
+}
+static void patch_texture(VkRecordedTexture *t, VkCommandBuffer cb, VkTileMask *dirty) {
+    VkImageCopy regions[32];
+    unsigned count = 0;
+    int opened = 0;
+    for (int y = 0; y < HISTORY_ROWS; ++y)
+        while (dirty->row[y]) {
+            unsigned x = first_tile(dirty->row[y]), end = x + 1;
+            while (end < HISTORY_COLS && (dirty->row[y] & (UINT32_C(1) << end)))
+                ++end;
+            uint32_t bits = tile_span(x, end - 1);
+            int bottom = y + 1;
+            while (bottom < HISTORY_ROWS && (dirty->row[bottom] & bits) == bits)
+                ++bottom;
+            for (int row = y; row < bottom; ++row) {
+                dirty->row[row] &= ~bits;
+                for (unsigned col = x; col < end; ++col)
+                    t->stamp[row][col] = s_tile_stamp[row][col];
+            }
+            if (!opened) {
+                img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                img_to(cb, t->image, &t->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                opened = 1;
+            }
+            VkImageCopy *copy = &regions[count++];
+            *copy = (VkImageCopy){0};
+            copy->srcSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy->dstSubresource = copy->srcSubresource;
+            copy->srcOffset = copy->dstOffset = (VkOffset3D){(int)x * HISTORY_TILE_W, y * HISTORY_TILE_H, 0};
+            copy->extent = (VkExtent3D){(end - x) * HISTORY_TILE_W, (uint32_t)(bottom - y) * HISTORY_TILE_H, 1};
+            const uint32_t bytes = copy->extent.width * copy->extent.height * sizeof(uint16_t);
+            s_history_bytes += bytes;
+            s_perf_cur.history_bytes += bytes;
+            if (count == sizeof regions / sizeof *regions) {
+                p_vkCmdCopyImage(cb, s_raw_img, s_raw_layout, t->image, t->layout, count, regions);
+                count = 0;
+                ++s_perf_cur.history_copies;
+            }
+        }
+    if (!opened)
+        return;
+    if (count) {
+        p_vkCmdCopyImage(cb, s_raw_img, s_raw_layout, t->image, t->layout, count, regions);
+        ++s_perf_cur.history_copies;
+    }
+    img_to(cb, t->image, &t->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+static int recorded_texture(VkRecordedScene *scene, VkCommandBuffer cb, const VkTileMask *footprint) {
+    VkTileMask all, dirty;
+    if (!footprint) {
+        memset(&all, 0xff, sizeof all);
+        footprint = &all;
+    }
+    raw_tracking_resume();
+    int first_free = s_recent_texture;
+    if (first_free < 0 || !patchable(&s_recorded_textures[first_free], footprint, &dirty)) {
+        first_free = -1;
+        for (int i = 0; i < VK_HISTORY_TEXTURES; ++i) {
+            if (i != s_recent_texture && patchable(&s_recorded_textures[i], footprint, &dirty)) {
+                first_free = i;
+                break;
+            }
+        }
+        if (first_free < 0)
+            return -1;
+    }
+    VkRecordedTexture *t = &s_recorded_textures[first_free];
+    if (!t->set) {
+        if (!s_recorded_pool) {
+            VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_HISTORY_TEXTURES},
+                                            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_HISTORY_TEXTURES}};
+            VkDescriptorPoolCreateInfo pool = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            pool.maxSets = VK_HISTORY_TEXTURES;
+            pool.poolSizeCount = 2;
+            pool.pPoolSizes = sizes;
+            VkDescriptorPool made;
+            if (p_vkCreateDescriptorPool(s_dev, &pool, NULL, &made) != VK_SUCCESS)
+                return -1;
+            s_recorded_pool = made;
+        }
+        if (!t->image && !make_image(VK_FORMAT_R16_UINT, VRAM_W, VRAM_H,
+                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                     VK_IMAGE_ASPECT_COLOR_BIT, &t->image, &t->memory, &t->view))
+            return -1;
+        VkDescriptorSetAllocateInfo alloc = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        alloc.descriptorPool = s_recorded_pool;
+        alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts = &s_dsl_tex;
+        VkDescriptorSet set;
+        if (p_vkAllocateDescriptorSets(s_dev, &alloc, &set) != VK_SUCCESS)
+            return -1;
+        VkDescriptorImageInfo image = {s_samp, t->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = set;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &image;
+        p_vkUpdateDescriptorSets(s_dev, 1, &write, 0, NULL);
+        bind_surface_data(set);
+        t->set = set;
+    }
+    patch_texture(t, cb, &dirty);
+    if (t->revision != s_raw_revision) {
+        memset(&t->ready, 0, sizeof t->ready);
+        t->revision = s_raw_revision;
+    }
+    for (int row = 0; row < HISTORY_ROWS; ++row) {
+        t->ready.row[row] |= footprint->row[row];
+        t->locked.row[row] |= footprint->row[row];
+    }
+    const uint64_t bit = UINT64_C(1) << (first_free % 64);
+    if (!(scene->refs[first_free / 64] & bit)) {
+        scene->refs[first_free / 64] |= bit;
+        ++t->users;
+    }
+    s_recent_texture = first_free;
+    return first_free;
+}
+static void between_clear(int surface, int top, int height, uint16_t color, VkDescriptorSet panorama,
+                          const VkSkyParams *sky) {
+    if (surface < 0 || surface >= VK_WIDE_GAME_SURF || top < 0 || height < 120 || top + height > VRAM_H)
+        return;
+    if (s_between_mode != 2) {
+        s_color_scene[surface][top >= VRAM_H / 2 || top >= height] = ++s_color_serial;
+        return;
+    }
+    VkRecordedScene *s = &s_building[surface][top >= VRAM_H / 2 || top >= height];
+    recorded_clear(s);
+    s->active = 1;
+    s->width = s_wide_w;
+    s->height = height;
+    s->top = top;
+    s->base_x = s_wide_base[surface];
+    s->clear = color;
+    s->panorama = panorama;
+    s->sky = *sky;
+#ifdef PSX_HAS_GAME_HOST
+    s->material_tick = psx_vk_material_tick();
+    s->atmosphere = s_weather.current[surface][top >= 240];
+#endif
+    if (panorama && sky->fog[3] == 0.f) {
+        s->sky_texture = recorded_texture(s, begin_oneshot(), NULL);
+        if (s->sky_texture < 0)
+            s->bad = 1;
+    }
+}
+static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32_t first, uint32_t n, int xoff,
+                         int semi, int mask, int check, int filter, const int *twin) {
+    const int top = SDL_max(s_da_y1, s->top), end = SDL_min(s_da_y2 + 1, s->top + s->height);
+    if (!s->active || s->bad || top >= end || !n)
+        return;
+    const int triangles = (int)(n / 3);
+    if (n % 3 || triangles > GPU_TEMPORAL_MAX_TRIANGLES - s->nt || s->nc == VK_HISTORY_COMMANDS) {
+        s->bad = 1;
+        return;
+    }
+    VkHistoryCommand *commands = gpu_temporal_reserve(&s->commands, (size_t)(s->nc + 1) * sizeof(*commands));
+    VkHistoryVertex *vertices = gpu_temporal_reserve(&s->vertices, (size_t)(s->nt + triangles) * 3 * sizeof(*vertices));
+    GpuTemporalTriangle *faces = gpu_temporal_reserve(&s->triangles, (size_t)(s->nt + triangles) * sizeof(*faces));
+    if (!commands || !vertices || !faces) {
+        s->bad = 1;
+        return;
+    }
+    int raw = -1;
+    if (tex) {
+        VkTileMask footprint = recorded_footprint(first, n);
+        raw = recorded_texture(s, cb, &footprint);
+    }
+    if (tex && raw < 0) {
+        s->bad = 1;
+        return;
+    }
+    VkHistoryCommand *command = &commands[s->nc++];
+    *command = (VkHistoryCommand){.first = s->nt,
+                                  .count = triangles,
+                                  .textured = tex,
+                                  .texture = raw,
+                                  .retail = tex && s_tb_retail,
+                                  .nearest = tex && s_batch_nearest,
+                                  .palette = tex ? (int)s_batch_palette : 0,
+                                  .held = tex && s_tb_held,
+                                  .sorted = tex && s_tb_world,
+                                  .gap = tex && s_tb_gap,
+                                  .grown = tex && s_tb_grown,
+                                  .semi = semi,
+                                  .mask = mask,
+                                  .check = check,
+                                  .filter = filter,
+                                  .left = view_pad_left,
+                                  .right = s->width - view_pad_right,
+                                  .top = top - s->top,
+                                  .end = end - s->top};
+    if (twin)
+        memcpy(command->twin, twin, sizeof command->twin);
+    uint64_t material = UINT64_C(14695981039346656037);
+    const int keys[] = {tex, semi, mask, check, filter};
+    material = gpu_temporal_material_hash(material, keys, sizeof keys);
+    material = gpu_temporal_material_hash(material, command->twin, sizeof command->twin);
+    for (int tri = 0; tri < triangles; ++tri) {
+        const unsigned base = first + 3u * tri;
+        GpuTemporalTriangle *face = &faces[s->nt + tri];
+        *face = (GpuTemporalTriangle){0};
+        face->material = material;
+        face->modelled = 1;
+        for (int j = 0; j < 3; ++j) {
+            VkHistoryVertex *saved = &vertices[(s->nt + tri) * 3 + j];
+            float *xx, *yy, w, z;
+            uint64_t id;
+            if (tex) {
+                saved->tex = s_tmap[base + j];
+                float *v = saved->tex.v;
+                xx = v + 19;
+                yy = v + 20;
+                w = v[21];
+                z = v[23];
+                id = s_tex_vertex_id[base + j];
+                face->world |= v[24] > .5f;
+                if (v[24] > 1.5f) {
+                    face->sprite = id ? (int)(uint32_t)id : 1;
+                    face->modelled = 0;
+                }
+                face->q[j] = v[22] > 1.5f ? -1.0f : v[18];
+                face->material = gpu_temporal_material_hash(face->material, v + 2, 2 * sizeof(float));
+                if (!j)
+                    face->material = gpu_temporal_material_hash(face->material, v + 8, 10 * sizeof(float));
+            } else {
+                saved->geo = s_vmap[base + j];
+                Vert *v = &saved->geo;
+                xx = &v->visual_x;
+                yy = &v->visual_y;
+                w = v->visual_w;
+                z = v->visual_z;
+                id = s_flat_vertex_id[base + j];
+                face->world |= id != 0 || z > 0;
+                face->material = gpu_temporal_material_hash(face->material, &v->r, 3 * sizeof(float));
+            }
+            *xx += (float)xoff * w;
+            *yy -= (float)s->top * w;
+            if (w > 1.0e-5f && isfinite(w)) {
+                face->x[j] = *xx / w;
+                face->y[j] = *yy / w;
+                if (z > 0 && w > z)
+                    face->depth[j] = 16.0f * w / (w - z);
+            } else
+                face->q[j] = -1.0f;
+            if (!id || (id & PSX_NEAR_IDENTITY))
+                face->modelled = 0;
+            for (int axis = 0; axis < 3; ++axis)
+                face->model[j][axis] = (int16_t)(id >> (16 * axis));
+        }
+        if (face->q[0] < 0 || face->q[1] < 0 || face->q[2] < 0) {
+            face->modelled = 0;
+            face->q[0] = face->q[1] = face->q[2] = -1;
+        }
+        if (tex && face->world && face->modelled) {
+            face->world_anchor = s_tex_anchors[base/3];
+            face->model_shape = gpu_temporal_twin_shape(face);
+        }
+        if (face->sprite)
+            face->material = gpu_temporal_material_hash(face->material, &face->sprite, sizeof face->sprite);
+        if (face->world)
+            ++s->world;
+    }
+    s->nt += triangles;
+}
+static void between_batch(VkCommandBuffer cb, int surface, int textured, uint32_t first, uint32_t n, int xoff, int semi,
+                          int mask, int check, int filter, const int *window) {
+    if ((unsigned)surface >= VK_WIDE_GAME_SURF || s_between_drawing)
+        return;
+    for (int band = 0; band < 2; ++band) {
+        VkRecordedScene *s = &s_building[surface][band];
+        if (s->active)
+            record_batch(s, cb, textured, first, n, xoff, semi, mask, check, filter, window);
+    }
+}
+static int seal_scene(int surface, int top, int height) {
+    if ((unsigned)surface >= VK_WIDE_GAME_SURF || height < 1)
+        return 0;
+    VkRecordedScene *builder = &s_building[surface][top >= VRAM_H / 2 || top >= height];
+    if (!builder->active || builder->top != top || builder->height != height)
+        return 0;
+    VkRecordedScene reuse = s_last_scene;
+    s_last_scene = s_now_scene;
+    s_now_scene = *builder;
+    *builder = reuse;
+    recorded_clear(builder);
+    if (s_now_scene.bad || !s_now_scene.nt || !s_now_scene.world)
+        s_now_scene.active = 0;
+    ++s_bracket;
+    s_vk_previous_cycle = s_vk_current_cycle;
+    s_vk_current_cycle = s_vk_cycle;
+    ++s_base_count;
+    s_pair_moving = 0;
+    return s_now_scene.active && s_last_scene.active && s_now_scene.width == s_last_scene.width &&
+           s_now_scene.height == s_last_scene.height;
+}
+static void between_native(int surface, int top, int height) {
+    if (s_between_mode != 2) {
+        color_native(surface, top, height);
+        return;
+    }
+    const uint64_t previous = s_bracket;
+    seal_scene(surface, top, height);
+    if (previous != s_bracket) s_last_native_deadline = 0;
+    s_last_drawn_bracket = s_bracket;
+}
+static int match_bracket(void) {
+    if (s_match_bracket == s_bracket)
+        return s_pair_moving;
+    s_match_bracket = s_bracket;
+    s_pair_moving = 0;
+    const int n = s_now_scene.nt, p = s_last_scene.nt;
+    if (!s_last_scene.active || !s_now_scene.active || !n || !p || s_now_scene.width != s_last_scene.width ||
+        s_now_scene.height != s_last_scene.height)
+        return 0;
+    GpuTemporalTriangle *from = gpu_temporal_reserve(&s_from_buf, (size_t)n * sizeof *from);
+    int *matches = gpu_temporal_reserve(&s_matches_buf, (size_t)n * sizeof *matches);
+    GpuTemporalTriangle *old = gpu_temporal_reserve(&s_old_from_buf, (size_t)p * sizeof *old);
+    GpuTemporalTriangle *to = gpu_temporal_reserve(&s_old_to_buf, (size_t)p * sizeof *to);
+    int *gone = gpu_temporal_reserve(&s_gone_buf, (size_t)p * sizeof *gone);
+    if (!from || !matches || !old || !to || !gone)
+        return 0;
+    GpuTemporalTriangle *last = s_last_scene.triangles.data, *now = s_now_scene.triangles.data;
+    const unsigned buckets = gpu_temporal_match_buckets(p,n);
+    const GpuTemporalMeshIndices indices = {
+        gpu_temporal_scene_index(&s_last_scene.index,last,p,buckets),
+        gpu_temporal_scene_index(&s_now_scene.index,now,n,buckets)};
+    int *source = gpu_temporal_reserve(&s_motion_workspace.source_matches,(size_t)n*sizeof *source);
+    if (source && gpu_temporal_world_pairs_indexed(last,p,now,n,source,&s_motion_workspace.world_pairs,
+                                                 indices.before,indices.now))
+        memcpy(matches,source,(size_t)n*sizeof *matches);
+    else source = NULL;
+    gpu_temporal_match_cached_from_source(last,p,now,n,matches,&s_last_scene.index,&s_now_scene.index,
+                                          &s_motion_workspace.reverse_index,source!=NULL);
+    memset(&s_motion_stats, 0, sizeof s_motion_stats);
+    s_pair_moving = gpu_temporal_mesh_prepare_scene_with_pose(last,p,now,n,matches,from,&s_motion_stats,old,to,gone,
+        &s_motion_camera,&s_motion_workspace,NULL,0,0,NULL,NULL,source,indices.before && indices.now ? &indices : NULL);
+    if (!s_pair_moving && s_now_scene.panorama && s_last_scene.panorama == s_now_scene.panorama &&
+        memcmp(s_last_scene.sky.camera, s_now_scene.sky.camera, sizeof s_now_scene.sky.camera))
+        s_pair_moving = 1;
+    return s_pair_moving;
+}
+
+static int replay_buffer(VkReplayBuffer *b, size_t needed) {
+    if (b->room >= needed)
+        return 1;
+    VkReplayBuffer made = {0};
+    made.room = SDL_max(needed, b->room + b->room / 2);
+    if (!create_mapped_buffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, made.room, &made.buffer, &made.memory, &made.map))
+        return 0;
+    if (b->map)
+        p_vkUnmapMemory(s_dev, b->memory);
+    if (b->buffer)
+        p_vkDestroyBuffer(s_dev, b->buffer, NULL);
+    if (b->memory)
+        p_vkFreeMemory(s_dev, b->memory, NULL);
+    *b = made;
+    return 1;
+}
+static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *used, VkRecordedScene *s, float alpha,
+                         int old_layer) {
+    const VkHistoryCommand *cmds = s->commands.data;
+    const VkHistoryVertex *vertices = s->vertices.data;
+    const GpuTemporalTriangle *faces = s->triangles.data;
+    const GpuTemporalTriangle *from = old_layer ? s_old_from_buf.data : s_from_buf.data,
+                              *to = old_layer ? s_old_to_buf.data : faces;
+    const int *gone = s_gone_buf.data;
+    for (int c = 0; c < s->nc; ++c) {
+        const VkHistoryCommand *cmd = &cmds[c];
+        if (old_layer && cmd->semi >= 0)
+            continue;
+        const VkDeviceSize offset = *used;
+        const size_t stride = cmd->textured ? sizeof(TexVert) : sizeof(Vert);
+        uint32_t count = 0;
+        for (int f = cmd->first; f < cmd->first + cmd->count; ++f) {
+            if (old_layer && (!gone[f] || !faces[f].world || faces[f].sprite || faces[f].q[0] < 0))
+                continue;
+            GpuTemporalTriangle placed;
+            const int move = faces[f].world && faces[f].q[0] >= 0.f && faces[f].q[1] >= 0.f && faces[f].q[2] >= 0.f;
+            if (move)
+                gpu_temporal_lerp(&from[f], &to[f], alpha, &placed);
+            if (old_layer && move && !gpu_temporal_mesh_facing(&faces[f], &placed))
+                continue;
+            for (int j = 0; j < 3; ++j) {
+                unsigned char *dst = (unsigned char *)storage->map + *used;
+                const VkHistoryVertex *src = &vertices[f * 3 + j];
+                memcpy(dst, src, stride);
+                float *x, *y, *w, *z;
+                if (cmd->textured) {
+                    float *v = ((TexVert *)dst)->v;
+                    if (!old_layer && v[33] != 0.f && s_last_scene.active) {
+                        const uint32_t ticks = s_now_scene.material_tick - s_last_scene.material_tick;
+                        if (ticks <= 8) {
+                            if (v[33] < 0 || v[33] == 8) v[36] = (1.f-alpha)*(float)ticks;
+                            if (v[33] == 1) v[34] -= (1.f-alpha)*(float)ticks;
+                        }
+                    }
+                    x = v + 19;
+                    y = v + 20;
+                    w = v + 21;
+                    z = v + 23;
+                } else {
+                    Vert *v = (Vert *)dst;
+                    x = &v->visual_x;
+                    y = &v->visual_y;
+                    w = &v->visual_w;
+                    z = &v->visual_z;
+                }
+                if (move && *w > 0.0f) {
+                    const float ratio = placed.w[j] != 0.0f                          ? placed.w[j]
+                                        : faces[f].q[j] > 0.0f && placed.q[j] > 0.0f ? faces[f].q[j] / placed.q[j]
+                                                                                     : 1.0f;
+                    if (ratio > 0.0001f && isfinite(ratio)) {
+                        const float clip_near = *w - *z;
+                        *w *= ratio;
+                        *x = placed.x[j] * (*w);
+                        *y = placed.y[j] * (*w);
+                        if (*z != 0.0f)
+                            *z = *w - clip_near;
+                    }
+                }
+                *used += stride;
+                ++count;
+            }
+        }
+        if (!count)
+            continue;
+        VkProjectedRange stream_range = {storage->buffer,offset,(const unsigned char *)storage->map+offset,count};
+        if (!cmd->retail && project_vertices(&s_projected_replay[s_frame_idx % VK_FRAMES],stream_range.vertices,
+                count,cmd->textured,s->width*0.5f,120.f,0,&stream_range)) {
+            count = stream_range.count;
+            if (!count) continue;
+        }
+        VkRect2D rect = {{cmd->left * s_scale, cmd->top * s_scale},
+                         {(uint32_t)((cmd->right - cmd->left) * s_scale), (uint32_t)((cmd->end - cmd->top) * s_scale)}};
+        p_vkCmdSetScissor(cb, 0, 1, &rect);
+        p_vkCmdBindVertexBuffers(cb, 0, 1, &stream_range.buffer, &stream_range.offset);
+        if (!cmd->textured) {
+            GeoPush push = {px_shift(), 0, (float)s->width / 2, 1};
+            bind_masked(cb, 0, 0, cmd->semi < 0 ? 0 : cmd->semi + 1, cmd->check, cmd->mask);
+            p_vkCmdPushConstants(cb, s_pl_geo, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof push, &push);
+            p_vkCmdDraw(cb, count, 1, 0, 0);
+        } else {
+            TexPush push = {0};
+            push.shift = px_shift();
+            push.xhalf = (float)s->width / 2;
+            push.visual = 1;
+            if (cmd->nearest) push.shape[0] = -1;
+            palette_push(&push, s->base_x + s_view.center_x);
+            if (cmd->held) {
+                push.grown[3] = 3;
+                if (s_sprite_depth_read && !cmd->mask && !cmd->check && cmd->semi < 0) {
+                    p_vkCmdEndRenderPass(cb);
+                    const int surface = wide_surf_for(VK_INTERMEDIATE_BASE);
+                    const TexVert *stream = stream_range.vertices;
+                    sprite_snapshot(cb, surface, stream, count, 0, cmd->top, cmd->end, &push);
+                    wide_pass_for(cb, surface, 0, s->height - 1);
+                    p_vkCmdSetScissor(cb, 0, 1, &rect);
+                    p_vkCmdBindVertexBuffers(cb, 0, 1, &stream_range.buffer, &stream_range.offset);
+                }
+            }
+            if (cmd->retail && s_retail.set) retail_bind(cb,&push,0,0);
+            push.filter = cmd->filter;
+            push.maskset = cmd->mask;
+            memcpy(push.twin, cmd->twin, sizeof push.twin);
+            p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 1,
+                                      &s_recorded_textures[cmd->texture].set, 0, NULL);
+            if (cmd->gap)
+                gap_underlay(cb, &push, 0, count, cmd->grown);
+            if (cmd->grown)
+                continue;
+            if (cmd->sorted)
+                world_prepass(cb, &push, 0, count, cmd->semi, cmd->check);
+            if (cmd->palette) {
+                /* The recorded CLUT rows all write one stencil value, including any fade rows. */
+                bind_masked(cb,texture_program(&push,cmd->sorted ? 7 : 1),0,0,0,(cmd->palette & 1) != 0);
+                push.semi = -1;
+                push.semipass = 0;
+                p_vkCmdPushConstants(cb,s_pl_tex,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);
+                p_vkCmdDraw(cb,count,1,0,0);
+            } else if (cmd->mask && cmd->semi < 0)
+                draw_texture_range(cb, &push, 0, count, cmd->semi, cmd->check, cmd->mask);
+            else {
+                const TexVert *stream = stream_range.vertices;
+                uint32_t first = 0;
+                DirtyRect bounds = {0};
+                for (uint32_t j = 0; j < count; j += 3) {
+                    DirtyRect box = {0};
+                    for (int k = 0; k < 3; ++k) {
+                        const float *v = stream[j + k].v;
+                        if (!(v[21] > 0.0001f)) {
+                            rect_add(&box, -32768, -32768, 32768, 32768);
+                            break;
+                        }
+                        const float x = fminf(32768, fmaxf(-32768, v[19] / v[21])),
+                                    y = fminf(32768, fmaxf(-32768, v[20] / v[21]));
+                        rect_add(&box, (int)floorf(x), (int)floorf(y), (int)ceilf(x), (int)ceilf(y));
+                    }
+                    if (j > first && (cmd->semi >= 0 || rect_intersects(&bounds, box.x0, box.y0, box.x1, box.y1))) {
+                        draw_texture_range(cb, &push, first, j - first, cmd->semi, cmd->check, cmd->mask);
+                        first = j;
+                        rect_clear(&bounds);
+                    }
+                    rect_add(&bounds, box.x0, box.y0, box.x1, box.y1);
+                }
+                draw_texture_range(cb, &push, first, count - first, cmd->semi, cmd->check, cmd->mask);
+            }
+        }
+    }
+}
+static void replay_sky(VkCommandBuffer cb, const VkRecordedScene *s, const VkRecordedScene *last, float alpha,
+                       VkRect2D region) {
+#ifdef PSX_HAS_GAME_HOST
+    if (s->panorama) {
+        VkSkyParams sky = s->sky;
+        sky.frame[1] = 0;
+        if (last->panorama == s->panorama && last->sky.area == sky.area) {
+            const float dx = remainderf(s->sky.camera[3] - last->sky.camera[3], 1.0f);
+            sky.camera[3] = last->sky.camera[3] + dx * alpha;
+            const float p = atan2f(last->sky.camera[1], last->sky.camera[2]), q = atan2f(sky.camera[1], sky.camera[2]);
+            sky.camera[1] = sinf(p + (q - p) * alpha);
+            sky.camera[2] = cosf(p + (q - p) * alpha);
+            for (int k = 0; k < 4; ++k) {
+                sky.style[k] = last->sky.style[k] + (sky.style[k] - last->sky.style[k]) * alpha;
+                sky.range[k] = last->sky.range[k] + (sky.range[k] - last->sky.range[k]) * alpha;
+                if (k < 3)
+                    sky.eye[k] = last->sky.eye[k] + (sky.eye[k] - last->sky.eye[k]) * alpha;
+            }
+            sky.basin = last->sky.basin + (sky.basin - last->sky.basin) * alpha;
+            const uint32_t ticks = (uint32_t)sky.tick - (uint32_t)last->sky.tick;
+            if (sky.tick >= 0 && last->sky.tick >= 0 && ticks <= PSX_FACTORY_SMOKE_CYCLE)
+                sky.eye[3] = last->sky.eye[3] + alpha * ticks / PSX_FACTORY_SMOKE_CYCLE;
+        }
+        sky_draw(cb, 0, s->panorama, &sky, region,
+                 s->sky_texture >= 0 ? s_recorded_textures[s->sky_texture].set : VK_NULL_HANDLE);
+    }
+#else
+    (void)cb;
+    (void)s;
+    (void)last;
+    (void)alpha;
+    (void)region;
+#endif
+}
+static int show_between(float alpha, int optional, int linear) {
+    if (optional && !present_retire(0)) return 0;
+    if (between_recording() && s_between_mode != 2 && alpha > 0 && alpha < 1 && color_available()) {
+        if (!color_resources())
+            return 0;
+        flush_work();
+        VkImage swap;
+        VkCommandBuffer cb;
+        uint32_t index, frame;
+        if (!acquire_frame(optional, 1, &swap, &cb, &index, &frame))
+            return 0;
+        int shown = color_present(cb, swap, index, frame, s_color_surface, s_color_top, s_color_height, linear, alpha);
+        if (shown)
+            return shown == 1;
+        (void)compose_wide(cb, swap, index, frame, s_color_surface, s_color_top, s_color_height, linear);
+        return 0;
+    }
+    if (!(alpha > 0 && alpha < 1) || !between_recording() || !match_bracket() || s_now_scene.width != s_wide_w)
+        return 0;
+    const int i = wide_surf_for(VK_INTERMEDIATE_BASE);
+    if (i < 0)
+        return 0;
+    const uint32_t slot = s_frame_idx % VK_FRAMES;
+    if (optional && p_vkGetFenceStatus(s_dev, s_fence[slot]) != VK_SUCCESS)
+        return 0;
+    if (!optional)
+        vk_require(p_vkWaitForFences(s_dev, 1, &s_fence[slot], VK_TRUE, UINT64_MAX), "intermediate vertex buffer");
+    VkReplayBuffer *storage = &s_replay_buffers[slot];
+    const size_t need = (size_t)(s_last_scene.nt + s_now_scene.nt) * 3 * sizeof(VkHistoryVertex);
+    if (!replay_buffer(storage, need))
+        return 0;
+    flush_work();
+    VkImage sc;
+    VkCommandBuffer cb;
+    uint32_t idx, fr;
+    if (!acquire_frame(optional, 1, &sc, &cb, &idx, &fr))
+        return 0;
+    projection_reset(s_projected_replay[fr]);
+    s_between_drawing = 1;
+    s_extra_alpha = alpha;
+#ifdef PSX_HAS_GAME_HOST
+    s_weather.replay_used = 0;
+    s_weather.replay = s_now_scene.atmosphere;
+    s_weather.replay.frame[1] = 0;
+    const VkAtmosphere *previous = &s_last_scene.atmosphere;
+    if (previous->deck[3] && s_weather.replay.deck[3]) {
+        for (int axis = 0; axis < 3; ++axis)
+            s_weather.replay.deck[axis] += (1-alpha)*(previous->deck[axis]-s_weather.replay.deck[axis]);
+    }
+    if (s_weather.replay.motion[1] && previous->motion[1] == s_weather.replay.motion[1]) {
+        float change = s_weather.replay.motion[0] - previous->motion[0];
+        if (change < -.5f) change += 1.f;
+        if (fabsf(change) < .1f) s_weather.replay.motion[0] = previous->motion[0] + alpha * change;
+        const float turn = atan2f(previous->focal[3], previous->focal[2]);
+        const float angle = turn + alpha * remainderf(atan2f(s_weather.replay.focal[3],s_weather.replay.focal[2])-turn,6.28318530718f);
+        s_weather.replay.focal[2] = cosf(angle);
+        s_weather.replay.focal[3] = sinf(angle);
+    }
+#endif
+    const int h = s_now_scene.height;
+    wide_pass_for(cb, i, 0, h - 1);
+    VkRect2D region = {{0, 0}, {(uint32_t)(s_wide_w * s_scale), (uint32_t)(h * s_scale)}};
+    VkClearAttachment clear[2] = {0};
+    const uint16_t color = s_now_scene.clear;
+    clear[0].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    for (int j = 0; j < 3; ++j)
+        clear[0].clearValue.color.float32[j] = ((color >> (j * 5)) & 31) / 31.0f;
+    clear[0].clearValue.color.float32[3] = (color >> 15) & 1;
+    clear[1].aspectMask = DS_ASPECT;
+    clear[1].clearValue.depthStencil = (VkClearDepthStencilValue){1.0f, (uint32_t)(color >> 15)};
+    VkClearRect cr = {region, 0, 1};
+    p_vkCmdClearAttachments(cb, 2, clear, 1, &cr);
+    replay_sky(cb, &s_now_scene, &s_last_scene, alpha, region);
+    VkViewport vp = {0, 0, (float)(s_wide_w * s_scale), (float)(VRAM_H * s_scale), 0, 1};
+    p_vkCmdSetViewport(cb, 0, 1, &vp);
+    size_t written = 0;
+    if (s_motion_stats.departed_faces)
+        replay_layer(cb, storage, &written, &s_last_scene, alpha, 1);
+    replay_layer(cb, storage, &written, &s_now_scene, alpha, 0);
+    p_vkCmdEndRenderPass(cb);
+    ms_resolve_in(cb, i);
+    s_between_source_y = s_now_scene.top;
+    s_surface_clear[i] = s_now_scene.clear;
+    const int shown = compose_wide(cb, sc, idx, fr, i, 0, h, linear);
+    s_between_drawing = 0;
+    s_extra_alpha = 1.0f;
+    return shown;
+}
+int vk_renderer_set_interpolation(int enabled, double refresh, int requested, int mode) {
+    if (enabled && (!s_present_fences || !s_live_extra_mode)) return 0;
+    return vk_renderer_configure_interpolation(enabled,refresh,requested,mode);
+}
+int vk_renderer_configure_interpolation(int enabled, double refresh, int requested, int mode) {
+#ifdef PSX_DISABLE_FRAME_INTERPOLATION
+    (void)refresh;
+    (void)requested;
+    (void)mode;
+    return enabled ? 0 : 1;
+#else
+    if (mode < 0 || mode > 2) return 0;
+    const double fps = requested > 0 ? requested : refresh;
+    if (enabled && (!s_ctx_ok || (mode == 2 && !s_geometry_corrected) || !isfinite(fps) || fps < 30 || fps > 1000))
+        return 0;
+    if (s_between_on != (enabled != 0) || s_between_mode != mode)
+        between_invalidate();
+    if (!enabled && s_vk_script.pictures) {
+        free(s_vk_script.pictures);
+        s_vk_script.pictures = NULL;
+        s_between_scripted = 0;
+    }
+    s_between_on = enabled != 0;
+    s_between_rate = (unsigned)(isfinite(fps) && fps > 0 && fps <= 1000 ? lround(fps) : 60);
+    s_between_mode = mode;
+    return 1;
+#endif
+}
+int vk_renderer_records_geometry(void) { return between_recording() && s_between_mode == 2; }
+int vk_renderer_interpolation_enabled(void) {
+    return between_recording();
+}
+void vk_renderer_interpolation_stats(uint64_t out[6]) {
+    out[0] = s_base_count;
+    out[1] = s_extra_count;
+    out[2] = (uint64_t)s_now_scene.nt;
+    out[3] = (uint64_t)s_motion_stats.camera_inliers;
+    out[4] = (uint64_t)s_pair_moving;
+    out[5] = s_skipped_extra;
+}
+int vk_renderer_shown_script(const PsxShownPicture *pictures, int count, uint64_t first, uint64_t period) {
+    if (!s_ctx_ok || !s_between_on || !pictures || count <= 0 || !period)
+        return 0;
+    PsxShownPicture *copy = malloc((size_t)count * sizeof *copy);
+    if (!copy)
+        return 0;
+    memcpy(copy, pictures, (size_t)count * sizeof *copy);
+    free(s_vk_script.pictures);
+    s_between_scripted = 1;
+    s_vk_script = (PsxShownScript){.pictures = copy, .count = (uint32_t)count, .first = first, .period = period};
+    return 1;
+}
+void vk_renderer_shown_counts(unsigned *shown, unsigned *missed, unsigned *late, unsigned *timeouts, unsigned *left) {
+    if (shown)
+        *shown = s_vk_script.shown;
+    if (missed)
+        *missed = s_vk_script.missed;
+    if (late)
+        *late = s_vk_script.late;
+    if (timeouts)
+        *timeouts = s_vk_script.timeouts;
+    if (left)
+        *left = s_vk_script.count - s_vk_script.next;
+}
+static int play_script(int surface, int y, int h, int linear) {
+    if (!s_vk_script.pictures || !s_between_scripted)
+        return 0;
+    const uint32_t frame = psx_shown_frame_of(s_vk_cycle, s_vk_script.first, s_vk_script.period);
+    float alpha = 1.0f;
+    while (psx_shown_script_step(
+               &s_vk_script, frame, psx_shown_frame_of(s_vk_previous_cycle,s_vk_script.first,s_vk_script.period),
+               (s_between_mode == 2 ? s_last_scene.active && s_now_scene.active : color_available()) ? 2 : 1,
+               &alpha) == PSX_SHOWN_PRESENT) {
+        int ok = 0;
+        if (alpha < 1.0f) {
+            if (s_between_mode == 2 ? match_bracket() : color_available())
+                ok = show_between(alpha, 0, linear);
+        } else {
+            VkCommandBuffer cb;
+            VkImage sc;
+            uint32_t idx, fr;
+            if (acquire_present(&sc, &cb, &idx, &fr))
+                ok = compose_wide(cb, sc, idx, fr, surface, y, h, linear);
+        }
+        if (ok)
+            psx_shown_script_presented(&s_vk_script);
+        else
+            psx_shown_script_missed(&s_vk_script);
+    }
+    if (s_vk_script.next == s_vk_script.count) {
+        free(s_vk_script.pictures);
+        s_vk_script.pictures = NULL;
+        s_between_scripted = 0;
+    }
+    return 1;
+}
+void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle, void (*wait_until)(uint64_t),
+                             int allowed, int linear) {
+    s_native_target = 0;
+    s_vk_cycle = cycle;
+    if (!s_between_on || s_vk_script.pictures || !allowed || !wait_until || !deadline || !(period_ms > 0.0) ||
+        !s_between_rate || !s_present_fences || !s_live_extra_mode)
+        return;
+    const uint64_t freq = SDL_GetPerformanceFrequency(), period = (uint64_t)(period_ms * (double)freq / 1000.0);
+    const uint64_t step = freq / s_between_rate;
+    if (deadline < period || !step)
+        return;
+    uint64_t now = SDL_GetPerformanceCounter();
+    /* A stall longer than the optional slot otherwise prevents the next cost sample forever. */
+    if (s_extra_cost && now >= s_cost_sample && now - s_cost_sample >= freq)
+        s_extra_cost = 0;
+    const uint64_t guard = SDL_max(freq / 2000, s_extra_cost + freq / 2000);
+    GpuDisplayInfo di;
+    gpu_get_display_info(&di);
+    if (di.depth24 || di.disabled || !di.width || !di.height)
+        return;
+    int surface = -1;
+    for (int i = 0; i < VK_WIDE_GAME_SURF; ++i)
+        if (s_wide_fb[i] && s_wide_base[i] == (int)di.display_x) {
+            surface = i;
+            break;
+        }
+    if (surface < 0)
+        return;
+    /* Pace the native swap on the worker, leaving the CPU free to build the next pair. */
+    uint64_t phase = 0;
+#if defined(PSX_SDL3) && defined(VK_EXT_swapchain_maintenance1)
+    if (s_presenter.thread && !s_vk_shown_log.on && step < period - period / 32) {
+        phase = SDL_min(step * 7 / 8, freq * 7 / 1000);
+        s_native_target = deadline + phase;
+    }
+#endif
+    const uint64_t cutoff = deadline + phase - SDL_min(phase, freq / 500);
+    if (now >= cutoff || now < s_costly_until) return;
+    if (!phase && !present_retire(0)) return;
+    flush_tex_batch();
+    flush_geometry();
+    int ready;
+    if (s_between_mode == 2) {
+        const uint64_t prior = s_bracket;
+        ready = seal_scene(surface, (int)di.display_y, (int)di.height);
+        if (s_bracket == prior)
+            return;
+    } else {
+        const uint64_t prior = s_color_pending;
+        ready = color_native(surface, (int)di.display_y, (int)di.height);
+        if (s_color_pending == prior)
+            return;
+    }
+    uint64_t span = period;
+    if (s_last_native_deadline && deadline > s_last_native_deadline && deadline - s_last_native_deadline <= 4 * period)
+        span = deadline - s_last_native_deadline;
+    /* The bracket has advanced even when a busy page rules out its optional frame. */
+    s_last_native_deadline = deadline;
+    if (s_between_mode == 2) {
+        /* The native image can render while the CPU matches the pair and waits for its display slot. */
+        VkWorkPage *next = &s_work_pages[(s_work_index + 1u) % VK_WORK_PAGES];
+        if (!s_work_cb || s_vcount || s_tcount ||
+            (next->submitted && p_vkGetFenceStatus(s_dev, next->done) != VK_SUCCESS))
+            return;
+        ms_resolve(surface);
+        finish_native_work();
+    }
+    if (!ready || span > deadline || step >= span - span / 32)
+        return;
+
+    /* Quantize phases inside a bracket so 59.94 Hz never generates a redundant 0.999 endpoint at 120 FPS. */
+    /* Match while the preceding swap is in flight. Its result is needed only for cadence. */
+    if (phase && s_between_mode == 2 && !match_bracket()) return;
+    if (phase && !present_retire(1)) return;
+    const uint64_t bracket = s_base_count;
+    float alpha = psx_live_presentation_sample(&s_cadence, bracket, span, step, 1);
+    const uint64_t start = deadline - span;
+    int prepared = phase && s_between_mode == 2;
+    while (alpha < 1.f) {
+        const uint64_t target = start + phase + (uint64_t)(span * (double)alpha);
+        now = SDL_GetPerformanceCounter();
+        if (now >= cutoff || cutoff - now <= guard) break;
+        if (target > start && now < target + step / 4) {
+            if (!prepared) {
+                if (s_between_mode == 2) {
+                    if (!match_bracket()) break;
+                } else ms_resolve(surface);
+                prepared = 1;
+            }
+            const uint64_t lead = phase ? step - step / 8 : psx_live_presentation_lead(step, guard, step / 8);
+            if (target > lead && SDL_GetPerformanceCounter() < target - lead)
+                wait_until(target - lead);
+            if (phase && alpha > 1.f / s_cadence.slots && !present_retire(1)) break;
+            const uint64_t began = SDL_GetPerformanceCounter();
+            if (began >= cutoff || cutoff - began <= guard || began >= target + step / 4) break;
+            s_extra_target = target;
+            s_extra_deadline = SDL_min(cutoff - freq / 2000, target + step / 3);
+            s_extra_slept = 0;
+            s_extra_wait = wait_until;
+            const int shown = show_between(alpha, 1, linear);
+            s_extra_wait = NULL;
+            s_cost_sample = SDL_GetPerformanceCounter();
+            const uint64_t elapsed = s_cost_sample - began - s_extra_slept;
+            s_extra_cost = s_extra_cost ? (s_extra_cost * 3 + elapsed) / 4 : elapsed;
+            if (!shown) ++s_skipped_extra;
+            if (elapsed >= period) { s_costly_until = s_cost_sample + period; s_extra_cost = 0; break; }
+            if (!shown) break;
+        } else ++s_skipped_extra;
+        alpha = psx_live_presentation_sample(&s_cadence, bracket, span, step, 1);
+    }
+}

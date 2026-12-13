@@ -51,7 +51,8 @@ require(
 )
 require(
     "gl_renderer_set_host_ui_suspended(1);" in menu
-    and "disruptor_selection_wheels_set_available(g_menu.imgui_ready && backend == PSX_HOST_UI_BACKEND_OPENGL)" in menu,
+    and "disruptor_selection_wheels_set_available(g_menu.imgui_ready)" in menu
+    and "g_menu.backend != PSX_HOST_UI_BACKEND_OPENGL && g_menu.backend != PSX_HOST_UI_BACKEND_VULKAN" in menu,
     "only a ready overlay can replace the selectors, and drawing must suspend interpolation",
 )
 require(

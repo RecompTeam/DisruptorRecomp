@@ -182,6 +182,13 @@ struct DevMenuState {
 };
 
 extern DevMenuState g_menu;
+unsigned menu_picture(const unsigned char *rgb, int width, int height);
+void menu_picture_free(unsigned picture);
+ImTextureRef menu_texture(unsigned picture);
+void reset_state_browser_ui();
+void set_display_samples(int samples, bool per_sample);
+int display_samples();
+bool display_sample_shading();
 
 namespace fs = std::filesystem;
 using disruptor::settings::find_option;

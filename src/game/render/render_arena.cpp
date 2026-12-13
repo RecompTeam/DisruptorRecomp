@@ -9,6 +9,9 @@
  * the map keeps the retail arena whatever the margin says. And the renderer
  * culls and fills its arena before it projects anything, so the widescreen
  * layer is told here what the frame is going to be. */
+#ifdef PSX_HAVE_VULKAN
+#include "gpu_vk_renderer.h"
+#endif
 #include "game/render/far_rendering.h"
 
 #include "cpu_state.h"
@@ -131,6 +134,10 @@ extern "C" void disruptor_render_arena_publish_fades(void) {
     int ramp_power = 1;
     disruptor_far_rendering_fog_ramp(&ramp_start, &ramp_length, &ramp_power);
     gl_renderer_set_palette_fade(12, 8.0f * static_cast<float>(ramp_start), 8.0f * static_cast<float>(ramp_length) / 12.0f, 0.375f);
+#ifdef PSX_HAVE_VULKAN
+    vk_renderer_set_fog_range(static_cast<float>(std::max(0, static_cast<int>(ramp_start))),
+                              static_cast<float>(std::min(static_cast<int>(far_distance), static_cast<int>(ramp_start + ramp_length))));
+#endif
     gl_renderer_set_palette_fade_power(ramp_power);
     publish_fade_blocks();
     gl_renderer_set_edge_depth(8.0f * static_cast<float>(far_distance + kCullReach));
@@ -139,6 +146,9 @@ extern "C" void disruptor_render_arena_publish_fades(void) {
 
 /* Read by far_rendering.cpp: it opens the rooms' spans only into the moved arena. */
 extern "C" void disruptor_reset_draw_headings() {
+#ifdef PSX_HAVE_VULKAN
+    vk_renderer_begin_view_faces(-1,0);
+#endif
     for (auto &page : g_draw_headings) page = {};
     for (auto &page : g_draw_poses) page = {};
 }
@@ -208,6 +218,9 @@ void renderer_entry(CPUState *cpu, uint32_t address) {
         disruptor_reset_draw_headings();
         return;
     }
+#ifdef PSX_HAVE_VULKAN
+    vk_renderer_begin_view_faces(static_cast<int>(psx_mod_read_word(kContexts[index])>>16),!map && !psx_netplay_active());
+#endif
     // The GPU receives this page after the next mouse tick has already written a new player heading.
     g_draw_headings[index] = {static_cast<int>(psx_mod_read_word(kContexts[index]) >> 16),
                               psx_mod_read_byte(0x80077624u),

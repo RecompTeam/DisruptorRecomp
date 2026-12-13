@@ -1,0 +1,12 @@
+diff --git a/runtime/tests/gpu_exec_stubs.inc b/runtime/tests/gpu_exec_stubs.inc
+index c30f2e7a4f1b7fbcf1351f12f526358d40800afe..4acfadbfd54376a8df6c6f41d833742daa4857b3 100644
+--- a/runtime/tests/gpu_exec_stubs.inc
++++ b/runtime/tests/gpu_exec_stubs.inc
+@@ -291,6 +291,7 @@
+ uint32_t debug_guest_sp(void) { return 0; }
+ uint8_t *memory_get_ram_ptr(void) { return (uint8_t *)test_ram; }
+ 
++void gr_display_mode_changed(void) {}
+ void gr_init(uint16_t *vram_ptr) { (void)vram_ptr; }
+ void gr_set_scale(int scale) { (void)scale; }
+ int gr_scale(void) { return 1; }

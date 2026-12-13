@@ -260,6 +260,11 @@ void test_camera_frame_metadata() {
 }  // namespace
 
 int main() {
+    const double depths[] = {1,3,2}, gradient[] = {0,1,0}, uv[] = {16,80,40};
+    const PsxViewCorner midpoint = {{.5,.5,0}};
+    const PsxViewCorner affine = psx_view_affine_weights(midpoint,depths);
+    require(equal(psx_view_mix(affine,gradient),.75) && equal(psx_view_mix(affine,uv),64) &&
+            equal(psx_view_mix(midpoint,uv),48), "split edges preserve affine and perspective texture coordinates");
     test_planar_centre_and_wings();
     test_camera_frame_pose();
     test_camera_frame_metadata();

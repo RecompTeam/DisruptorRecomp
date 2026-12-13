@@ -288,6 +288,7 @@ capture = false
 [video]
 aspect_ratio = "4:3"
 renderer = "opengl"
+offer_vulkan = true
 supersampling = 4
 antialiasing = true
 texture_filtering = "nearest"

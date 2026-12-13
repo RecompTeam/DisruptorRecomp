@@ -17,6 +17,12 @@
  * new invocation is rejected, so a missed seam fails closed.
  */
 
+#ifdef PSX_HAVE_VULKAN
+#include "gpu_vk_renderer.h"
+extern "C" uint8_t *memory_get_ram_ptr(void);
+extern "C" uint8_t *memory_get_scratchpad_ptr(void);
+#include "gte_precision.h"
+#endif
 #include "game/render/far_rendering.h"
 
 #include "game/guest.h"
@@ -2057,6 +2063,10 @@ PSX_MOD_CONSTRUCTOR(register_disruptor_far_rendering) {
 }
 
 /* t4..t7 hold the corner records' first words: a face with a marked corner is tested on its corners' real sides. */
+#ifdef PSX_HAVE_VULKAN
+#include "game/render/pitched_view_faces.inc"
+#endif
+
 void keep_marked_faces_on_screen(CPUState *cpu) {
     using namespace disruptor::marked_corners;
     if (!cpu || !cpu->read_word || cpu->gpr[1] == 0u) return;
@@ -2658,6 +2668,9 @@ extern "C" void disruptor_far_rendering_instruction_hook(
         keep_marked_faces_on_screen(cpu);
         note_face(cpu);
         keep_visible_quad_on_screen(cpu);
+#ifdef PSX_HAVE_VULKAN
+        keep_pitched_view_face(cpu);
+#endif
         return;
     }
 

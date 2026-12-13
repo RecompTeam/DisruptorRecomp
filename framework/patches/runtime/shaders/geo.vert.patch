@@ -1,0 +1,24 @@
+diff --git a/runtime/shaders/geo.vert b/runtime/shaders/geo.vert
+index f585932581ec0b0176b13f257045f5b4be055e25..038e5152d7902687d629aa649ccf3b622d0eef7f 100644
+--- a/runtime/shaders/geo.vert
++++ b/runtime/shaders/geo.vert
+@@ -11,14 +11,17 @@
+  * native-wide x translation / clip half-extent (0 / 512 canonical; Phase 4). */
+ layout(location = 0) in vec2 in_pos;
+ layout(location = 1) in vec4 in_col;
++layout(location = 2) in vec4 visual_pos;
+ layout(push_constant) uniform PC {
+     float u_shift;
+     float u_xoff;
+     float u_xhalf;
++    int visual;
+ } pc;
+ layout(location = 0) noperspective out vec4 v_col;
+ void main() {
+-    gl_Position = vec4((in_pos.x + pc.u_shift + pc.u_xoff) / pc.u_xhalf - 1.0,
+-                       (in_pos.y + pc.u_shift) / 256.0 - 1.0, 0.0, 1.0);
++    vec3 pos = pc.visual != 0 ? visual_pos.xyz : vec3(in_pos, 1.0);
++    gl_Position = vec4((pos.x + (pc.u_shift + pc.u_xoff) * pos.z) / pc.u_xhalf - pos.z,
++                       (pos.y + pc.u_shift * pos.z) / 256.0 - pos.z, pc.visual != 0 ? visual_pos.w : 0.0, pos.z);
+     v_col = in_col;
+ }

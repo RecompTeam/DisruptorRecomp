@@ -41,7 +41,7 @@ void account_rows() {
 void entry_row(const achievements::Entry& entry) {
     const float side = 40.0f;
     const unsigned texture = achievement_picture(entry.unlocked ? entry.badge : entry.locked_badge);
-    if (texture) ImGui::Image(static_cast<ImTextureID>(texture), ImVec2(side, side));
+    if (texture) ImGui::Image(menu_texture(texture), ImVec2(side, side));
     else ImGui::Dummy(ImVec2(side, side));
     ImGui::SameLine();
     ImGui::BeginGroup();

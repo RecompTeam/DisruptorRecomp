@@ -141,6 +141,8 @@ include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src")
 # The framework's settings reader takes the game's section of settings.toml from here, in every target alike.
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings")
 add_compile_definitions(PSX_HAS_GAME_USER_SETTINGS=1)
+option(PSX_ENABLE_VULKAN "Build the experimental Disruptor Vulkan renderer" OFF)
+set(PSX_VULKAN_GAME_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render")
 include("${PSXRECOMP_ROOT}/runtime/runtime.cmake")
 # The depfile names the hash header by a relative path and its rule by an absolute one, so a new key was missed.
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/game/session/capsule.cpp" APPEND
@@ -321,6 +323,21 @@ psxrecomp_add_runtime_target(psx-runtime ${DISRUPTOR_PGXP_ARG}
     DEFAULT_GAME_CONFIG_PATH "game.toml"
     EXE_NAME "DisruptorRecompiled"
 )
+if(PSX_ENABLE_VULKAN)
+    if(TARGET disruptor-imgui)
+        get_target_property(disruptor_vulkan_headers psx-runtime PSX_VULKAN_HEADERS)
+        if(disruptor_vulkan_headers)
+            target_sources(disruptor-imgui PRIVATE "${disruptor_imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")
+            target_include_directories(disruptor-imgui PRIVATE "${disruptor_vulkan_headers}")
+            target_compile_definitions(disruptor-imgui PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+            target_compile_definitions(psx-runtime PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+        endif()
+    endif()
+    get_target_property(disruptor_runtime_defines psx-runtime COMPILE_DEFINITIONS)
+    if(NOT "PSX_HAVE_VULKAN=1" IN_LIST disruptor_runtime_defines)
+        message(FATAL_ERROR "Vulkan was requested. Install glslc and Vulkan headers or set VULKAN_SDK.")
+    endif()
+endif()
 if(BUILD_TESTING)
     # The audit runs the linked game, which needs the translated code.
     set_tests_properties(psx_mod_plugin_audit_psx-runtime PROPERTIES LABELS retail)
@@ -337,6 +354,9 @@ if(DISRUPTOR_DEV_TOOLS)
     target_compile_definitions(psx-runtime PRIVATE DISRUPTOR_DEV_TOOLS=1)
     set_property(SOURCE "${PSXRECOMP_ROOT}/runtime/src/gpu_gl_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
         PSX_SHOWN_CAPTURE_INDICES=1)
+    if(PSX_ENABLE_VULKAN)
+        target_compile_definitions(psx-runtime PRIVATE PSX_VK_SHOWN_CAPTURE=1)
+    endif()
     add_executable(disruptor-sky-grow "${CMAKE_CURRENT_SOURCE_DIR}/tools/sky_grow/sky_grow.cpp")
     target_include_directories(disruptor-sky-grow PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
@@ -427,6 +447,20 @@ if(BUILD_TESTING)
     disruptor_contract(selection_wheel RETAIL)
     disruptor_contract(vertical_camera)
     disruptor_contract(far_rendering)
+    if(PSX_ENABLE_VULKAN)
+        disruptor_unit_test(disruptor_vulkan_renderer tests/unit/vulkan_renderer_test.c
+            SOURCES "${PSXRECOMP_ROOT}/runtime/src/gpu_vk_renderer.c" "${PSXRECOMP_ROOT}/runtime/src/gpu_sw_renderer.c"
+            INCLUDES "$<TARGET_PROPERTY:psx-runtime,INCLUDE_DIRECTORIES>" "${PSXRECOMP_ROOT}/runtime/src"
+            DEFINITIONS PSX_HAVE_VULKAN=1 PSX_VK_SHOWN_CAPTURE=1 "$<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>")
+        target_link_libraries(disruptor-vulkan-renderer-test PRIVATE ${PSX_SDL_LIBRARIES})
+        add_dependencies(disruptor-vulkan-renderer-test psx-runtime_vk_shaders)
+        add_test(NAME disruptor_vulkan_renderer_4x COMMAND disruptor-vulkan-renderer-test 4)
+        add_test(NAME disruptor_vulkan_present_pixels
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/unit/vulkan_capture_test.py"
+                    "$<TARGET_FILE:disruptor-vulkan-renderer-test>")
+        set_tests_properties(disruptor_vulkan_renderer disruptor_vulkan_renderer_4x disruptor_vulkan_present_pixels
+                             PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     disruptor_contract(frame_kind)
     disruptor_contract(temporal_presenter)
     disruptor_contract(menu_wide)

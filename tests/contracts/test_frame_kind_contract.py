@@ -304,7 +304,7 @@ require(
     "                             (ws_native_wide_active() || corrected_present));\n"
     in runtime
     and runtime.count("wide_present = true") == 0
-    and runtime.count("gpu_ws_displayed_flat()") == 1,
+    and "!psx_host_ui_game_input_captured() && !gpu_ws_displayed_flat();" in runtime,
     "a flat frame must be presented from video memory whatever would send it to the mirror: uploads and copies do not reach it",
 )
 require(

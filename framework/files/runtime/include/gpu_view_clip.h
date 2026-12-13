@@ -25,6 +25,15 @@ static inline double psx_view_mix(PsxViewCorner corner, const double values[3]) 
     return corner.weights[0]*values[0]+corner.weights[1]*values[1]+corner.weights[2]*values[2];
 }
 
+/* Convert a point on a clipped edge to screen weights for affine varyings before bending the screen. */
+static inline PsxViewCorner psx_view_affine_weights(PsxViewCorner corner, const double depth[3]) {
+    const double divisor = psx_view_mix(corner, depth);
+    if (divisor > 1e-8 && depth[0] >= 0.0 && depth[1] >= 0.0 && depth[2] >= 0.0) {
+        for (int i = 0; i < 3; ++i) corner.weights[i] *= depth[i] / divisor;
+    }
+    return corner;
+}
+
 /* The starting triangle and each preceding clip have already removed adjacent duplicate corners. */
 static inline int psx_view_clip_distances(const PsxViewCorner *source, int count, const double *distances,
                                            int inside, PsxViewCorner *output) {

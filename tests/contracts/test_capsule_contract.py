@@ -74,7 +74,7 @@ require(
 )
 require(
     '        capsule.recording = Recording::kOn;\n        say("REC");\n        capsule.first_cycle = psx_get_cycle_count();\n'
-    "        gl_renderer_shown_log_begin(capsule.first_cycle, kVBlankCycles);\n        capsule.shown_base = gl_renderer_shown_captures();\n"
+    "        DISPLAY_CALL(shown_log_begin, shown_log_begin)(capsule.first_cycle, kVBlankCycles);\n        capsule.shown_base = DISPLAY_CALL(shown_captures, shown_captures)();\n"
     "        open_frame();\n"
     in capsule
     and "    capsule.open.pad[0] = sio_get_pad_buttons_slot(0);\n    capsule.open.pad[1] = sio_get_pad_buttons_slot(1);\n"
@@ -97,8 +97,8 @@ require(
     and "    if (!g_menu.open) {\n"
     "        if (initialize_imgui()) render_notices(disruptor_capsule_notice(), width, height);\n        return;\n    }\n"
     in menu
-    and "imgui_sdl_new_frame" not in menu[menu.index("void render_notices(") : menu.index("void render_gl(")]
-    and "ImGuiWindowFlags_NoInputs" in menu[menu.index("void render_notices(") : menu.index("void render_gl(")],
+    and "imgui_sdl_new_frame" not in menu[menu.index("void render_notices(") : menu.index("void render_menu(")]
+    and "ImGuiWindowFlags_NoInputs" in menu[menu.index("void render_notices(") : menu.index("void render_menu(")],
     "a recording shows a word for one second when it starts, ends or is refused, takes no input for it, "
     "and never holds the in-between frames off for longer",
 )
@@ -321,14 +321,15 @@ require(
     in renderer
     and "    } else if (cancel_pending) shown_snapshot_cancel_locked();\n    SDL_AtomicUnlock(&s_snap_lock);\n"
     in renderer
-    and "    mine = s_snap_state == SNAP_ASKED;\n    if (mine) s_snap_state = SNAP_READING;\n    width = s_snap_width;\n    SDL_AtomicUnlock(&s_snap_lock);\n"
-    "    if (!mine) return;\n"
-    in renderer
+    and "const int width=s_snap_state==SNAP_ASKED?s_snap_width:0;" in renderer
+    and "if(width)s_snap_state=SNAP_READING;" in renderer
+    and "width=gpu_shown_snapshot_claim()" in renderer
+    and "gpu_shown_snapshot_store(down,width,height,sequence);" in renderer
     and "        for (int y = 0; y < height; ++y) memcpy(down + (size_t)y * width * 3, up + (size_t)(height - 1 - y) * width * 3, (size_t)width * 3);\n"
     in renderer
     and "    s_snap_state = down && !s_snap_dropped ? SNAP_WAITING : SNAP_NONE;\n    s_snap_dropped = 0;\n"
     "    if (s_snap_queued_width) {\n        s_snap_width = s_snap_queued_width;\n        s_snap_queued_width = 0;\n"
-    "        s_snap_deferred = 0;\n        s_snap_state = SNAP_ASKED;\n    }\n    SDL_AtomicUnlock(&s_snap_lock);\n"
+    "        s_snap_deferred = 0;\n        s_snap_state = SNAP_ASKED;\n        SDL_AtomicSet(&s_snap_pending,1);\n    }\n    SDL_AtomicUnlock(&s_snap_lock);\n"
     in renderer
     and renderer.count("SDL_AtomicLock(&s_snap_lock);") == 7
     and renderer.count("SDL_AtomicUnlock(&s_snap_lock);") == 7
@@ -380,7 +381,7 @@ require(
     "a linked folder is no capsule, and a capsule's note and pictures are read only from regular files of a bounded size",
 )
 require(
-    "        if (thumb.pictures != kept.pictures || thumb.revised != kept.revised) {\n            gl_renderer_picture_free(thumb.picture);\n"
+    "        if (thumb.pictures != kept.pictures || thumb.revised != kept.revised) {\n            menu_picture_free(thumb.picture);\n"
     in menu
     and "            thumb.picture = kept.pictures ? load_picture(all / kept.name / capsule::preview_name(kept.pictures - 1), &thumb.tall) : 0;\n"
     in menu
@@ -388,9 +389,9 @@ require(
     and "    if (g_menu.capsule_film_of != kept.name || g_menu.capsule_film_pictures != kept.pictures || g_menu.capsule_film_revised != kept.revised) {\n"
     "        drop_film();\n"
     in menu
-    and "    for (const unsigned picture : g_menu.capsule_film) gl_renderer_picture_free(picture);\n" in menu
+    and "    for (const unsigned picture : g_menu.capsule_film) menu_picture_free(picture);\n" in menu
     and "[](const capsule::Stored &kept) { return kept.name == g_menu.capsule_film_of; })) drop_film();\n" in menu
-    and "            if (!listed) gl_renderer_picture_free(thumb->second.picture);\n" in menu
+    and "            if (!listed) menu_picture_free(thumb->second.picture);\n" in menu
     and "    const std::string bytes = disruptor::capsule::preview_read(file);\n" in menu
     and "    if (!disruptor::capsule::preview_decode(bytes, width, height, rgb)) return 0;\n" in menu
     and '        else ImGui::Text("%u s", capsule::stored_seconds(kept.frames));\n' in menu
@@ -462,13 +463,13 @@ require(
     "frame's scene is handed over before the pictures of the one before are shown",
 )
 require(
-    "        capsule.first_cycle = psx_get_cycle_count();\n        gl_renderer_shown_log_begin(capsule.first_cycle, kVBlankCycles);\n"
+    "        capsule.first_cycle = psx_get_cycle_count();\n        DISPLAY_CALL(shown_log_begin, shown_log_begin)(capsule.first_cycle, kVBlankCycles);\n"
     in capsule
-    and "            if (!gl_renderer_shown_script(script.data(), static_cast<int>(script.size()), capsule.played_first_cycle, kVBlankCycles)) {\n"
+    and "            if (!DISPLAY_CALL(shown_script, shown_script)(script.data(), static_cast<int>(script.size()), capsule.played_first_cycle, kVBlankCycles)) {\n"
     in capsule
     and "    capsule.open.residual = capsule.notes.residual;\n" in capsule
     and "    take_shown();\n    capsule.recorded.push_back(capsule.open);\n" in capsule
-    and "    gl_renderer_shown_log_end();\n    take_shown();\n" in capsule
+    and "    DISPLAY_CALL(shown_log_end, shown_log_end)();\n    take_shown();\n" in capsule
     and "    if (!gl_renderer_snap_shown(kMarkWidth)) return 1;\n" in capsule
     and capsule.index("    if (!write(capsule.made / disruptor::capsule::mark_name(")
     < capsule.index("    mark.picture = gl_renderer_snap_taken_sequence();\n")
@@ -516,8 +517,9 @@ require(
     and "        numerator > 0x7FFFu || denominator > 0x7FFFu ||\n" in host
     and "g_applied_display_aspect.store(((uint32_t)(g_video_aspect_num & 0x7FFF) << 16) | (uint32_t)(g_video_aspect_den & 0xFFFF) |"
     in host
-    and "    gl_renderer_set_display_aspect(static_cast<int>(numerator), static_cast<int>(denominator));\n}\n"
-    in capsule
+    and "gl_renderer_set_display_aspect(g_video_aspect_num, g_video_aspect_den);\n"
+    "    vk_renderer_set_display_aspect(g_video_aspect_num, g_video_aspect_den);"
+    in host
     and "kRamBytes / disruptor::capsule::kPageBytes,\n" in capsule
     and "            psx_host_video_get_applied_display_aspect(&numerator, &denominator);\n" in capsule
     and capsule.index("            psx_host_video_get_applied_display_aspect(&numerator, &denominator);\n")

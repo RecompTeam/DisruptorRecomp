@@ -1,7 +1,7 @@
-diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
-index 5e77aa5b23e3e0eab085525cf0621026f4df60b6..9b276deb7735f4d3afd9b17a168e2d69d8581692 100644
---- a/runtime/runtime.cmake
-+++ b/runtime/runtime.cmake
+diff --git a/runtime\runtime.cmake b/runtime\runtime.cmake
+index 5e77aa5b23e3e0eab085525cf0621026f4df60b6..82da1a7e29cc2a67ea507700bd5d967413c7f8ca 100644
+--- a/runtime\runtime.cmake
++++ b/runtime\runtime.cmake
 @@ -294,7 +294,7 @@
          set(_psx_sdl3_timestamp_args "")
          if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
@@ -11,3 +11,94 @@ index 5e77aa5b23e3e0eab085525cf0621026f4df60b6..9b276deb7735f4d3afd9b17a168e2d69
          endif()
          # CI (tools/ci/prefetch_sdl3.sh) pre-extracts with curl --http1.1 to
          # avoid intermittent GitHub HTTP/2 REFUSED_STREAM failures from
+@@ -2442,6 +2442,21 @@
+         endif()
+     endif()
+ 
++    # The OpenGL and Vulkan compilers take the same lighting equations.
++    set(_shared_src "${PSXRECOMP_ROOT}/runtime/shaders")
++    set(_shared_inc "${CMAKE_CURRENT_BINARY_DIR}/${target}_glsl")
++    file(MAKE_DIRECTORY "${_shared_inc}")
++    foreach(_name ambient_core ambient_mix smoke_density texture_filters retail_sky)
++        set(_source "${_shared_src}/${_name}.glsl")
++        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source}")
++        file(READ "${_source}" _glsl)
++        string(REPLACE "\\" "\\\\" _glsl "${_glsl}")
++        string(REPLACE "\"" "\\\"" _glsl "${_glsl}")
++        string(REPLACE "\n" "\\n\"\n\"" _glsl "${_glsl}")
++        file(CONFIGURE OUTPUT "${_shared_inc}/${_name}.inc" CONTENT "\"@_glsl@\"\n" @ONLY NEWLINE_STYLE UNIX)
++    endforeach()
++    target_include_directories(${target} PRIVATE "${_shared_inc}")
++
+     # ---- Vulkan backend (gpu_vk_renderer.c) --------------------------------
+     # Vulkan is loaded ENTIRELY dynamically via SDL_Vulkan_LoadLibrary +
+     # vkGetInstanceProcAddr (mirroring how the GL backend loads modern GL through
+@@ -2470,7 +2485,7 @@
+     if(NOT _vk_inc)
+         unset(_vk_inc CACHE)
+         unset(_vk_inc)
+-        find_path(_vk_inc vulkan/vulkan.h)
++        find_path(_vk_inc vulkan/vulkan.h HINTS "${sdl3_SOURCE_DIR}/src/video/khronos")
+     endif()
+     find_program(GLSLC_EXE NAMES glslc
+         HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+@@ -2528,6 +2543,11 @@
+         else()
+             target_include_directories(${target} PRIVATE "${_vk_inc}")
+         endif()
++        if(_vk_stage)
++            set_property(TARGET ${target} PROPERTY PSX_VULKAN_HEADERS "${_vk_stage}")
++        else()
++            set_property(TARGET ${target} PROPERTY PSX_VULKAN_HEADERS "${_vk_inc}")
++        endif()
+         target_compile_definitions(${target} PRIVATE PSX_HAVE_VULKAN=1)
+         # Compile every shader under runtime/shaders/ to SPIR-V (glslc) and embed
+         # them into one generated header (vk_shaders_spv.h) of uint32_t arrays, so
+@@ -2559,10 +2579,22 @@
+                 "Vulkan shader embedding requires Python 3 (py/python/python3)")
+         endif()
+         set(_vk_shader_dir "${PSXRECOMP_ROOT}/runtime/shaders")
+-        file(GLOB _vk_shaders
++        file(GLOB _vk_shared_glsl CONFIGURE_DEPENDS "${_vk_shader_dir}/*.glsl")
++        file(GLOB _vk_shaders CONFIGURE_DEPENDS
+             "${_vk_shader_dir}/*.vert" "${_vk_shader_dir}/*.frag"
+             "${_vk_shader_dir}/*.comp")
+         set(_vk_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/${target}_vkgen")
++        set(_vk_common "${_vk_gen_dir}/camera_shared.glsl" "${_vk_gen_dir}/atmosphere_shared.glsl" "${_vk_gen_dir}/retail_shared.glsl" "${_vk_gen_dir}/effects_shared.glsl")
++        set(_vk_game_args)
++        set(_vk_game_headers)
++        if(PSX_VULKAN_GAME_SHADERS)
++            set(_vk_game_args --sky "${PSX_VULKAN_GAME_SHADERS}/dynamic_sky_glsl.h")
++            set(_vk_game_headers "${PSX_VULKAN_GAME_SHADERS}/dynamic_sky_glsl.h"
++                "${PSX_VULKAN_GAME_SHADERS}/blast_animation_glsl.h"
++                "${PSX_VULKAN_GAME_SHADERS}/archive_terminal.h"
++                "${PSX_VULKAN_GAME_SHADERS}/archive_terminal_gl.inc"
++                "${PSX_VULKAN_GAME_SHADERS}/hud_widgets_glsl.h")
++        endif()
+         set(_vk_spv_hdr "${_vk_gen_dir}/vk_shaders_spv.h")
+         add_custom_command(
+             OUTPUT  "${_vk_spv_hdr}"
+@@ -2572,11 +2604,21 @@
+                     --glslc "${GLSLC_EXE}"
+                     --out   "${_vk_spv_hdr}"
+                     ${_vk_shaders}
+-            DEPENDS ${_vk_shaders}
++            DEPENDS ${_vk_shaders} ${_vk_shared_glsl} ${_vk_common}
+                     "${PSXRECOMP_ROOT}/tools/embed_spirv.py"
+             COMMENT "Compiling + embedding Vulkan SPIR-V shaders"
+             VERBATIM)
+-        add_custom_target(${target}_vk_shaders DEPENDS "${_vk_spv_hdr}")
++        file(GLOB _vk_light_headers CONFIGURE_DEPENDS "${PSXRECOMP_ROOT}/runtime/include/gpu_ddgi_*.h")
++        set(_vk_light_hdr "${_vk_gen_dir}/vk_light_spv.h")
++        add_custom_command(OUTPUT "${_vk_light_hdr}" ${_vk_common}
++            COMMAND "${PSX_PYTHON}" "${PSXRECOMP_ROOT}/tools/vk_effect_shaders.py"
++                --runtime "${PSXRECOMP_ROOT}/runtime" --compiler "${CMAKE_C_COMPILER}" --glslc "${GLSLC_EXE}" --output "${_vk_light_hdr}" ${_vk_game_args}
++            DEPENDS ${_vk_light_headers} ${_vk_game_headers}
++                "${PSXRECOMP_ROOT}/runtime/src/gpu_gl_factory_water.c.inc"
++                 "${PSXRECOMP_ROOT}/runtime/include/gpu_view_projection.h" "${PSXRECOMP_ROOT}/tools/vk_effect_shaders.py" "${PSXRECOMP_ROOT}/runtime/src/gpu_gl_ddgi.c.inc"
++                "${PSXRECOMP_ROOT}/runtime/src/gpu_gl_renderer.c" "${PSXRECOMP_ROOT}/runtime/include/gpu_ddgi.h"
++            COMMENT "Compiling shared lighting programs to Vulkan SPIR-V" VERBATIM)
++        add_custom_target(${target}_vk_shaders DEPENDS "${_vk_spv_hdr}" "${_vk_light_hdr}")
+         add_dependencies(${target} ${target}_vk_shaders)
+         target_include_directories(${target} PRIVATE "${_vk_gen_dir}")
+     else()

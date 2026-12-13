@@ -1,11 +1,97 @@
 #include "game/ui/menu/menu.h"
 
+#ifdef PSX_HAVE_VULKAN
+#include "gpu_vk_ui.h"
+#include "gpu_vk_renderer.h"
+#include "imgui_impl_vulkan.h"
+#include "imgui_internal.h"
+#include <memory>
+#include <unordered_map>
+#endif
+
 namespace disruptor::menu {
 
 extern "C" const unsigned char disruptor_window_icon_bmp[];
 extern "C" const std::size_t disruptor_window_icon_bmp_size;
 
 DevMenuState g_menu;
+
+#ifdef PSX_HAVE_VULKAN
+namespace {
+bool ui_built;
+VkFormat ui_format;
+std::unordered_map<unsigned, std::unique_ptr<ImTextureData>> ui_pictures;
+unsigned next_picture = 1;
+int prepare_vk(int width,int height);
+void render_vk(VkCommandBuffer commands,VkRenderPass pass,VkFormat format);
+int visible_vk();
+}
+#endif
+
+void set_display_samples(int samples, bool per_sample) {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+        vk_renderer_set_multisampling(samples, per_sample);
+        return;
+    }
+#endif
+    gl_renderer_set_multisampling(samples);
+    gl_renderer_set_sample_shading(per_sample);
+}
+int display_samples() {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) return vk_renderer_multisampling();
+#endif
+    return gl_renderer_multisampling();
+}
+bool display_sample_shading() {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) return vk_renderer_sample_shading() != 0;
+#endif
+    return gl_renderer_sample_shading() != 0;
+}
+
+unsigned menu_picture(const unsigned char *rgb, int width, int height) {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+        if (!g_menu.imgui_ready || !rgb || width < 1 || height < 1 || width > 16384 || height > 16384) return 0;
+        auto texture = std::make_unique<ImTextureData>();
+        texture->Create(ImTextureFormat_RGBA32, width, height);
+        unsigned char *rgba = texture->Pixels;
+        for (size_t pixel = 0, count = (size_t)width * height; pixel < count; ++pixel) {
+            std::memcpy(rgba + pixel * 4, rgb + pixel * 3, 3);
+            rgba[pixel * 4 + 3] = 255;
+        }
+        unsigned handle;
+        do { handle = next_picture++; } while (!handle || ui_pictures.contains(handle));
+        auto &registered = ui_pictures.emplace(handle, std::move(texture)).first->second;
+        ImGui::RegisterUserTexture(registered.get());
+        return handle;
+    }
+#endif
+    return gl_renderer_picture(rgb, width, height);
+}
+
+void menu_picture_free(unsigned picture) {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+        const auto found = ui_pictures.find(picture);
+        if (found != ui_pictures.end()) found->second->WantDestroyNextFrame = true;
+        return;
+    }
+#endif
+    gl_renderer_picture_free(picture);
+}
+
+ImTextureRef menu_texture(unsigned picture) {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+        const auto found = ui_pictures.find(picture);
+        return found == ui_pictures.end() ? ImTextureRef() : found->second->GetTexRef();
+    }
+#endif
+    return ImTextureRef(static_cast<ImTextureID>(picture));
+}
 
 namespace {
 ReturnTo hint_parent = ReturnTo::none;
@@ -29,6 +115,15 @@ void set_window_icon(SDL_Window *window) {
 }
 
 bool imgui_sdl_init(SDL_Window *window) {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+#if defined(PSX_SDL3)
+        return ImGui_ImplSDL3_InitForVulkan(window);
+#else
+        return ImGui_ImplSDL2_InitForVulkan(window);
+#endif
+    }
+#endif
 #if defined(PSX_SDL3)
     return ImGui_ImplSDL3_InitForOpenGL(window, SDL_GL_GetCurrentContext());
 #else
@@ -85,10 +180,36 @@ void apply_disruptor_style() {
     style.Colors[ImGuiCol_ButtonActive] = green;
 }
 
+bool init_graphics() {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+        PsxVkUiInfo gpu{};
+        if (!vk_renderer_ui_info(&gpu)) return false;
+        const auto load = [](const char *name, void *data) {
+            const auto &info = *static_cast<const PsxVkUiInfo *>(data);
+            return info.load(info.instance, name);
+        };
+        if (!ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_1, load, &gpu)) return false;
+        ImGui_ImplVulkan_InitInfo info{};
+        info.ApiVersion = VK_API_VERSION_1_1;
+        info.Instance = gpu.instance; info.PhysicalDevice = gpu.physical; info.Device = gpu.device;
+        info.QueueFamily = gpu.family; info.Queue = gpu.queue;
+        info.MinImageCount = info.ImageCount = gpu.frames;
+        info.DescriptorPoolSize = 4096;
+        info.PipelineInfoMain.RenderPass = gpu.pass;
+        info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+        if (!ImGui_ImplVulkan_Init(&info)) return false;
+        ui_format = gpu.format;
+        vk_renderer_ui_bind(visible_vk,prepare_vk,render_vk);
+        return true;
+    }
+#endif
+    return ImGui_ImplOpenGL3_Init("#version 330 core");
+}
+
 bool initialize_imgui() {
     if (g_menu.imgui_ready) return true;
-    if (!g_menu.window || g_menu.backend != PSX_HOST_UI_BACKEND_OPENGL)
-        return false;
+    if (!g_menu.window || (g_menu.backend != PSX_HOST_UI_BACKEND_OPENGL && g_menu.backend != PSX_HOST_UI_BACKEND_VULKAN)) return false;
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -106,11 +227,11 @@ bool initialize_imgui() {
                      "disruptor: developer menu SDL backend initialization failed\n");
         return false;
     }
-    if (!ImGui_ImplOpenGL3_Init("#version 330 core")) {
+    if (!init_graphics()) {
         imgui_sdl_shutdown();
         ImGui::DestroyContext();
         std::fprintf(stderr,
-                     "disruptor: developer menu OpenGL initialization failed\n");
+                     "disruptor: settings menu graphics initialization failed\n");
         return false;
     }
 
@@ -333,8 +454,8 @@ void on_runtime_ready(void *, SDL_Window *window, int backend) {
     g_menu.backend = backend;
     set_window_icon(window);
     load_preferences_for_session();
-    if (backend == PSX_HOST_UI_BACKEND_OPENGL) (void)initialize_imgui();
-    disruptor_selection_wheels_set_available(g_menu.imgui_ready && backend == PSX_HOST_UI_BACKEND_OPENGL);
+    (void)initialize_imgui();
+    disruptor_selection_wheels_set_available(g_menu.imgui_ready);
 }
 
 void on_runtime_shutdown(void *) {
@@ -354,7 +475,19 @@ void on_runtime_shutdown(void *) {
     g_menu.restore_mouse_capture = false;
     if (g_menu.imgui_ready) {
         gl_renderer_render_thread_sync("menu");
+        reset_state_browser_ui();
         release_achievement_pictures();
+        for (const unsigned picture : g_menu.capsule_film) menu_picture_free(picture);
+        for (const auto &entry : g_menu.capsule_thumbs) menu_picture_free(entry.second.picture);
+#ifdef PSX_HAVE_VULKAN
+        if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+            vk_renderer_ui_bind(nullptr,nullptr,nullptr);
+            vk_renderer_ui_wait();
+            ImGui_ImplVulkan_Shutdown();
+            for (const auto &entry : ui_pictures) ImGui::UnregisterUserTexture(entry.second.get());
+            ui_pictures.clear();
+        } else
+#endif
         ImGui_ImplOpenGL3_Shutdown();
         imgui_sdl_shutdown();
         ImGui::DestroyContext();
@@ -409,7 +542,7 @@ int on_sdl_event(void *, const SDL_Event *event) {
         disruptor_selection_wheel_controller_axis(0, 0);
         disruptor_selection_wheel_controller_axis(1, 0);
     }
-    const bool toggle = scancode_event(event, SDL_SCANCODE_GRAVE);
+    const bool toggle = g_menu.imgui_ready && scancode_event(event, SDL_SCANCODE_GRAVE);
     if (toggle && g_menu.options_hint) {
         open_settings_from_options_hint();
         return 1;
@@ -588,9 +721,25 @@ void draw_menu_pointer(int width, int height) {
     if (disruptor_mouse_menu_pointer_drawn(&x, &y)) draw_arrow_at(x, y, width, height);
 }
 
+void renderer_new_frame() {
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+        std::erase_if(ui_pictures, [](const auto &entry) {
+            auto *texture = entry.second.get();
+            if (!texture->WantDestroyNextFrame || texture->Status != ImTextureStatus_Destroyed) return false;
+            ImGui::UnregisterUserTexture(texture);
+            return true;
+        });
+        ImGui_ImplVulkan_NewFrame();
+        return;
+    }
+#endif
+    ImGui_ImplOpenGL3_NewFrame();
+}
+
 /* Without the SDL backend's frame: that one reads and captures the mouse, which is the game's while the menu is closed. */
 void begin_plain_frame(int width, int height) {
-    ImGui_ImplOpenGL3_NewFrame();
+    renderer_new_frame();
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
@@ -600,6 +749,12 @@ void begin_plain_frame(int width, int height) {
 
 void end_frame() {
     ImGui::Render();
+#ifdef PSX_HAVE_VULKAN
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_VULKAN) {
+        ui_built=true;
+        return;
+    }
+#endif
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
@@ -641,7 +796,7 @@ void render_notices(const char *word, int width, int height) {
     end_frame();
 }
 
-void render_gl(void *, int width, int height) {
+void render_menu(void *, int width, int height) {
     g_crosshair_drawn.store(0, std::memory_order_release);
     if (psx_host_ui_render_apart()) {
         if (g_menu.imgui_ready) render_crosshair_apart(width, height);
@@ -674,7 +829,7 @@ void render_gl(void *, int width, int height) {
         return;
     }
     if (!g_menu.open || !initialize_imgui()) return;
-    ImGui_ImplOpenGL3_NewFrame();
+    renderer_new_frame();
     imgui_sdl_new_frame();
     ImGui::NewFrame();
     draw_pause_row_behind_menu(width, height);
@@ -682,9 +837,32 @@ void render_gl(void *, int width, int height) {
     else draw_menu();
     if (disruptor_mouse_cursor_hidden()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
     draw_achievements_overlay(width, height);
-    ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    end_frame();
 }
+
+#ifdef PSX_HAVE_VULKAN
+int visible_vk() {
+#if DISRUPTOR_DEV_TOOLS
+    if (g_asked_tab) return 1;
+#endif
+    return (psx_host_ui_capture_flags() & PSX_HOST_UI_VISIBLE) != 0;
+}
+
+int prepare_vk(int width,int height){
+    ui_built=false;
+    render_menu(nullptr,width,height);
+    return ui_built;
+}
+void render_vk(VkCommandBuffer commands,VkRenderPass pass,VkFormat format){
+    if (ui_format != format) {
+        ImGui_ImplVulkan_PipelineInfo info{};
+        info.RenderPass = pass; info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+        ImGui_ImplVulkan_CreateMainPipeline(&info);
+        ui_format = format;
+    }
+    if(ImDrawData *draw=ImGui::GetDrawData())ImGui_ImplVulkan_RenderDrawData(draw,commands);
+}
+#endif
 
 struct MenuRegistration {
     MenuRegistration() {
@@ -695,7 +873,7 @@ struct MenuRegistration {
         hooks.on_runtime_shutdown = on_runtime_shutdown;
         hooks.on_sdl_event = on_sdl_event;
         hooks.flags = current_flags;
-        hooks.render_gl = render_gl;
+        hooks.render_gl = render_menu;
         if (!psx_host_ui_register(&hooks)) {
             std::fprintf(stderr,
                          "disruptor: settings menu registration failed\n");

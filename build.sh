@@ -72,7 +72,7 @@ if [ -n "$WITHOUT_GAME" ]; then
     fi
     # shellcheck disable=SC2086
     cmake -S . -B "$BUILD" -G Ninja $LAUNCHER -DCMAKE_BUILD_TYPE=Release \
-        -DPSX_RECOMP_UI=OFF -DPSX_ENABLE_VULKAN=OFF -DBUILD_TESTING=ON
+        -DPSX_RECOMP_UI=OFF -DBUILD_TESTING=ON
     TARGETS=$(ninja -C "$BUILD" -t targets all)
     OBJECTS=$(printf '%s\n' "$TARGETS" | sed -n 's/^\(.*\.o\(bj\)\{0,1\}\): .*/\1/p' |
         grep -v 'generated/SLUS_')
@@ -95,7 +95,7 @@ fi
 BUILD="${DISRUPTOR_BUILD_DIRECTORY:-build}"
 # shellcheck disable=SC2086
 cmake -S . -B "$BUILD" $GENERATOR $LAUNCHER -DCMAKE_BUILD_TYPE=Release \
-    -DPSX_RECOMP_UI=OFF -DPSX_ENABLE_VULKAN=OFF
+    -DPSX_RECOMP_UI=OFF
 cmake --build "$BUILD" --parallel
 ctest --test-dir "$BUILD" --output-on-failure
 

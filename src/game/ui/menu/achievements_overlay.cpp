@@ -38,7 +38,7 @@ unsigned picture_of(const std::string& png) {
         std::memcpy(rows.data() + static_cast<std::size_t>(row) * rgb->w * 3,
                     static_cast<const unsigned char*>(rgb->pixels) + static_cast<std::size_t>(row) * rgb->pitch,
                     static_cast<std::size_t>(rgb->w) * 3);
-    const unsigned texture = gl_renderer_picture(rows.data(), rgb->w, rgb->h);
+    const unsigned texture = menu_picture(rows.data(), rgb->w, rgb->h);
     SDL_DestroySurface(rgb);
     return texture;
 #else
@@ -108,7 +108,7 @@ float card(const char* id, ImVec2 at, int corner, float scale, float alpha, cons
     ImGui::SetWindowFontScale(scale);
     const float side = 48.0f * scale;
     if (const unsigned texture = achievement_picture(badge_url)) {
-        ImGui::Image(static_cast<ImTextureID>(texture), ImVec2(side, side));
+        ImGui::Image(menu_texture(texture), ImVec2(side, side));
         ImGui::SameLine(0.0f, 10.0f * scale);
     }
     ImGui::BeginGroup();
@@ -138,7 +138,7 @@ unsigned achievement_picture(const std::string& url) {
 }
 
 void release_achievement_pictures() {
-    for (const auto& [url, picture] : g_pictures) gl_renderer_picture_free(picture.texture);
+    for (const auto& [url, picture] : g_pictures) menu_picture_free(picture.texture);
     g_pictures.clear();
 }
 

@@ -71,6 +71,13 @@ extern "C" int gl_renderer_shown_script(const PsxShownPicture *pictures, int cou
 extern "C" void gl_renderer_shown_script_counts(unsigned *shown, unsigned *missed, unsigned *late, unsigned *timeouts, unsigned *left);
 #endif
 
+#ifdef PSX_HAVE_VULKAN
+#include "gpu_vk_renderer.h"
+#define DISPLAY_CALL(gl, vk) (gr_backend() == GR_BACKEND_VULKAN ? vk_renderer_##vk : gl_renderer_##gl)
+#else
+#define DISPLAY_CALL(gl, vk) gl_renderer_##gl
+#endif
+
 namespace disruptor::capsule {
 namespace {
 
@@ -792,7 +799,7 @@ int32_t ram_word(uint32_t address) {
 void take_shown() {
     Capsule &capsule = g_capsule;
     PsxShownPicture taken[256];
-    for (int count; (count = gl_renderer_shown_log_take(taken, 256, &capsule.shown_lost)) > 0;)
+    for (int count; (count = DISPLAY_CALL(shown_log_take, shown_log_take)(taken, 256, &capsule.shown_lost)) > 0;)
         for (int index = 0; index < count; ++index)
             capsule.shown.push_back({taken[index].sequence, taken[index].frame, taken[index].alpha, taken[index].width, taken[index].height,
                                      taken[index].kind, taken[index].micros, taken[index].previous_plus_one});
@@ -816,7 +823,7 @@ void close_frame() {
     capsule.open.residual = capsule.notes.residual;
     capsule.open.host.slots = disruptor::capsule::slot_view(g_live_slots.load());
     capsule.open.host.options = g_live_options.load();
-    capsule.open.captures = static_cast<uint32_t>(gl_renderer_shown_captures() - capsule.shown_base);
+    capsule.open.captures = static_cast<uint32_t>(DISPLAY_CALL(shown_captures, shown_captures)() - capsule.shown_base);
     take_shown();
     capsule.recorded.push_back(capsule.open);
     capsule.notes = Frame{};
@@ -930,7 +937,7 @@ void store_recording(const char *why) {
     if (!capsule.mark_asked) keep_preview(true);
     gl_renderer_snap_cancel();
     capsule.preview_asked = capsule.mark_asked = false;
-    gl_renderer_shown_log_end();
+    DISPLAY_CALL(shown_log_end, shown_log_end)();
     take_shown();
     if (capsule.shown_lost != 0)
         std::fprintf(stderr, "disruptor: capsule: %u shown pictures were lost, a full log could not keep them\n", capsule.shown_lost);
@@ -1047,13 +1054,23 @@ void report_dma_replay(const char *event_path) {
     Capsule &capsule = g_capsule;
     if (capsule.as_shown) {
         unsigned shown = 0, missed = 0, late = 0, timeouts = 0, left = 0;
-        gl_renderer_shown_script_counts(&shown, &missed, &late, &timeouts, &left);
+        DISPLAY_CALL(shown_script_counts, shown_counts)(&shown, &missed, &late, &timeouts, &left);
         capsule.presented_whole = capsule.presented_whole && shown == capsule.shown.size() && !missed && !left && !timeouts &&
                                   capsule.shown.back().sequence == shown - 1u;
-        std::fprintf(stderr,
-                     "disruptor: capsule: presented %u of the %zu recorded pictures, %u could not be (%u after the first), %u waits given up, "
-                     "%u still to come: %s\n",
-                     shown, capsule.shown.size(), missed, late, timeouts, left, capsule.presented_whole ? "as shown" : "NOT as shown");
+#ifdef PSX_HAVE_VULKAN
+        if (gr_backend() == GR_BACKEND_VULKAN) {
+            std::fprintf(stderr, "disruptor: capsule: Vulkan accepted %u of %zu recorded presentation requests, "
+                         "%u missed (%u late), %u timed out, %u pending, sequence %s, physical display not verified\n",
+                         shown, capsule.shown.size(), missed, late, timeouts, left,
+                         capsule.presented_whole ? "complete" : "incomplete");
+        } else
+#endif
+        {
+            std::fprintf(stderr,
+                         "disruptor: capsule: presented %u of the %zu recorded pictures, %u could not be (%u after the first), %u waits given up, "
+                         "%u still to come: %s\n",
+                         shown, capsule.shown.size(), missed, late, timeouts, left, capsule.presented_whole ? "as shown" : "NOT as shown");
+        }
     }
     const disruptor::capsule::Verdict verdict = disruptor::capsule::judge(capsule.replayed, capsule.seen);
     const bool in_step = verdict.in_step;
@@ -1092,7 +1109,7 @@ void replay_frame() {
     if (!capsule.pose.empty()) {
         char line[96];
         std::snprintf(line, sizeof(line), "%zu,%d,%d,%d,%u,%lld\n", capsule.at, ram_word(kCameraX), ram_word(kCameraZ), ram_word(kCameraHeight),
-                      static_cast<unsigned>(memory_get_ram_ptr()[kYaw & (kRamBytes - 1u)]), static_cast<long long>(gl_renderer_shown_captures() - capsule.shown_base));
+                      static_cast<unsigned>(memory_get_ram_ptr()[kYaw & (kRamBytes - 1u)]), static_cast<long long>(DISPLAY_CALL(shown_captures, shown_captures)() - capsule.shown_base));
         capsule.poses += line;
     }
     if (capsule.at == 0 && capsule.played_aspect[0] != 0u) {
@@ -1389,8 +1406,8 @@ extern "C" void disruptor_capsule_before_input(void) {
         capsule.recording = Recording::kOn;
         say("REC");
         capsule.first_cycle = psx_get_cycle_count();
-        gl_renderer_shown_log_begin(capsule.first_cycle, kVBlankCycles);
-        capsule.shown_base = gl_renderer_shown_captures();
+        DISPLAY_CALL(shown_log_begin, shown_log_begin)(capsule.first_cycle, kVBlankCycles);
+        capsule.shown_base = DISPLAY_CALL(shown_captures, shown_captures)();
         open_frame();
         if (disruptor_baton_held_by_choice()) disruptor_capsule_note_byte(kWeaponInHand, 0u);  /* the state forgets the choice */
         disruptor_weapon_list_state_loaded();  /* and the list a key showed, which its replay cannot know */
@@ -1436,7 +1453,6 @@ static void apply_played_aspect() {
         std::fprintf(stderr, "disruptor: capsule: the recorded aspect %u:%u is refused, the replay keeps this session's\n", numerator, denominator);
         return;
     }
-    gl_renderer_set_display_aspect(static_cast<int>(numerator), static_cast<int>(denominator));
 }
 
 extern "C" void disruptor_capsule_after_input(void) {
@@ -1454,7 +1470,7 @@ extern "C" void disruptor_capsule_after_input(void) {
         if (psx_get_cycle_count() < capsule.played_first_cycle) return;
         capsule.replay = Replay::kOn;
         capsule.as_shown = false;
-        capsule.shown_base = gl_renderer_shown_captures();
+        capsule.shown_base = DISPLAY_CALL(shown_captures, shown_captures)();
     }
     if (capsule.replay == Replay::kAsked) {
         cdrom_savestate_boost_hold(1);
@@ -1476,13 +1492,13 @@ extern "C" void disruptor_capsule_after_input(void) {
             std::_Exit(2);
         }
         capsule.replay = Replay::kOn;
-        capsule.shown_base = gl_renderer_shown_captures();
+        capsule.shown_base = DISPLAY_CALL(shown_captures, shown_captures)();
         if (capsule.as_shown) {
             std::vector<PsxShownPicture> script;
             for (const Shown &picture : capsule.shown)
                 script.push_back({picture.sequence, picture.frame, picture.alpha, picture.width, picture.height, picture.kind,
                                   picture.micros, picture.previous_plus_one});
-            if (!gl_renderer_shown_script(script.data(), static_cast<int>(script.size()), capsule.played_first_cycle, kVBlankCycles)) {
+            if (!DISPLAY_CALL(shown_script, shown_script)(script.data(), static_cast<int>(script.size()), capsule.played_first_cycle, kVBlankCycles)) {
                 std::fprintf(stderr, "disruptor: capsule: the presenter takes no script, the replay presents its own pictures\n");
                 capsule.as_shown = false;
                 capsule.presented_whole = false;

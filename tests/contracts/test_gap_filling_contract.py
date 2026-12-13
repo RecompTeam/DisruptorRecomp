@@ -168,6 +168,9 @@ require(
     if ((enabled != 0) != s_grown_under || width != s_crack_fill) interp_reset_history();
     if (enabled && !mirror_depth()) memset(s_wide_depth_shown, 0xFF, sizeof s_wide_depth_shown);
     s_grown_under = enabled != 0;
+#ifdef PSX_HAVE_VULKAN
+    if(gr_backend()==GR_BACKEND_VULKAN)vk_renderer_set_gap_fill(enabled);
+#endif
     s_crack_fill = width;
 """
     in renderer

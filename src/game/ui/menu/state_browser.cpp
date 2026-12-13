@@ -665,7 +665,7 @@ void draw_question(ImDrawList *draw, Ui &ui, const screen::Font &font, float mid
 void draw_picture(ImDrawList *draw, unsigned texture, const files::Picture &picture, const browser::Rect &box) {
     if (texture == 0u || picture.empty() || box.w <= 0.0f || box.h <= 0.0f) return;
     const browser::Crop crop = browser::cover(static_cast<float>(picture.width) / static_cast<float>(picture.height), box.w / box.h);
-    draw->AddImage(static_cast<ImTextureID>(texture), ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h), ImVec2(crop.u0, crop.v0),
+    draw->AddImage(menu_texture(texture), ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h), ImVec2(crop.u0, crop.v0),
                    ImVec2(crop.u1, crop.v1));
 }
 
@@ -778,28 +778,28 @@ void renew_textures(Ui &ui) {
     for (size_t slot = 0; slot < ui.textures.size(); ++slot) {
         if (!ui.renew[slot]) continue;
         ui.renew[slot] = false;
-        if (ui.textures[slot] != 0u) gl_renderer_picture_free(ui.textures[slot]);
+        if (ui.textures[slot] != 0u) menu_picture_free(ui.textures[slot]);
         ui.textures[slot] = 0u;
         const files::Picture &picture = ui.cards[slot].picture;
         if (!picture.empty())
-            ui.textures[slot] = gl_renderer_picture(picture.rgb.data(), static_cast<int>(picture.width), static_cast<int>(picture.height));
+            ui.textures[slot] = menu_picture(picture.rgb.data(), static_cast<int>(picture.width), static_cast<int>(picture.height));
     }
     for (size_t mission = 0; mission < ui.icons.size(); ++mission) {
         const files::Picture &picture = ui.saves.icons[mission];
         if (picture.empty() || picture.rgb == ui.icon_rgb[mission]) continue;
-        if (ui.icons[mission] != 0u) gl_renderer_picture_free(ui.icons[mission]);
-        ui.icons[mission] = gl_renderer_picture(picture.rgb.data(), static_cast<int>(picture.width), static_cast<int>(picture.height));
+        if (ui.icons[mission] != 0u) menu_picture_free(ui.icons[mission]);
+        ui.icons[mission] = menu_picture(picture.rgb.data(), static_cast<int>(picture.width), static_cast<int>(picture.height));
         ui.icon_rgb[mission] = picture.rgb;
     }
 }
 
 void free_textures(Ui &ui) {
     for (unsigned &texture : ui.textures) {
-        if (texture != 0u) gl_renderer_picture_free(texture);
+        if (texture != 0u) menu_picture_free(texture);
         texture = 0u;
     }
     for (size_t mission = 0; mission < ui.icons.size(); ++mission) {
-        if (ui.icons[mission] != 0u) gl_renderer_picture_free(ui.icons[mission]);
+        if (ui.icons[mission] != 0u) menu_picture_free(ui.icons[mission]);
         ui.icons[mission] = 0u;
         ui.icon_rgb[mission].clear();
     }
@@ -882,6 +882,12 @@ void draw_pause(ImDrawList *draw, Ui &ui, int width, int height, const std::opti
 }
 
 }  // namespace
+
+void reset_state_browser_ui() {
+    std::scoped_lock lock(g_mutex);
+    free_textures(g_ui);
+    g_ui = Ui{};
+}
 
 void draw_pause_row_behind_menu(int width, int height) {
     if (!disruptor_state_screen_hiding()) draw_pause_row(width, height, ImGui::GetBackgroundDrawList());
