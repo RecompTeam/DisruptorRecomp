@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634275e125a 100644
+index 5665d9760569b1b0d565f2f1635865c6acd31e4c..847e68e979bc7b6867edfe0ad1c907f7a334b685 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -2,12 +2,9 @@
@@ -3002,7 +3002,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      "layout(location=0) in vec2 a_pos;\n"
      "layout(location=1) in vec2 a_uv;\n"
      "layout(location=2) in vec4 a_col;\n"
-@@ -1893,352 +2172,725 @@
+@@ -1893,352 +2172,772 @@
      "layout(location=6) in float a_raw;\n"
      "layout(location=7) in vec4 a_limits;\n"
      "layout(location=8) in float a_semi;\n"
@@ -3314,9 +3314,32 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
 -    "    int raw=stable_texel(b+ivec2(x,y));\n"
 -    "    float w=(x==0 ? 1.0-f.x : f.x)*(y==0 ? 1.0-f.y : f.y);\n"
 -    "    if(raw!=0 && ((raw>>15)&1)==stp) sum+=vec4(col5(raw),1.0)*w;\n"
--    "  }\n"
++    /* A palette can change between draws. Reconstruct the two filter widths directly from the live CLUT. */
++    "vec4 filter_tap(ivec2 cell,int stp){\n"
++    "  int raw=clamped_texel(cell);\n"
++    "  return raw!=0 && (v_semi==0 || (raw>>15)==stp) ? vec4(col5(raw),1.) : vec4(0.);\n"
++    "}\n"
++    "vec4 filter_linear(vec2 uv,int stp){\n"
++    "  vec2 p=uv-.5; ivec2 c=ivec2(floor(p)); vec2 f=fract(p);\n"
++    "  return mix(mix(filter_tap(c,stp),filter_tap(c+ivec2(1,0),stp),f.x),\n"
++    "             mix(filter_tap(c+ivec2(0,1),stp),filter_tap(c+ivec2(1),stp),f.x),f.y);\n"
++    "}\n"
++    /* Each virtual level has its own texel grid. Coarser levels share one fixed sample per stratum. */
++    "vec3 filter_level(vec2 uv,float span,int stp,vec3 base){\n"
++    "  if(span<=1.)return base;\n"
++    "  int radius=span<=2.?1:2, stride=max(1,int(span*.25));\n"
++    "  float extent=.5*span/float(stride);\n"
++    "  vec2 p=uv/float(stride);ivec2 centre=ivec2(floor(p));\n"
++    "  vec2 delta=p-vec2(centre)-.5;vec4 sum=vec4(0.);\n"
++    "  for(int y=-radius;y<=radius;++y)for(int x=-radius;x<=radius;++x){\n"
++    "    ivec2 cell=centre+ivec2(x,y);\n"
++    "    vec2 w=clamp(extent+.5-abs(vec2(x,y)-delta),0.,1.);\n"
++    "    ivec2 sub=ivec2(cell.y*3+cell.x,cell.x*5)&ivec2(stride-1);\n"
++    "    sum+=filter_tap(cell*stride+sub,stp)*(w.x*w.y);\n"
+     "  }\n"
 -    "  return sum;\n"
--    "}\n"
++    "  return sum.a>0.?sum.rgb/sum.a:base;\n"
+     "}\n"
 -    "vec4 hd_texel(vec2 uv){\n"
 -    "  ivec2 p=ivec2(floor(uv)); vec2 f=fract(uv);\n"
 -    "  p &= ivec2(255);\n"
@@ -3330,12 +3353,47 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
 -    "    ivec2 q=clamp(p,v_limits.xy,v_limits.zw);\n"
 -    "    f=vec2(q.x>p.x?0.0:(q.x<p.x?0.999:f.x), q.y>p.y?0.0:(q.y<p.y?0.999:f.y));\n"
 -    "    p=q;\n"
--    "  }\n"
++    "vec3 lod_sample(vec2 uv, int stp, vec3 base){\n"
++    "  vec2 diagonal=g_dx*g_dx+g_dy*g_dy; float trace=diagonal.x+diagonal.y;\n"
++    "  if(trace<=1.)return base;\n"
++    "  float off=g_dx.x*g_dx.y+g_dy.x*g_dy.y;\n"
++    "  float spread=length(vec2(diagonal.x-diagonal.y,2.*off));\n"
++    "  float major=min(256.,sqrt(.5*(trace+spread)));\n"
++    "  if(major<=1.)return base;\n"
++    "  float minor=max(1.,abs(g_dx.x*g_dy.y-g_dx.y*g_dy.x)/major);\n"
++    "  float ratio=min(major/minor,float(u_filter>>8));\n"
++    /* A circular footprint has no preferred axis. Fade to a centred box before its eigenvectors can flip. */
++    "  float directional=smoothstep(1.05,1.4,ratio);\n"
++    "  vec3 centred=base;\n"
++    "  if(directional<1.){\n"
++    "    float lod=log2(major),lo=exp2(floor(lod));\n"
++    "    centred=mix(filter_level(uv,lo,stp,base),filter_level(uv,lo*2.,stp,base),fract(lod));\n"
+     "  }\n"
 -    "  vec2 t=(vec2(p)+f-v_hd_source.xy)/v_hd_source.zw;\n"
 -    "  ivec2 size=textureSize(u_hd_texture,0);\n"
 -    "  ivec2 at=clamp(ivec2(floor(t*vec2(size))),ivec2(0),size-ivec2(1));\n"
 -    "  return texelFetch(u_hd_texture,at,0);\n"
--    "}\n"
++    "  if(directional==0.)return centred;\n"
++    "  float diff=diagonal.x-diagonal.y;\n"
++    "  vec2 axis=normalize(diff>=0.?vec2(spread+diff,2.*off):vec2(2.*off,spread-diff));\n"
++    "  float width=major/ratio;\n"
++    "  float along=sqrt(max(0.,major*major-1.)),crosswise=sqrt(max(0.,width*width-1.));\n"
++    "  vec2 across=vec2(-axis.y,axis.x)*(.25*crosswise*smoothstep(1.4,1.65,ratio));\n"
++    "  int taps=major<=2. || ratio<=1.4?2:major<=4. || ratio<=1.7?4:ratio<=8.?8:16;\n"
++    "  int rows=ratio>1.4 && crosswise>0. && taps<16?2:1;\n"
++    "  float split=smoothstep(.5*float(taps),float(taps),taps==16?ratio:major);\n"
++    "  if(taps==4)split*=smoothstep(1.4,1.7,ratio);\n"
++    "  if(taps==8)split*=smoothstep(1.7,2.,ratio);\n"
++    "  vec4 sum=vec4(0.);\n"
++    "  for(int j=0;j<rows;++j)for(int i=0;i<taps;++i){\n"
++    "    float side=(i&1)==0?-1.:1.;\n"
++    "    float centre=(float(i&~1)+1.)/float(taps)-.5;\n"
++    "    float t=centre+side*.5*(taps==2?1.:split)/float(taps);\n"
++    "    vec2 at=uv+axis*(along*t)+across*(taps==16?side:j==0?-1.:1.);\n"
++    "    sum+=filter_linear(at,stp);\n"
++    "  }\n"
++    "  return sum.a>0.?mix(centred,sum.rgb/sum.a,directional):centred;\n"
+     "}\n"
 -    /* Filtered replacement sampling (any texture filter but nearest): the
 -     * replacement's mip chain through textureGrad, the footprint clamped to the
 -     * primitive's own UV bounds so atlas neighbours cannot bleed in. A texture
@@ -3360,39 +3418,25 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
 -    "  float lx=length(dx), ly=length(dy);\n"
 -    "  vec2 ax = lx >= ly ? dx : dy;\n"
 -    "  float major=max(lx,ly), minor=max(min(lx,ly),1.0);\n"
-+    /* Mip levels from the footprint, as the framework upstream's lod_sample (CLUT pages have no mip chain): up to the
-+     * anisotropy's taps along the major axis, each a box of texels the minor axis wide; clear and other-STP texels weigh nothing. */
-+    "vec3 lod_sample(vec2 uv, int stp, vec3 base){\n"
-+    "  float lx = length(g_dx), ly = length(g_dy);\n"
-+    "  vec2 ax = lx >= ly ? g_dx : g_dy;\n"
-+    "  float major = max(lx, ly), minor = max(min(lx, ly), 1.0);\n"
-     "  if (major <= 1.0) return base;\n"
+-    "  if (major <= 1.0) return base;\n"
 -    "  int n = clamp(int(ceil(major/minor)), 1, u_aniso);\n"
-+    "  int n = clamp(int(ceil(major/minor)), 1, max(u_filter >> 8, 1));\n"
-     "  float box = max(minor, major/float(n));\n"
-     "  int k = clamp(int(ceil(box)), 1, 8);\n"
-     "  while (k > 1 && n*k*k > 64) k--;\n"
+-    "  float box = max(minor, major/float(n));\n"
+-    "  int k = clamp(int(ceil(box)), 1, 8);\n"
+-    "  while (k > 1 && n*k*k > 64) k--;\n"
 -    "  vec2 bx = normalize(dx) * box, by = normalize(dy) * box;\n"
 -    "  if (lx < 1e-6) bx = vec2(box, 0.0);\n"
 -    "  if (ly < 1e-6) by = vec2(0.0, box);\n"
-+    "  vec2 bx = lx < 1e-6 ? vec2(box, 0.0) : normalize(g_dx)*box, by = ly < 1e-6 ? vec2(0.0, box) : normalize(g_dy)*box;\n"
-     "  vec4 sum = vec4(0.0);\n"
+-    "  vec4 sum = vec4(0.0);\n"
 -    "  for (int t=0; t<n; ++t) {\n"
 -    "    vec2 c = uv + ax * ((float(t)+0.5)/float(n) - 0.5);\n"
 -    "    for (int j=0; j<k; ++j) for (int i=0; i<k; ++i) {\n"
 -    "      vec2 o = bx*((float(i)+0.5)/float(k)-0.5) + by*((float(j)+0.5)/float(k)-0.5);\n"
 -    "      int raw = stable_texel(ivec2(floor(c+o)));\n"
 -    "      if (raw != 0 && ((raw>>15)&1) == stp) sum += vec4(col5(raw), 1.0);\n"
-+    "  for (int t = 0; t < n; ++t) {\n"
-+    "    vec2 c = uv + ax*((float(t) + 0.5)/float(n) - 0.5);\n"
-+    "    for (int j = 0; j < k; ++j) for (int i = 0; i < k; ++i) {\n"
-+    "      int raw = clamped_texel(ivec2(floor(c + bx*((float(i) + 0.5)/float(k) - 0.5) + by*((float(j) + 0.5)/float(k) - 0.5))));\n"
-+    "      if (raw != 0 && ((raw >> 15) & 1) == stp) sum += vec4(col5(raw), 1.0);\n"
-     "    }\n"
-     "  }\n"
+-    "    }\n"
+-    "  }\n"
 -    "  return sum.a > 0.0 ? sum.rgb / sum.a : base;\n"
-+    "  return sum.a > 0.0 ? sum.rgb/sum.a : base;\n"
-     "}\n"
+-    "}\n"
 -    /* [video] texture_filtering = "xbr": edge-directed magnification after
 -     * Hyllian's xBR (MIT; notice in THIRD_PARTY_ATTRIBUTION.md): the same
 -     * E/F/H/I neighbourhood and 4x-weighted edge sums, adapted to CLUT
@@ -3441,7 +3485,8 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
 -    "  float a = clamp((l.x + l.y - 1.5) / w + 0.5, 0.0, 1.0);\n"
 -    "  return mix(xbr_c(E), xbr_c(px), a);\n"
 +    "  vec2 l = vec2(s.x > 0 ? f.x : 1.0 - f.x, s.y > 0 ? f.y : 1.0 - f.y);  /* 0.5 to 1 toward the corner */\n"
-+    "  if (max(fw.x, fw.y) >= 0.5) return col5(E);  /* under 2x the texel stays */\n"
++    "  float footprint=max(fw.x,fw.y);\n"
++    "  if(footprint>=.625)return col5(E);\n"
 +    "  int F = xbr_at(e, s, 1, 0), H = xbr_at(e, s, 0, 1);\n"
 +    "  if (E == F || E == H) return col5(E);\n"
 +    "  int I = xbr_at(e, s, 1, 1), B = xbr_at(e, s, 0, -1), C = xbr_at(e, s, 1, -1), D = xbr_at(e, s, -1, 0), G = xbr_at(e, s, -1, 1);\n"
@@ -3451,7 +3496,8 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
 +    "  if (!(we < wi)) return col5(E);\n"
 +    "  int side = xbr_d(E, F) <= xbr_d(E, H) ? F : H;\n"
 +    "  if (side == 0 || ((side ^ E) & 0x8000) != 0) return col5(E);  /* a semi texel's colour never goes opaque */\n"
-+    "  return mix(col5(E), col5(side), clamp((l.x + l.y - 1.5)/max(fw.x + fw.y, 1e-3) + 0.5, 0.0, 1.0));\n"
++    "  float corner=clamp((l.x + l.y - 1.5)/max(fw.x + fw.y, 1e-3) + 0.5, 0.0, 1.0);\n"
++    "  return mix(col5(E),col5(side),corner*(1.-smoothstep(.375,.625,footprint)));\n"
      "}\n"
 -    "void main(){\n"
 -    "  int stp; vec3 rgb;\n"
@@ -3566,11 +3612,17 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      "    float w01 = (c01 == 0 ? 0.0 : 1.0) * (1.0 - fx) * fy;\n"
      "    float w11 = (c11 == 0 ? 0.0 : 1.0) * fx * fy;\n"
      "    float opac = w00 + w10 + w01 + w11;\n"
+-    "    rgb = (col5(c00)*w00 + col5(c10)*w10 + col5(c01)*w01 + col5(c11)*w11) / opac;\n"
 +    "    if (opac < 0.5) return false;\n"
-     "    rgb = (col5(c00)*w00 + col5(c10)*w10 + col5(c01)*w01 + col5(c11)*w11) / opac;\n"
      "    float stpf = (float((c00 >> 15) & 1) * w00 + float((c10 >> 15) & 1) * w10\n"
      "                + float((c01 >> 15) & 1) * w01 + float((c11 >> 15) & 1) * w11) / opac;\n"
      "    stp = stpf >= 0.5 ? 1 : 0;\n"
++    "    if(v_semi!=0 && stpf>0. && stpf<1.){\n"
++    "      if((c00>>15)!=stp)w00=0.; if((c10>>15)!=stp)w10=0.;\n"
++    "      if((c01>>15)!=stp)w01=0.; if((c11>>15)!=stp)w11=0.;\n"
++    "      opac=w00+w10+w01+w11;\n"
++    "    }\n"
++    "    rgb = (col5(c00)*w00 + col5(c10)*w10 + col5(c01)*w01 + col5(c11)*w11) / opac;\n"
      "  }\n"
 -    "  if ((v_filter & 16) != 0 && v_hd_mode == 0) rgb = lod_sample(uv0, dx0, dy0, stp, rgb);\n"
 -    "  if (u_bcls != 0) {   /* 3D, or additive (modes 1 and 3) semi texels */\n"
@@ -3990,7 +4042,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      "  }\n"
      "  frag = vec4(rgb, (stp == 1 || u_maskset == 1) ? 1.0 : 0.0);\n"
      "  blend_factor = vec4(0.0, 0.0, 0.0, dst_factor);\n"
-@@ -2253,18 +2905,6 @@
+@@ -2253,18 +2952,6 @@
      "uniform float u_shift;\n"
      "void main(){\n"
      "  gl_Position = vec4((a_pos.x+u_shift)/512.0 - 1.0, (a_pos.y+u_shift)/256.0 - 1.0, 0.0, 1.0); }\n";
@@ -4009,7 +4061,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  static const char *BLIT_FS =
      "#version 330\n"
      "out vec4 frag;\n"
-@@ -2310,9 +2950,15 @@
+@@ -2310,9 +2997,15 @@
  static const char *STENCIL_FS =
      "#version 330\n"
      "uniform sampler2D u_src; out vec4 frag;\n"
@@ -4028,7 +4080,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
  static GLuint compile_shader(GLenum type, const char *src) {
      GLuint s = p_glCreateShader(type);
-@@ -2324,25 +2970,238 @@
+@@ -2324,25 +3017,238 @@
          p_glDeleteShader(s); return 0; }
      return s;
  }
@@ -4272,7 +4324,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
  /* ---- pixel conversion (PS1 1555: bit15=mask, B[14:10] G[9:5] R[4:0]) ---- */
  static inline uint32_t conv_1555_to_rgba8(uint16_t p) {
-@@ -2358,18 +3217,55 @@
+@@ -2358,18 +3264,55 @@
   *              value to the test reference, so write a 1 via INVERT (the
   *              stored value is known to be 0 when the test passed) and a 0
   *              via KEEP. */
@@ -4333,7 +4385,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  /* Like mask_stencil but never checks (uploads: gpu.c already applied mask). */
  static void plain_stencil(int write_val) {
      glEnable(GL_STENCIL_TEST);
-@@ -2377,6 +3273,8 @@
+@@ -2377,6 +3320,8 @@
      glStencilFunc(GL_ALWAYS, write_val ? 1 : 0, 0x01);
      glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
  }
@@ -4342,7 +4394,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
  /* PS1 semi-transparency as fixed-function blending, RGB only — the alpha
   * channel (mask bit) is always replaced by the source fragment's alpha.
-@@ -2386,18 +3284,9 @@
+@@ -2386,18 +3331,9 @@
      p_glBlendEquationSeparate((mode & 3) == 2 ? PSXGL_FUNC_REVERSE_SUBTRACT
                                                : PSXGL_FUNC_ADD,
                                PSXGL_FUNC_ADD);
@@ -4362,7 +4414,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
          p_glBlendFuncSeparate(PSXGL_CONSTANT_ALPHA, PSXGL_CONSTANT_ALPHA, GL_ONE, GL_ZERO);
          break;
      case 1:
-@@ -2405,10 +3294,16 @@
+@@ -2405,10 +3341,16 @@
          p_glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
          break;
      case 3:
@@ -4380,7 +4432,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* ---- hr FBO render-state bracket ---------------------------------------- */
-@@ -2417,104 +3312,48 @@
+@@ -2417,104 +3359,48 @@
      glViewport(0, 0, VRAM_W * s_hr_scale, VRAM_H * s_hr_scale);
      glEnable(GL_SCISSOR_TEST);
      if (clip_to_draw_area) {
@@ -4505,7 +4557,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      /* Snapshot + clear first (re-entrancy safe; up_add overflow calls back in). */
      DirtyRect rects[UP_RECTS_MAX];
      int nrects = s_up_nrects;
-@@ -2541,19 +3380,18 @@
+@@ -2541,19 +3427,18 @@
          }
          if (diag) s_rt_up_diag[3] += SDL_GetPerformanceCounter() - t0;
          t0 = diag ? SDL_GetPerformanceCounter() : 0;
@@ -4532,7 +4584,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
      /* Quads into the hr FBO; two passes split by bit15 so the stencil mirror
       * stays exact. gpu.c applied mask set/check per pixel already — no check
-@@ -2585,27 +3423,357 @@
+@@ -2585,27 +3470,357 @@
          plain_stencil(1); p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
      }
      hr_end();
@@ -4903,7 +4955,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, target_fbo);
      glViewport(0, 0, target_w, target_h);
      glDisable(GL_SCISSOR_TEST);
-@@ -2619,7 +3787,7 @@
+@@ -2619,7 +3834,7 @@
      glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
      p_glUseProgram(s_stencil_prog);
      p_glActiveTexture(PSXGL_TEXTURE0);
@@ -4912,7 +4964,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      p_glUniform1i(s_uStencilSrc, 0);
      p_glBindVertexArray(s_empty_vao);
      glDrawArrays(GL_TRIANGLES, 0, 3);
-@@ -2628,567 +3796,45 @@
+@@ -2628,567 +3843,45 @@
      p_glBindVertexArray(0);
      p_glUseProgram(0);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
@@ -5502,7 +5554,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_raw_fbo);
      glViewport(0, 0, VRAM_W, VRAM_H);
-@@ -3215,7 +3861,7 @@
+@@ -3215,7 +3908,7 @@
                                     int clut_x, int clut_y) {
      if (!s_pack_dirty.set) return;
      int page_w = depth == 0 ? 64 : depth == 1 ? 128 : 256;  /* VRAM columns */
@@ -5511,7 +5563,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
                          tpage_x + page_w - 1, tpage_y + 255)) {
          flush_flat_batch();
          flush_tex_batch();   /* queued draws are part of s_pack_dirty — realise them before packing */
-@@ -3232,56 +3878,32 @@
+@@ -3232,56 +3925,32 @@
  }
  
  /* ---- coherency: GPU -> CPU readback -------------------------------------- */
@@ -5579,7 +5631,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
      s_scene_prims++;
      int x0 = xs[0], x1 = xs[0], y0 = ys[0], y1 = ys[0];
-@@ -3289,11 +3911,6 @@
+@@ -3289,11 +3958,6 @@
          if (xs[i] < x0) x0 = xs[i]; if (xs[i] > x1) x1 = xs[i];
          if (ys[i] < y0) y0 = ys[i]; if (ys[i] > y1) y1 = ys[i];
      }
@@ -5591,7 +5643,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      s_bdg_prims++;   /* dbg: prims seen this frame (gate is now per-prim, see bd_prim_gate) */
      if (s_ptrace_n < PTRACE_CAP) {
          PrimRec *p = &s_ptrace[s_ptrace_n++];
-@@ -3305,11 +3922,7 @@
+@@ -3305,11 +3969,7 @@
      if (x1 > s_area_x2) x1 = s_area_x2;
      if (y1 > s_area_y2) y1 = s_area_y2;
      rect_add(&s_pack_dirty, x0, y0, x1, y1);
@@ -5604,7 +5656,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      coh_record(GL_COH_DRAW, x0, y0, x1, y1);
  }
  
-@@ -3334,47 +3947,90 @@
+@@ -3334,47 +3994,90 @@
   * boundary (MMX6: draw area alternates y=0/y=240, both bands in ONE wide
   * surface) bleed into the OTHER band's rows — presented one frame later as
   * top/bottom edge flicker (16:9 GL only). */
@@ -5725,7 +5777,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
  /* Per-prim gate: stretch this prim iff native-wide + feature on AND the prim's
   * source address is inside the flower-field backdrop data structure (precise —
-@@ -3383,16 +4039,11 @@
+@@ -3383,16 +4086,11 @@
   * tag+narrow heuristic for A/B. */
  static int bd_prim_gate(const int *xs, int n, int textured) {
      if (g_wide_w <= 0 || !g_ws_bd_stretch_on) return 0;
@@ -5743,7 +5795,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      if (g_ws_bd_phase_mode != 0) return ctx_prim_in_backdrop();  /* default: precise address gate */
      /* mode 0: legacy tag+narrow heuristic (kept for comparison) */
      int native_w = g_wide_w - 2 * g_wide_off;
-@@ -3419,103 +4070,36 @@
+@@ -3419,103 +4117,36 @@
   * conservative strict-inside test. 4:3 never runs any of this (g_wide_cur == 0).
   * Toggle via gl_wide_fast for A/B; default ON. */
  static int s_wide_fast = 1;
@@ -5856,7 +5908,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
                  scale = g_ws_tex_edge_pct > 0
                        ? (float)g_ws_tex_edge_pct / 100.0f : scale;
                  scale = -scale; /* shader: expand only beyond canonical edges */
-@@ -3524,15 +4108,6 @@
+@@ -3524,15 +4155,6 @@
          }
      }
      if (scale != 1.0f) s_bdg_applied++;
@@ -5872,7 +5924,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      p_glUniform1f(uScale, scale);
      p_glUniform1f(uCenter, center);
  }
-@@ -3542,11 +4117,10 @@
+@@ -3542,11 +4164,10 @@
  }
  
  /* ---- textured-prim batching -------------------------------------------- *
@@ -5888,7 +5940,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
   * is called before any op that reads VRAM, writes it outside the batch, or
   * changes batch state (see callers: flush_cpu_upload, flush_pack_if_sampling,
   * every non-textured glb_ wrapper, and the present path). Drawing reads only the
-@@ -3554,174 +4128,107 @@
+@@ -3554,174 +4175,107 @@
   * flush_tex_batch never re-enters those helpers. */
  #define TEXBATCH_MAXV 8190                 /* multiple of 3; ~2730 tris */
  static float s_tb[TEXBATCH_MAXV * TEXV];
@@ -6159,7 +6211,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* Draw the queued textured batch with correct PSX mask-bit handling AND correct
-@@ -3741,144 +4248,47 @@
+@@ -3741,144 +4295,47 @@
   * blended per the PSX mode. Cross-prim order is kept by isolating semi prims to
   * one per batch (see gpu_textured_triangle), so this batch holds a single prim
   * whose two passes do not self-overlap. */
@@ -6328,7 +6380,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* ---- frame_perf CPU attribution (native-wide wedge hunt) ----------------- *
-@@ -3886,7 +4296,9 @@
+@@ -3886,7 +4343,9 @@
   * cost surfaces INSIDE our gl* calls) + counters for the wide plumbing, so a
   * CPU-bound wide frame (emu_cpu >> scene_gpu) can be attributed without a
   * sampling profiler. Reset at present enter; reported by frame_perf. */
@@ -6338,7 +6390,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      static double freq = 0.0;
      if (freq == 0.0) {
          uint64_t f = SDL_GetPerformanceFrequency();
-@@ -3902,985 +4314,1099 @@
+@@ -3902,985 +4361,1099 @@
  /* Textured-batch variant of mirror_x_center_only: scan the queued verts' x
   * (attr 0, stride TEXV). Defined here so s_tb / TEXV are in scope. */
  static int mirror_batch_center_only(int nverts) {
@@ -8319,7 +8371,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  static void gpu_triangle(int x0,int y0,uint16_t c0, int x1,int y1,uint16_t c1,
-@@ -4909,28 +5435,109 @@
+@@ -4909,28 +5482,109 @@
                                    const float *col, uint16_t texpage,
                                    uint16_t clut_x, uint16_t clut_y, int rawtex,
                                    int semi, const int *lim) {
@@ -8444,7 +8496,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      }
      s_scene_prims_tex++;
      int base_x = (texpage & 0xF) * 64;
-@@ -4938,135 +5545,209 @@
+@@ -4938,135 +5592,209 @@
      int depth  = (texpage >> 7) & 3; if (depth > 2) depth = 2;
  
      flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
@@ -8748,7 +8800,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
   * hr_begin/hr_end. */
  static void wide_flat_rect_direct(int wx, int y, int ww, int h, uint16_t c, int semi) {
      if (ww <= 0 || h <= 0) return;
-@@ -5075,34 +5756,46 @@
+@@ -5075,34 +5803,46 @@
      float b = (((c >> 10) & 0x1F) << 3) / 255.0f;
      float a = s_mask_set ? 1.0f : 0.0f;
      float fx0 = (float)wx, fy0 = (float)y, fx1 = (float)(wx + ww), fy1 = (float)(y + h);
@@ -8808,7 +8860,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      if (w <= 0 || h <= 0) return;
      /* Full-screen 2D overlay (pause gray-filter / load fade): a flat rect
       * spanning the whole 4:3 framebuffer must cover the whole wide surface too,
-@@ -5120,27 +5813,17 @@
+@@ -5120,27 +5860,17 @@
          int lx = x - g_wide_cur_base, rx = x + w - g_wide_cur_base;
          overlay = (native_w > 0 && lx <= 0 && rx >= native_w);
      }
@@ -8841,7 +8893,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
              hr_begin(0);
              gl_perf_mirror_begin();
              wide_flat_rect_direct(0, y, g_wide_w, h, c, semi);
-@@ -5153,7 +5836,31 @@
+@@ -5153,7 +5883,31 @@
  static void gpu_textured_rect(int x,int y,int w,int h,
                                int u0,int v0,int u1,int v1,
                                uint16_t clut_x,uint16_t clut_y,uint16_t tp,int semi) {
@@ -8874,7 +8926,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      float mr=s_mod_r/255.0f, mg=s_mod_g/255.0f, mb=s_mod_b/255.0f;
      float col[9]={mr,mg,mb, mr,mg,mb, mr,mg,mb};
      /* gpu.c routes axis-aligned MIRRORED quads (X/Y-flipped 2D sprites,
-@@ -5169,6 +5876,9 @@
+@@ -5169,6 +5923,9 @@
      int xs2[3]={x+w, x, x+w},  ys2[3]={y, y+h, y+h};
      int us2[3]={u1,u0,u1},     vs2[3]={v0,v1,v1};
      gpu_textured_triangle(xs2,ys2,us2,vs2,col,tp,clut_x,clut_y,s_mod_raw,semi,lim);
@@ -8884,7 +8936,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* GP0(02h) fill: writes color with bit15=0, ignoring draw area, mask and
-@@ -5182,7 +5892,6 @@
+@@ -5182,7 +5939,6 @@
      glStencilMask(0xFF);
      glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
      rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
@@ -8892,7 +8944,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  static void gpu_fill(int x,int y,int w,int h,uint16_t c) {
-@@ -5190,8 +5899,13 @@
+@@ -5190,8 +5946,13 @@
      flush_flat_batch();
      flush_tex_batch();
      flush_cpu_upload();
@@ -8908,7 +8960,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      x &= VRAM_W - 1; y &= VRAM_H - 1;
      if (w > VRAM_W) w = VRAM_W;
      if (h > VRAM_H) h = VRAM_H;
-@@ -5199,6 +5913,7 @@
+@@ -5199,6 +5960,7 @@
      if (x + w > VRAM_W) { w1 = VRAM_W - x; w2 = w - w1; }
      if (y + h > VRAM_H) { h1 = VRAM_H - y; h2 = h - h1; }
  
@@ -8916,7 +8968,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
      glViewport(0, 0, VRAM_W * s_hr_scale, VRAM_H * s_hr_scale);
      glEnable(GL_SCISSOR_TEST);
-@@ -5206,16 +5921,9 @@
+@@ -5206,16 +5968,9 @@
      if (w2)       fill_segment(0, y, w2, h1, r, g, b);
      if (h2)       fill_segment(x, 0, w1, h2, r, g, b);
      if (w2 && h2) fill_segment(0, 0, w2, h2, r, g, b);
@@ -8934,7 +8986,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      coh_record(GL_COH_FILL, x, y, x + w - 1, y + h - 1);
  }
  
-@@ -5223,6 +5931,7 @@
+@@ -5223,6 +5978,7 @@
   * overlap), then draw it back at the destination through the BLIT program so
   * mask set/check and the stencil mirror apply, exactly like sw_copy_rect. */
  static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
@@ -8942,7 +8994,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      if (w <= 0 || h <= 0) return;
      flush_flat_batch();
      flush_tex_batch();
-@@ -5237,19 +5946,13 @@
+@@ -5237,19 +5993,13 @@
      if (dy + h > VRAM_H) h = VRAM_H - dy;
      if (w <= 0 || h <= 0) return;
  
@@ -8964,7 +9016,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
      p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
      p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
-@@ -5262,9 +5965,9 @@
+@@ -5262,9 +6012,9 @@
      glBindTexture(GL_TEXTURE_2D, s_scratch_tex);
      p_glUniform1i(s_uBlitSrc, 0);
      p_glUniform1i(s_uBlitMaskset, s_mask_set);
@@ -8976,7 +9028,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      float fx0 = (float)dx, fy0 = (float)dy, fx1 = (float)(dx + w), fy1 = (float)(dy + h);
      float verts[6 * 2] = {
          fx0, fy0,  fx1, fy0,  fx0, fy1,
-@@ -5277,12 +5980,9 @@
+@@ -5277,12 +6027,9 @@
      mask_stencil(s_mask_set); p_glUniform1i(s_uBlitPass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
      mask_stencil(1);          p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
      hr_end();
@@ -8990,7 +9042,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      coh_record(GL_COH_COPY_SRC, sx, sy, sx + w - 1, sy + h - 1);
      coh_record(GL_COH_COPY,     dx, dy, dx + w - 1, dy + h - 1);
  }
-@@ -5294,92 +5994,339 @@
+@@ -5294,92 +6041,339 @@
   * (software mirror, readbacks, screenshots) stays native, so the reported
   * scale is 1 and the software hi-res mirror stays off. */
  static void glb_set_scale(int s) {
@@ -9397,7 +9449,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
          flush_cpu_upload();
          rebuild_mask_stencils();
      }
-@@ -5395,277 +6342,76 @@
+@@ -5395,277 +6389,76 @@
      sw_set_texture_window(r);
  }
  static void glb_set_color_modulation(int r,int g,int b,int raw) { s_mod_r=r; s_mod_g=g; s_mod_b=b; s_mod_raw=raw; sw_set_color_modulation(r,g,b,raw); }
@@ -9726,7 +9778,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  /* While GP1 depth24 is on, packed RGB888 lives in the CPU mirror and is
   * presented via gl_renderer_present — never as 1555 FBO texels. Queuing those
   * MDEC A0 rects hits UP_RECTS_MAX (16) and force-flushes mid-movie (MotK intro
-@@ -5673,7 +6419,10 @@
+@@ -5673,7 +6466,10 @@
   * smaller texture A0s so post-FMV menus keep VRAM pages coherent.
   * On leave: clear the skipped FB union in the FBO — do NOT restage CPU RGB888
   * as 1555 (that painted MotK title rainbow/static). */
@@ -9738,7 +9790,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      if (!ctx_depth24() || w <= 0 || h <= 0) return 0;
      GpuDisplayInfo di;
      gpu_get_display_info(&di);
-@@ -5681,51 +6430,17 @@
+@@ -5681,51 +6477,17 @@
      int fb_h = (int)di.height;
      if (fb_w < 8) fb_w = 8;
      if (fb_h < 1) fb_h = 1;
@@ -9792,7 +9844,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      int x0 = s_d24_skip_fb.x0, y0 = s_d24_skip_fb.y0;
      int x1 = s_d24_skip_fb.x1, y1 = s_d24_skip_fb.y1;
      int rw = x1 - x0 + 1, rh = y1 - y0 + 1;
-@@ -5740,8 +6455,9 @@
+@@ -5740,8 +6502,9 @@
      glClearStencil(0);
      glStencilMask(0xFF);
      glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -9803,7 +9855,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
          p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_raw_fbo);
          glViewport(0, 0, VRAM_W, VRAM_H);
          glScissor(x0, y0, rw, rh);
-@@ -5750,83 +6466,43 @@
+@@ -5750,83 +6513,43 @@
      glDisable(GL_SCISSOR_TEST);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
      rect_add(&s_pack_dirty, x0, y0, x1, y1);
@@ -9895,7 +9947,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
  /* ---- context init / present -------------------------------------------- */
  static void upload_present_tex(const uint32_t *pixels, int w, int h, int linear) {
-@@ -5845,142 +6521,15 @@
+@@ -5845,142 +6568,15 @@
      }
  }
  
@@ -10039,7 +10091,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* Letterbox: largest num:den rect centered in the drawable. */
-@@ -6008,6 +6557,18 @@
+@@ -6008,6 +6604,18 @@
      return t;
  }
  
@@ -10058,7 +10110,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  static int make_fbo(GLuint *out_fbo, GLuint color_tex, GLuint stencil_rb) {
      p_glGenFramebuffers(1, out_fbo);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, *out_fbo);
-@@ -6016,7 +6577,6 @@
+@@ -6016,7 +6624,6 @@
          p_glFramebufferRenderbuffer(PSXGL_FRAMEBUFFER, PSXGL_DEPTH_STENCIL_ATTACHMENT,
                                      PSXGL_RENDERBUFFER, stencil_rb);
      GLenum st = p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER);
@@ -10066,7 +10118,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
      if (st != PSXGL_FRAMEBUFFER_COMPLETE) {
          fprintf(stdout, "psxrecomp: GL FBO incomplete (0x%X)\n", st);
-@@ -6025,163 +6585,353 @@
+@@ -6025,163 +6632,353 @@
      return 1;
  }
  
@@ -10563,7 +10615,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      /* Force the driver's first texture-upload allocation while the renderer is
       * initializing. NVIDIA otherwise defers it until the first MDEC frame,
       * producing a measured ~33 ms glTexSubImage hitch and an audible underrun. */
-@@ -6197,51 +6947,25 @@
+@@ -6197,51 +6994,25 @@
          glFinish();
      }
  
@@ -10625,7 +10677,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      s_uBlitSrc     = p_glGetUniformLocation(s_blit_prog, "u_src");
      s_uBlitPass    = p_glGetUniformLocation(s_blit_prog, "u_stp_pass");
      s_uBlitMaskset = p_glGetUniformLocation(s_blit_prog, "u_maskset");
-@@ -6250,15 +6974,13 @@
+@@ -6250,15 +7021,13 @@
      s_uPackHr    = p_glGetUniformLocation(s_pack_prog, "u_hr");
      s_uPackScale = p_glGetUniformLocation(s_pack_prog, "u_scale");
      s_uStencilSrc = p_glGetUniformLocation(s_stencil_prog, "u_src");
@@ -10648,7 +10700,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      s_geo_uXoff  = p_glGetUniformLocation(s_geo_prog, "u_xoff");
      s_geo_uXhalf = p_glGetUniformLocation(s_geo_prog, "u_xhalf");
      s_tex_uXoff  = p_glGetUniformLocation(s_tex_prog, "u_xoff");
-@@ -6267,12 +6989,55 @@
+@@ -6267,12 +7036,55 @@
      s_geo_uXcenter = p_glGetUniformLocation(s_geo_prog, "u_xcenter");
      s_tex_uXscale  = p_glGetUniformLocation(s_tex_prog, "u_xscale");
      s_tex_uXcenter = p_glGetUniformLocation(s_tex_prog, "u_xcenter");
@@ -10704,7 +10756,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
      /* Sample-grid alignment shift: half an HR pixel, set once (S is fixed
       * for the lifetime of the pipeline). Backed off by 1/64 native px so
-@@ -6282,19 +7047,8 @@
+@@ -6282,19 +7094,8 @@
       * PS1 texel for |uv slope| < 64; mirrored (negative-slope) mappings can
       * be off by one texel at exact-integer uv — accepted. */
      {
@@ -10725,7 +10777,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
          /* Native-wide projection defaults: x translation 0, clip half-extent
           * 512 — so the GEO_VS x term reduces to (x+u_shift)/512-1, bit-identical
           * to the pre-native-wide projection. The wide passes set these, then
-@@ -6302,11 +7056,11 @@
+@@ -6302,11 +7103,11 @@
          p_glUniform1f(s_geo_uXoff, 0.0f);
          p_glUniform1f(s_geo_uXhalf, 512.0f);
          p_glUseProgram(s_tex_prog);
@@ -10739,7 +10791,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
          p_glUseProgram(0);
      }
  
-@@ -6314,31 +7068,47 @@
+@@ -6314,31 +7115,47 @@
      p_glBindVertexArray(s_geo_vao);
      p_glGenBuffers(1, &s_geo_vbo);
      p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_geo_vbo);
@@ -10806,7 +10858,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      }
  
      p_glGenVertexArrays(1, &s_blit_vao);
-@@ -6362,11 +7132,9 @@
+@@ -6362,11 +7179,9 @@
      glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
      rect_clear(&s_pack_dirty);
@@ -10818,7 +10870,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      s_stencil_valid = 1;
      for (int i = 0; i < PRES_ROWS; i++) s_present_dirty[i] = ~0ull;
      s_last_present_path = -1;
-@@ -6375,233 +7143,92 @@
+@@ -6375,233 +7190,92 @@
       * widescreen game calls wide_configure + wide_set_target). */
      for (int i = 0; i < WIDE_MAX_SURF; i++) {
          s_wide_tex[i] = 0; s_wide_fbo[i] = 0; s_wide_base[i] = -1;
@@ -11121,7 +11173,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  
      /* All-or-nothing: any missing entry point / failed shader / bad FBO means
       * the whole GL renderer is unavailable and the runtime stays on the pure
-@@ -6613,145 +7240,245 @@
+@@ -6613,145 +7287,245 @@
          glBindTexture(GL_TEXTURE_2D, s_present_tex);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -11469,7 +11521,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* CPU-readout present (24-bit FMV frames and the PSX_GL_FORCE_CPU_PRESENT
-@@ -6759,188 +7486,150 @@
+@@ -6759,188 +7533,150 @@
   * force_4_3 pins the rect to native 4:3 regardless of the display aspect —
   * FMVs are authored 4:3 and have no GTE squash to compensate a stretch, so
   * widescreen presents them pillarboxed instead of distorted. */
@@ -11777,7 +11829,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      present_force_consumed();
      s_last_present_path = GL_PRES_BLANK;
  }
-@@ -6948,113 +7637,30 @@
+@@ -6948,113 +7684,30 @@
  /* Sync the authoritative FBO down into CPU VRAM (no-op when current).
   * Screenshots / debug server. Not for 24-bit FMV scanout (see flush). */
  void gl_renderer_sync_cpu(void) {
@@ -11902,7 +11954,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      if (!s_raster_ok) return;
      flush_flat_batch();
      flush_tex_batch();
-@@ -7066,10 +7672,12 @@
+@@ -7066,10 +7719,12 @@
   * VRAM — lets a probe diff FBO truth against CPU truth. Returns 0 when the
   * GL pipeline is inactive (software backend). */
  int gl_renderer_fbo_peek(int x, int y, int w, int h, uint16_t *out) {
@@ -11916,7 +11968,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      flush_cpu_upload();
      rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
      pack_flush();
-@@ -7082,21 +7690,6 @@
+@@ -7082,21 +7737,6 @@
      return 1;
  }
  
@@ -11938,7 +11990,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  /* Diagnostic (debug server "gl_vram_diff"): full-VRAM comparison of the
   * GPU-side truth (FBO via pack) against the CPU array, WITHOUT writing
   * either. Reports mismatch count + bounding box + a few sample coords.
-@@ -7104,10 +7697,12 @@
+@@ -7104,10 +7744,12 @@
   * at upload-only scenes the two must match exactly. */
  int gl_renderer_vram_diff(uint32_t *count, int bbox[4],
                            int samples[8][2], uint16_t samples_px[8][2]) {
@@ -11952,7 +12004,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      flush_cpu_upload();
      /* Force a full pack: the diff must read FBO truth even where the
       * raw-mirror invariant (raw == FBO outside s_pack_dirty) is broken —
-@@ -7142,7 +7737,7 @@
+@@ -7142,7 +7784,7 @@
  
  /* Diagnostic state for the debug server: coherency flags + dirty rects. */
  void gl_renderer_diag(int *gpu_dirty, int pending[5], int pack[5]) {
@@ -11961,7 +12013,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      if (gpu_dirty) *gpu_dirty = s_gpu_dirty;
      if (pending) {
          /* [0] = pending rect count; [1..4] = union bbox (diagnostic only —
-@@ -7179,47 +7774,19 @@
+@@ -7179,47 +7821,19 @@
   * ------------------------------------------------------------------------- */
  
  static void wide_free_all(void) {
@@ -12016,7 +12068,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* Lazily allocate (or find) the wide FBO+tex for base_x. Returns the FBO id, or
-@@ -7228,40 +7795,32 @@
+@@ -7228,40 +7842,32 @@
      if (g_wide_w <= 0) return 0;
      for (int i = 0; i < WIDE_MAX_SURF; i++)
          if (s_wide_fbo[i] && s_wide_base[i] == base_x) return s_wide_fbo[i];
@@ -12079,7 +12131,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
              return s_wide_fbo[i];
          }
      }
-@@ -7271,39 +7830,30 @@
+@@ -7271,39 +7877,30 @@
  /* Enable native-wide with a wide width + centering offset (native px), or
   * disable (wide_w <= 0). Re-allocates if the width changed. Mirrors
   * sw_wide_configure. */
@@ -12131,7 +12183,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* Stop mirroring (offscreen draws that don't target a framebuffer). */
-@@ -7312,62 +7862,214 @@
+@@ -7312,62 +7909,214 @@
  /* Mirror a framebuffer clear: fill the full wide width over [y, y+h) of the
   * surface for base_x, so the revealed margins are clean. Mirrors sw_wide_clear:
   * a scissored glClear with the 1555 color converted to RGBA8 (alpha = bit15). */
@@ -12371,7 +12423,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      glViewport(0, 0, W, H);
      glEnable(GL_SCISSOR_TEST);
      glClearColor(r, g, b, a);
-@@ -7384,112 +8086,7 @@
+@@ -7384,112 +8133,7 @@
      glDisable(GL_SCISSOR_TEST);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
      gl_perf_mirror_end();
@@ -12485,7 +12537,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* Present source: read the wide FBO for the displayed buffer (base_x) into the
-@@ -7516,21 +8113,20 @@
+@@ -7516,21 +8160,20 @@
      /* Fold any pending CPU->VRAM uploads into the canonical FBO first (uploads
       * are never mirrored to wide, but draws after them are; keep op order) and
       * make sure all wide-FBO draws have completed before the readback. */
@@ -12513,7 +12565,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      uint32_t *tmp = (uint32_t *)malloc((size_t)W * out_h * sizeof(uint32_t));
      if (!tmp) return 0;
      p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, fbo);
-@@ -7570,12 +8166,12 @@
+@@ -7570,12 +8213,12 @@
      if (!fbo) return 0;
      flush_tex_batch();
      flush_cpu_upload();
@@ -12530,7 +12582,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      uint32_t *tmp = (uint32_t *)malloc((size_t)W * H * sizeof(uint32_t));
      if (!tmp) return 0;
      p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, fbo);
-@@ -7585,8 +8181,7 @@
+@@ -7585,8 +8228,7 @@
      /* Same orientation reasoning as glb_render_wide_display: glReadPixels row 0 =
       * PS1 top scanline, so copy straight (top-down). */
      int count = 0;
@@ -12540,7 +12592,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      free(tmp);
      if (ow) *ow = W;
      if (oh) *oh = H;
-@@ -7640,7 +8235,7 @@
+@@ -7640,7 +8282,7 @@
  static int    s_mq_open = 0;           /* begin issued, end pending        */
  static int    s_mq_ok = 0;             /* glQueryCounter available         */
  
@@ -12549,7 +12601,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  static GLuint   s_pf_scene_q[GLPERF_NBUF];
  static GLuint   s_pf_present_q[GLPERF_NBUF];
  static int      s_pf_b = 0;            /* buffer for the CURRENT frame         */
-@@ -7662,13 +8257,6 @@
+@@ -7662,13 +8304,6 @@
  static GlPerfSample s_pf_ring[GLPERF_RING];
  static uint64_t     s_pf_ring_seq = 0;
  
@@ -12563,7 +12615,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  static void gl_perf_init(void) {
  #ifdef PSX_NO_DEBUG_TOOLS
      return;
-@@ -7702,13 +8290,15 @@
+@@ -7702,13 +8337,15 @@
  /* Bracket ONE native-wide mirror pass (called from the wide-mirror draw sites).
   * Timestamp pairs, not TIME_ELAPSED — see the pool comment above. */
  static void gl_perf_mirror_begin(void) {
@@ -12580,7 +12632,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      if (!s_pf_on || !s_mq_ok || !s_mq_open) return;
      int b = s_pf_b;
      p_glQueryCounter(s_mq_q[b][s_mq_n[b] * 2 + 1], GL_TIMESTAMP);
-@@ -7718,21 +8308,20 @@
+@@ -7718,21 +8355,20 @@
  
  /* Top of present (after flush_cpu_upload, before clear/blit). */
  static void gl_perf_present_enter(void) {
@@ -12607,7 +12659,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      uint64_t now = SDL_GetPerformanceCounter();
      s_pf_enter = now;
      s_pf_total_pending = s_pf_last_enter
-@@ -7753,7 +8342,9 @@
+@@ -7753,7 +8389,9 @@
  
  /* End of present (after SwapWindow). wide = native-wide path. */
  static void gl_perf_present_exit(int wide) {
@@ -12618,7 +12670,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      uint64_t now = SDL_GetPerformanceCounter();
      p_glEndQuery(GL_TIME_ELAPSED);   /* end present_q[b] */
      s_pf_buf_total[s_pf_b] = s_pf_total_pending;
-@@ -7805,21 +8396,13 @@
+@@ -7805,21 +8443,13 @@
  /* Cumulative textured fraction of scene prims (decides flat vs textured batching
   * priority). out_tex_frac = textured/total since boot; returns total prim count. */
  uint64_t gl_renderer_perf_prim_split(double *out_tex_frac) {
@@ -12642,7 +12694,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      for (int i = 0; i < 18; i++) out[i] = 0.0;
      if (!s_pf_on) return 0;
      int navail = (int)(s_pf_ring_seq < (uint64_t)GLPERF_RING ? s_pf_ring_seq : GLPERF_RING);
-@@ -7853,247 +8436,788 @@
+@@ -7853,247 +8483,788 @@
  }
  
  /* Native-wide mirror ablation (perf attribution): see s_ws_ablate. */
@@ -13639,7 +13691,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      if (s_interp_valid == 0) {
          s_interp_cur = dst;
          s_interp_valid = 1;
-@@ -8102,2673 +9226,1634 @@
+@@ -8102,2673 +9273,1634 @@
          s_interp_cur = dst;
          s_interp_valid = 2;
      }
@@ -17875,7 +17927,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
          gl_perf_present_exit(0);
          present_dirty_rect(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1, 0);
          present_force_consumed();
-@@ -10776,28 +10861,25 @@
+@@ -10776,28 +10908,25 @@
          s_last_dx = disp_x; s_last_dy = disp_y; s_last_dw = w; s_last_dh = h;
          return;
      }
@@ -17920,7 +17972,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      gl_perf_present_exit(0);
      present_dirty_rect(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1, 0);
      present_force_consumed();
-@@ -10813,20 +10895,19 @@
+@@ -10813,20 +10942,19 @@
   * produced by the mirror; this leaves them untouched. One FBO->FBO blit,
   * x-translated by the reveal offset. No-op when s_wide_fast is off (then the
   * mirror drew the full surface, as before). Shared by both present paths. */
@@ -17952,7 +18004,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      /* Copy the canonical framebuffer column into the wide surface CENTRE over the
       * FULL VRAM height, not just the current display band [disp_y, disp_y+disp_h].
       * The wide surface holds BOTH vertical double-buffer bands (Ape flips
-@@ -10835,47 +10916,18 @@
+@@ -10835,47 +10963,18 @@
       * column makes the wide CENTRE bit-identical to what the full mirror would
       * have drawn there for every band, so nothing the present reads is ever left
       * black. The margins (x outside the centre) are untouched. */
@@ -18005,7 +18057,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  /* GPU-direct native-wide present: blit the displayed buffer's wide FBO straight
-@@ -10884,687 +10936,255 @@
+@@ -10884,687 +10983,255 @@
   * disp_y+disp_h] region into the letterbox, V-flipped like present_vram (FBO y
   * bottom-origin → window top). Returns 0 if there's no wide surface for base_x
   * (caller falls back). disp_x is the displayed buffer base (the wide-surface key). */
@@ -18901,7 +18953,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
  }
  
  static const GpuRenderBackend GL_BACKEND = {
-@@ -11573,9 +11193,31 @@
+@@ -11573,9 +11240,31 @@
      .set_texture_filter = glb_set_texture_filter, .texture_filter = glb_texture_filter,
      .set_semi_transparency = glb_set_semi_transparency, .set_mask_bits = glb_set_mask_bits,
      .set_texture_window = glb_set_texture_window, .set_color_modulation = glb_set_color_modulation,
@@ -18934,7 +18986,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..356725d05a5b90d647c953d24c09d634
      .fill_rect = glb_fill_rect, .copy_rect = glb_copy_rect,
      .draw_flat_triangle = glb_draw_flat_triangle, .draw_gouraud_triangle = glb_draw_gouraud_triangle,
      .draw_textured_triangle = glb_draw_textured_triangle,
-@@ -11589,3517 +11231,46 @@
+@@ -11589,3517 +11278,46 @@
      .set_draw_area = glb_set_draw_area, .get_draw_area = glb_get_draw_area,
      .set_draw_offset = glb_set_draw_offset,
      .wide_configure = glb_wide_configure,
