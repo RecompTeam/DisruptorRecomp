@@ -50,17 +50,6 @@ void draw_enhancements_tab() {
         mark("disruptor.camera_sway", sway);
     }
 
-    int shape = disruptor_far_rendering_get_fog_exponent() - 1;
-    const bool fog_applies = applies("disruptor.fog_shape");
-    if (!fog_applies) ImGui::BeginDisabled();
-    ImGui::SetNextItemWidth(260.0f);
-    if (option_list("disruptor.fog_shape", &shape)) {
-        disruptor_far_rendering_set_fog_exponent(shape + 1);
-        mark_fog_shape(shape);
-    }
-    if (!fog_applies) ImGui::EndDisabled();
-    draw_status_badge("LIVE", ImVec4(0.35f, 0.90f, 0.45f, 1.0f));
-
     int distance = disruptor_far_rendering_get_preset();
     const bool netplay = disruptor_far_rendering_netplay_blocked() != 0;
     if (netplay) ImGui::BeginDisabled();

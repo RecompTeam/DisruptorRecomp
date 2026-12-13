@@ -2876,7 +2876,6 @@ void View::rows() {
     for (const auto& placement : layout()) {
         const Option& option = *find_option(placement.key);
         if (static_cast<int>(placement.page) != page_ || !row_shown(placement.key)) continue;
-        // One value to show is no choice to make: such a row waits for its second, as Fog shape does.
         if (option.kind == Kind::choice && !placement.group &&
             std::min(static_cast<int>(option.choices.size()), file.highest(option) + 1) < 2)
             continue;

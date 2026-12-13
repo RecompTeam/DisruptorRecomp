@@ -10,7 +10,6 @@ bool prerequisite_on(const Option &option) {
         return gpu_geometry_correction_enabled() != 0;
     if (key == "disruptor.mouse_aim") return disruptor_mouse_aim_enabled() != 0;
     if (key == "disruptor.ambient_occlusion") return gl_renderer_ssao() != 0;
-    if (key == "disruptor.smooth_fade") return gl_renderer_smooth_fade() != 0;
     if (key == "disruptor.probe_lighting") return gl_renderer_ddgi() != 0;
     if (key == "disruptor.dynamic_shadows") return gl_renderer_ddgi_shadows() != 0;
     if (key == "disruptor.shot_lights") return gl_renderer_ddgi_lamps() != 0;

@@ -132,9 +132,7 @@ constexpr const char* texture_filters[] = {"Nearest (original)", "Bilinear", "Tr
 constexpr const char* skyboxes[] = {"Original", "Enhanced"};
 constexpr const char* camera_projections[] = {"Legacy", "Perspective", "Panini"};
 constexpr const char* draw_distances[] = {"Original", "1.25x", "1.5x", "2x"};
-constexpr const char* fog_shapes[] = {"Original", "Soft", "Late"};
 constexpr int distances_offered = 2;  /* Original and 1.25x for now */
-constexpr int fog_shapes_offered = 1;  /* Original only for now */
 constexpr const char* bass_cuts[] = {"Original", "Reduced", "TV speaker"};
 constexpr const char* movie_filters[] = {"Original", "Smooth"};
 constexpr const char* popup_times[] = {"3 seconds", "5 seconds", "8 seconds", "12 seconds", "15 seconds", "30 seconds"};
@@ -174,7 +172,6 @@ constexpr const char* needs_impact[] = {vertical_key, crosshair_key, impact_key}
 constexpr const char* crosshair_shapes[] = {"Dot", "Plus", "Ring"};
 constexpr const char* crosshair_colours[] = {"White", "Green", "Red", "Yellow", "Cyan"};
 constexpr const char* needs_separate[] = {separate_key};
-constexpr const char* needs_smooth_fade[] = {smooth_fade_key};
 constexpr const char* sway_modes[] = {"Original", "Light", "Off"};
 constexpr const char* needs_number_keys[] = {number_keys_key};
 constexpr const char* popups_key = "disruptor.achievements_popups";
@@ -587,12 +584,6 @@ constexpr Option option_list[] = {
     slider("disruptor.air_shots", "Shot glow", 100, "How bright shots and blasts are in the air", 0, 400, Unit::percent,
            saved<&Settings::has_air_shots>, read<&Settings::air_shots>, write<&Settings::has_air_shots, &Settings::air_shots>,
            needs_air),
-    choice("disruptor.fog_shape", "Fog shape", 0,
-           "How the smooth distance fade thickens\n"
-           "Original: at one pace, as the game's own",
-           fog_shapes, saved<&Settings::has_fog_shape>, read<&Settings::fog_shape>,
-           write<&Settings::has_fog_shape, &Settings::fog_shape>, needs_smooth_fade, fog_shapes_offered,
-           "Other shapes come in a later release"),
 };
 } // namespace
 

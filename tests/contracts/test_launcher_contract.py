@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Keys the game saves and the launcher leaves to the in-game menu, the command line or a hand edit.
 NOT_OFFERED = {
+    "disruptor.fog_shape",  # Earlier profiles keep the value, the renderer uses Original.
     # The framework's own since v0.3.4: not for this game, or not until its render thread is the game's.
     "controller.jogcon_force_feedback",
     "controller.multitap",

@@ -426,7 +426,7 @@ In the launcher, this page covers frame rate, picture, shading and startup.
 | --- | --- | --- |
 | Frame rate | **60 FPS gameplay** | On |
 | Frame rate | **In-between frames** and their rate | On (60 FPS) |
-| Picture | **Fog shape** and **Draw distance** | Original |
+| Picture | **Draw distance** | Original |
 | Picture | **Camera sway** | Light |
 | Picture | **Anti-aliasing (MSAA / SSAA)** | Off |
 | Picture | **Texture filtering** | Nearest (original) |
@@ -442,9 +442,7 @@ and smooth distance fade are built in.
 - Smooth distance fade fades walls and floors evenly into the distance,
   where the game steps through twelve shades. Distant walls and floors fade in
   instead of appearing in blocks.
-- **Fog shape** offers only the game's own fog, Original, in this
-  release. The other shapes come in a later release. **Draw distance** offers
-  Original and 1.25x, a quarter further.
+- **Draw distance** offers Original and 1.25x, a quarter further.
 - Depth sorting draws world polygons by their depth where the game's
   own order puts a far one over a near one.
 - **Skyboxes** offers Original and Enhanced. Original keeps the disc's skies

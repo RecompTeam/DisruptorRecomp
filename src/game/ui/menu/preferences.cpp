@@ -173,7 +173,6 @@ void set_texture_filtering(int index) {
 
 void mark_draw_distance(int preset) { mark("disruptor.draw_distance", preset); }
 
-void mark_fog_shape(int shape) { mark("disruptor.fog_shape", shape); }
 
 
 
@@ -449,7 +448,7 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
         set_texture_filtering(stored(settings, *find_option("disruptor.texture_filtering")));
     (void)disruptor_far_rendering_set_preset(stored(settings, *find_option("disruptor.draw_distance")));
     disruptor_far_rendering_force_from_environment();
-    disruptor_far_rendering_set_fog_exponent(stored(settings, *find_option("disruptor.fog_shape")) + 1);
+    disruptor_far_rendering_set_fog_exponent(1);
     // Downscale averaging and edge smoothing are withdrawn for now: off whatever an older file says.
     gl_renderer_set_downscale_averaging(0);
     gl_renderer_set_edge_smoothing(0);
@@ -592,8 +591,6 @@ void apply_pending_preferences() {
         disruptor_field_of_view_set(pending.field_of_view);
     if (changed("disruptor.draw_distance"))
         (void)disruptor_far_rendering_set_preset(stored(pending, *find_option("disruptor.draw_distance")));
-    if (changed("disruptor.fog_shape"))
-        disruptor_far_rendering_set_fog_exponent(stored(pending, *find_option("disruptor.fog_shape")) + 1);
     if (changed("disruptor.detailed_logging"))
         disruptor_diagnostics_set_detailed(pending.detailed_logging ? 1 : 0);
     if (changed("disruptor.facing_sprites"))

@@ -1318,7 +1318,6 @@ LIVE = (
     "        return gpu_geometry_correction_enabled() != 0;\n"
     '    if (key == "disruptor.mouse_aim") return disruptor_mouse_aim_enabled() != 0;\n'
     '    if (key == "disruptor.ambient_occlusion") return gl_renderer_ssao() != 0;\n'
-    '    if (key == "disruptor.smooth_fade") return gl_renderer_smooth_fade() != 0;\n'
     '    if (key == "disruptor.probe_lighting") return gl_renderer_ddgi() != 0;\n'
     '    if (key == "disruptor.dynamic_shadows") return gl_renderer_ddgi_shadows() != 0;\n'
     '    if (key == "disruptor.shot_lights") return gl_renderer_ddgi_lamps() != 0;\n'
@@ -1362,7 +1361,7 @@ told = set(re.findall(r'key == "([\w.]+)"', function_body(menu, "prerequisite_on
 require(
     RULE in options
     and LIVE in menu
-    and len(needing) == 54
+    and len(needing) == 53
     and needing["disruptor.field_of_view"] == ["disruptor.geometry_correction"]
     and needing["disruptor.camera_projection"] == ["disruptor.geometry_correction"]
     and needing["disruptor.high_precision_camera"] == ["disruptor.mouse_aim", "disruptor.geometry_correction"]
@@ -1399,14 +1398,17 @@ def greyed_by_own_rule(source: str, key: str) -> bool:
 
 greyed = asked - {"video.frame_interpolation"}
 require(
-    len(greyed) == 39
+    len(greyed) == 38
     and all(greyed_by_own_rule(menu, key) for key in greyed)
     and not greyed_by_own_rule(
-        menu.replace("    if (!fog_applies) ImGui::BeginDisabled();\n", "    if (false) ImGui::BeginDisabled();\n"),
-        "disruptor.fog_shape",
+        menu.replace(
+            "    if (!filtering_applies) ImGui::BeginDisabled();\n", "    if (false) ImGui::BeginDisabled();\n"
+        ),
+        "disruptor.texture_filtering",
     )
     and not greyed_by_own_rule(
-        menu.replace('applies("disruptor.fog_shape")', 'applies("disruptor.vsync")'), "disruptor.fog_shape"
+        menu.replace('applies("disruptor.texture_filtering")', 'applies("disruptor.vsync")'),
+        "disruptor.texture_filtering",
     ),
     "each control that needs something must be drawn inside a disabled block opened by its own rule",
 )

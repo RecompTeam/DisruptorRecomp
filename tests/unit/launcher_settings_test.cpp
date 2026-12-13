@@ -78,8 +78,8 @@ void table() {
             require(!one.choices.empty() && one.initial >= 0 && one.initial < static_cast<int>(one.choices.size()) &&
                     one.initial <= one.highest && one.highest < static_cast<int>(one.choices.size()), "a choice starts outside its list");
         if (one.kind == Kind::choice && one.highest < static_cast<int>(one.choices.size()) - 1)
-            require(std::string_view(one.key) == "disruptor.draw_distance" || std::string_view(one.key) == "disruptor.fog_shape",
-                    "only the draw distance and the fog shape offer fewer choices than they name");
+            require(std::string_view(one.key) == "disruptor.draw_distance",
+                    "only draw distance offers fewer choices than it names");
         require(!one.notice || std::string_view(one.key) == "disruptor.multisampling" ||
                     (one.kind == Kind::choice && one.highest < static_cast<int>(one.choices.size()) - 1) ||
                     (one.kind == Kind::toggle && one.highest == 0),
@@ -282,23 +282,6 @@ void field_of_view_in_degrees(const fs::path& folder) {
                     has(path, "field_of_view = " + std::to_string(percent)),
                 "the endpoint and original angles persist as compatible percentages");
     }
-}
-
-void fog_shape_list() {
-    const Option& list = option("disruptor.fog_shape");
-    require(list.kind == Kind::choice && list.initial == 0 && list.choices.size() == 3 && list.needs.size() == 1 &&
-                std::string_view(list.needs[0]) == "disruptor.smooth_fade" && std::string_view(list.choices[0]) == "Original",
-            "the fog shape is a list of three that starts at the original and needs the smooth fade");
-    for (int index = 0; index < 3; ++index) {
-        Settings chosen;
-        list.set(chosen, index);
-        require(chosen.has_fog_shape && chosen.fog_shape == index && list.get(chosen) == index, "each shape is written as its index");
-    }
-    require(list.highest == 0 && list.notice && std::string_view(list.notice) == "Other shapes come in a later release",
-            "only the original fog is offered for now, and the notice says why");
-    Settings late;
-    list.set(late, 2);
-    require(stored(late, list) == 0, "another shape saved by a test build starts at the original");
 }
 
 void antialiasing_list() {
@@ -1157,7 +1140,7 @@ int main() {
         antialiasing_list();
         draw_distance_list();
         field_of_view_in_degrees(folder);
-        fog_shape_list();
+        require(!find_option("disruptor.fog_shape"), "the original fog is fixed");
         described();
         absent(folder);
         antialiasing_from_file(folder);

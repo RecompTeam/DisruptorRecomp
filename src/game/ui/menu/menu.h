@@ -256,7 +256,6 @@ void mark_antialiasing(int level);
 void mark_texture_filtering(int index);
 void set_texture_filtering(int index);
 void mark_draw_distance(int preset);
-void mark_fog_shape(int shape);
 void mark_detailed_logging(bool value);
 void mark_occlusion_shape(int reach, int strength);
 void mark_facing_sprites(bool value);
