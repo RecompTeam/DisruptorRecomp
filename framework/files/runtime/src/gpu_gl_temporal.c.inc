@@ -270,8 +270,7 @@ static void temporal_note_blast_tick(uint32_t tick) {
     if (!temporal_recording()) return;
     TemporalScene *s = temporal_builder(g_wide_cur, s_area_y1, s_area_y2-s_area_y1+1);
     if (!s) return;
-    if (s->blast_tick == -1) s->blast_tick = (int64_t)tick;
-    else if (s->blast_tick != (int64_t)tick) s->blast_tick = -2;
+    gpu_scene_note_tick(&s->blast_tick,tick);
 }
 static void temporal_reset(void) {
     for (int i = 0; i < TEMP_BUILD_SLOTS; ++i)
@@ -527,8 +526,7 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, con
                 const uint32_t tag = (uint32_t)first[28];
                 if ((tag & 3u) == 1u) {
                     const uint32_t tick = ((tag >> 2) << 16) | (uint32_t)first[29];
-                    if (s->water_tick == -1) s->water_tick = tick;
-                    else if (s->water_tick != (int64_t)tick) s->water_tick = -2;
+                    gpu_scene_note_tick(&s->water_tick,tick);
                 }
             }
         }
@@ -574,7 +572,10 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, con
         if (textured && s->vertices[(s->nv+i)*TEXV+19]>3.5f && s->vertices[(s->nv+i)*TEXV+19]<4.5f) t->q[0]=t->q[1]=t->q[2]=-1.0f;
         const TemporalFogOrigin *origin = fog_origins && t->world && t->modelled &&
             gpu_temporal_static_fog((uint32_t)first[13]) ? &fog_origins[i / 3] : NULL;
-        t->material=textured ? gpu_temporal_textured_material(
+        if (textured && t->modelled && psx_world_flow_material_vertex(first)) {
+            const float xy[] = {first[7],first[27],first[TEXV+7],first[TEXV+27],first[2*TEXV+7],first[2*TEXV+27]};
+            t->material = gpu_temporal_flow_material(hash,first[11],xy);
+        } else t->material=textured ? gpu_temporal_textured_material(
             hash,first,TEXV,origin && origin->valid ? &t->model_material : NULL) : hash;
         if (t->world && t->modelled && c->world && !c->filler && world_anchors)
             t->world_anchor=world_anchors[i / 3];
@@ -673,17 +674,6 @@ typedef struct {
     int32_t static_fog_origin[3];
     int static_fog_origin_valid;
 } TemporalAgainst;
-
-static int temporal_water_elapsed(int64_t before, int64_t after) {
-    if (before < 0 || after < 0) return -1;
-    const uint32_t elapsed = (uint32_t)(after - before);
-    return elapsed <= 8u ? (int)elapsed : -1;
-}
-static int temporal_blast_elapsed(int64_t before, int64_t after) {
-    if (before < 0 || after < 0) return 0;
-    const uint32_t elapsed = (uint32_t)(after - before);
-    return elapsed <= 2u ? (int)elapsed : 0;
-}
 
 /* The builder's scene for a display band moved to the band's rows, the cheap part of a capture. Game thread. */
 static TemporalScene *temporal_prepare_scene(GLuint fbo, int y, int w, int h) {
@@ -800,8 +790,7 @@ static void temporal_match_scene(TemporalScene *s, const TemporalAgainst *a) {
             1.0f / (256.0f * s->scale),&before_view,&now_view,source_pairs,indexed ? &indices : NULL);
         s->raster_stationary = stationary_camera && s->camera.stationary && !s->moving;
         if (!s->moving && s->world && s->matched &&
-            (temporal_water_elapsed(a->water_tick, s->water_tick) > 0 ||
-             (s->blast_animation && temporal_blast_elapsed(a->blast_tick, s->blast_tick) > 0) ||
+            (gpu_scene_animated(a->water_tick,s->water_tick,a->blast_tick,s->blast_animation ? s->blast_tick : -1) ||
              night_smoke_moving(&a->night_view, &s->night_view, s->width, s->height, s->focal_x, s->focal_y)))
             s->moving = 1;
         if (s->raster_stationary) s->moving = 1;  /* the presenter may use the retained native raster at the requested cadence */
@@ -2003,14 +1992,19 @@ static int temporal_underlay_near(const TemporalScene *p,const TemporalScene *s,
     return 1;
 }
 
+static GpuScenePhase temporal_scene_phase(const TemporalScene *before, const TemporalScene *now, float alpha) {
+    return gpu_scene_phase(alpha,before->active ? (int64_t)before->scene_tick : -1,now->scene_tick,
+        before->active ? before->water_tick : -1,now->water_tick,
+        before->active && before->blast_animation ? before->blast_tick : -1,now->blast_animation ? now->blast_tick : -1);
+}
+
 static void temporal_underlay(float alpha,int covered) {
     const TemporalScene *p=&s_temp_prev, *s=&s_temp_curr;
     if (!s->mesh_stats.departed_faces || p->width!=s->width || p->scale!=s->scale) return;
     s_temp_fade_nearer=covered ? TEMP_ORDER_CLEARANCE : 1.0f;
     const int blast = p->blast_animation || s->blast_animation;
-    const float blast_ticks = p->active && p->blast_animation
-        ? (float)temporal_blast_elapsed(p->scene_tick, s->scene_tick) : 0.0f;
-    if (blast) { p_glUseProgram(s_temp_tex_prog); p_glUniform1f(s_temp_uBlastBefore,-alpha*blast_ticks); }
+    const GpuScenePhase phase = temporal_scene_phase(p,s,alpha);
+    if (blast) { p_glUseProgram(s_temp_tex_prog); p_glUniform1f(s_temp_uBlastBefore,phase.departing); }
     glDepthFunc(covered ? GL_LESS : GL_ALWAYS); glDepthMask(covered ? GL_FALSE : GL_TRUE);
     if (covered) glDepthRange(TEMP_ORDER_OVER_NEAREST,1.0);
     s_temp_scene_depth=!covered; s_temp_underlaying=1;
@@ -2085,7 +2079,7 @@ draw_commands:
         temporal_draw_underlay_ranges(p,s->height);
     }
 finish:
-    if (blast) { p_glUseProgram(s_temp_tex_prog); p_glUniform1f(s_temp_uBlastBefore,(1.0f-alpha)*blast_ticks); }
+    if (blast) { p_glUseProgram(s_temp_tex_prog); p_glUniform1f(s_temp_uBlastBefore,phase.current); }
     s_temp_sky_moved=moved;
     glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE); glDepthRange(0.0,1.0);
     s_temp_scene_depth=1; s_temp_underlaying=0;
@@ -2138,7 +2132,7 @@ static void temporal_prepare_command(const TemporalScene *s, const TemporalComma
         if (!t && source[j*TEXV+6]<-.5f) {
             const float current=source[j*TEXV+6];
             const float previous=s_temp_prev.psionic_flash[source[j*TEXV+3]>0.f];
-            const int paired=s_temp_prev.active && previous<-.5f && temporal_blast_elapsed(s_temp_prev.blast_tick,s->blast_tick);
+            const int paired=s_temp_prev.active && previous<-.5f && gpu_scene_elapsed(s_temp_prev.scene_tick,s->scene_tick)>0;
             const float tint=paired?previous+alpha*(current-previous):current;
             for (int k=0;k<3;++k) scratch[(j+k)*TEXV+6]=tint;
         }
@@ -2446,7 +2440,8 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
         !psx_temporal_target_layout(s->width,s->height,s->scale,VRAM_H,s_temp_compact,&layout) ||
         !temporal_target(s->width,s->height,s->scale,&layout)) return 0;
     s_temp_sky_moved=(1.0f-alpha)*s->sky_back;
-    s_temp_view_horizon=s_temp_prev.active ? s_temp_prev.centre_y+(s->centre_y-s_temp_prev.centre_y)*alpha : s->centre_y;
+    s_temp_view_horizon=gpu_scene_horizon(s_temp_prev.active && s_temp_prev.camera_mode==s->camera_mode,
+                                          s_temp_prev.centre_y,s->centre_y,alpha);
     for (first_world=0;first_world<s->nt && !s->triangles[first_world].world;++first_world) {}
     last_world=-1;
     for (int i=s->nc-1;i>=0 && last_world<0;--i) {
@@ -2527,20 +2522,11 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh) {
     p_glActiveTexture(PSXGL_TEXTURE0);
     if (s->archive_terminal || s_temp_prev.archive_terminal) archive_terminal_bind();
     fortress_water_patch_bind();
-    const int elapsed = s_temp_prev.active ? temporal_water_elapsed(s_temp_prev.water_tick, s->water_tick) : -1;
-    float water_tick = 0.0f;
-    if (elapsed >= 0) {
-        const float part = fminf(fmaxf(alpha, 0.0f), 1.0f);
-        const float phase = (float)((uint32_t)s_temp_prev.water_tick & 65535u);
-        water_tick = 1.0f + fmodf(phase + (float)elapsed * part, 65536.0f);
-    }
+    const GpuScenePhase phase = temporal_scene_phase(&s_temp_prev,s,alpha);
     p_glUseProgram(s_temp_tex_prog);
-    p_glUniform1f(s_temp_uWaterTick, water_tick);
-    if (s->blast_animation || s_temp_prev.blast_animation) {
-        const float blast_ticks = s_temp_prev.active && s_temp_prev.blast_animation && s->blast_animation
-            ? (float)temporal_blast_elapsed(s_temp_prev.blast_tick, s->blast_tick) : 0.0f;
-        p_glUniform1f(s_temp_uBlastBefore,(1.0f-alpha)*blast_ticks);
-    }
+    p_glUniform1f(s_temp_uWaterTick,phase.water_valid ? 1.f + phase.water : 0.f);
+    if (s->blast_animation || s_temp_prev.blast_animation)
+        p_glUniform1f(s_temp_uBlastBefore,phase.current);
     s_temp_camera_active=0;
     const int prepared = temporal_scene_stream_begin(s);
     if (prepared) {

@@ -233,7 +233,7 @@ require(
 )
 
 require(
-    "s_temp_view_horizon=s_temp_prev.active ? s_temp_prev.centre_y+(s->centre_y-s_temp_prev.centre_y)*alpha" in temporal
+    "s_temp_view_horizon=gpu_scene_horizon(s_temp_prev.active && s_temp_prev.camera_mode==s->camera_mode," in temporal
     and "s_temp_view_horizon" not in function_body(temporal, "static void temporal_underlay(float alpha,int covered)")
     and "s_temp_view_horizon - 120.0f," in temporal,
     "current and departed faces share one intermediate lens even when the sky's source shift changes",

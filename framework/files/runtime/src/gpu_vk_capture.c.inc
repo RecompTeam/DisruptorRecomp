@@ -10,6 +10,7 @@ int vk_renderer_snapshot_supported(void) { return s_ctx_ok && s_swapchain && s_s
 #ifdef PSX_VK_SHOWN_CAPTURE
 static char s_capture_folder[512];
 static int s_capture_width, s_capture_index;
+static int s_capture_gaps[2000];
 
 static void vk_capture_configure(void) {
     const char *folder = getenv("PSX_GL_SHOWN_DUMP");
@@ -22,8 +23,9 @@ static void vk_capture_configure(void) {
     const int frames = count ? atoi(count) : 240;
     if (s_capture_width < 1 || s_capture_width > 3840 || frames < 1 || frames > 2000) return;
     snprintf(s_capture_folder, sizeof s_capture_folder, "%s", folder);
-    s_capture_left = frames;
     s_capture_skip = skip ? atoi(skip) : 0;
+    if (!psx_shown_schedule(s_capture_gaps,getenv("PSX_GL_SHOWN_DUMP_INDICES"),s_capture_skip,frames)) return;
+    s_capture_left = frames;
 }
 
 #endif

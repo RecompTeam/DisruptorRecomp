@@ -1125,7 +1125,7 @@ static int fx_resolve_depth(uint32_t frame, VkImageView depth, int width, int he
 }
 static int render_lighting(VkCommandBuffer cb, uint32_t index, uint32_t frame, int surface, int top, int height,
                            VkRect2D screen, VkImageView color, VkImageView depth, VkImageView shade, int mode,
-                           int linear, PsxCameraProjection lens, int warp) {
+                           int linear, const GpuSceneLighting *light) {
     if (!fx_open_frame(cb, index, frame))
         return 0;
     int w = s_wide_w * s_scale, h = VRAM_H * s_scale;
@@ -1156,7 +1156,7 @@ static int render_lighting(VkCommandBuffer cb, uint32_t index, uint32_t frame, i
     const uint16_t key = s_surface_clear[surface];
     const float clear[3] = {(key & 31) / 31.f, ((key >> 5) & 31) / 31.f, ((key >> 10) & 31) / 31.f};
     const int success = psx_ddgi_render_vk(s_between_drawing ? s_between_source_y : top, height, s_wide_w, s_scale, dw,
-                                           dh, screen.offset.x, screen.offset.y, mode, lens, warp, s_between_drawing,
+                                           dh, screen.offset.x, screen.offset.y, mode, light, s_between_drawing,
                                            s_between_drawing ? s_extra_alpha : 1.f, s_fx.multisamples, clear);
     if (success && s_fx.final_draw && !s_fx.failed) {
         ++s_fx.frames;

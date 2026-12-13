@@ -1,4 +1,5 @@
 #include "gpu_presentation.h"
+#include "gpu_scene_frame.h"
 
 #include <cmath>
 #include <cstdint>
@@ -403,6 +404,23 @@ void test_pictures_it_can_no_longer_draw_are_missed() {
 }  // namespace
 
 int main() {
+    int gaps[3]{};
+    expect(psx_shown_schedule(gaps,"4,5,13",4,3) && gaps[0]==0 && gaps[1]==0 && gaps[2]==7,
+           "both capture paths select the same sparse presentations");
+    expect(!psx_shown_schedule(gaps,"4,4,13",4,3) && !psx_shown_schedule(gaps,"4,5",4,3),
+           "duplicate and incomplete schedules cannot silently shift a comparison");
+    const auto phase = gpu_scene_phase(.5f,20,21,65535,65536,20,21);
+    expect(phase.water_valid && phase.water==65535.5f && phase.current==.5f && phase.departing==-.5f,
+           "liquid phase survives wrap and departing art advances from the earlier endpoint");
+    const auto mixed = gpu_scene_phase(.5f,20,21,20,21,20,-2);
+    expect(mixed.current==0.f && mixed.departing==-.5f && gpu_scene_animated(20,21,20,-2),
+           "a mixed effect clock leaves independently animated water and departing art intact");
+    const auto flash = gpu_scene_phase(.5f,20,23,-1,-1,20,-2);
+    expect(flash.flash_pair && flash.current==0.f, "a screen pulse has its own clock even with mixed sprite ticks");
+    const auto lens = gpu_scene_lens(PSX_CAMERA_PANINI,568.f,32.f,160.f,160.f);
+    const auto light = gpu_scene_lighting(lens,1136.f,480.f,4,32.f,100.f,1.f,1);
+    expect(light.teleport_warp && light.projection[3]==480.f && light.view[3]==1.f,
+           "a rotated camera applies pitch once and preserves the teleport flag");
     test_native_and_scene_publication_are_independent();
     test_ao_grid();
     test_temporal_target_layout();

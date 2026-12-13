@@ -44,6 +44,7 @@ runtime/include/gpu_render.h
 +runtime/include/gpu_supplemental.h
 runtime/include/gpu_sw_renderer.h
 runtime/include/gpu_vk_renderer.h
++runtime/include/gpu_scene_frame.h
 +runtime/include/gpu_temporal_match.h
 +runtime/include/gpu_temporal_mesh.h
 +runtime/include/gpu_temporal_sprite.h
@@ -107,6 +108,7 @@ runtime/src/gpu.c
 +runtime/src/gpu_ddgi.c.inc
 +runtime/src/gpu_ddgi_scene.c.inc
 +runtime/src/gpu_gl_ddgi.c.inc
++runtime/src/gpu_scene_material.c.inc
 +runtime/src/gpu_gl_factory_water.c.inc
 +runtime/src/gpu_gl_render_thread.c.inc
 runtime/src/gpu_gl_renderer.c

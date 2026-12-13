@@ -176,10 +176,13 @@ static inline int psx_io_lava_partial_spike(const int xs[3],const int ys[3],cons
 }
 
 /* The family tag and palette identify which display vertices carry world-aligned flow coordinates. */
+static inline int psx_world_flow_material(float tag, float palette) {
+    return tag > 0.0f && ((uint32_t)tag & 3u) == 1u &&
+           ((palette >= 204.0f && palette < 216.0f) ||
+            (palette >= 228.0f && palette < 240.0f) || (palette >= 264.0f && palette < 276.0f));
+}
 static inline int psx_world_flow_material_vertex(const float *vertex) {
-    return vertex[28] > 0.0f && ((uint32_t)vertex[28] & 3u) == 1u &&
-           ((vertex[11] >= 204.0f && vertex[11] < 216.0f) ||
-            (vertex[11] >= 228.0f && vertex[11] < 240.0f) || (vertex[11] >= 264.0f && vertex[11] < 276.0f));
+    return psx_world_flow_material(vertex[28],vertex[11]);
 }
 
 static inline int psx_fortress_pool_grid(int64_t world, int uv) {

@@ -455,6 +455,13 @@ if(BUILD_TESTING)
         target_link_libraries(disruptor-vulkan-renderer-test PRIVATE ${PSX_SDL_LIBRARIES})
         add_dependencies(disruptor-vulkan-renderer-test psx-runtime_vk_shaders)
         add_test(NAME disruptor_vulkan_renderer_4x COMMAND disruptor-vulkan-renderer-test 4)
+        set(DISRUPTOR_RENDER_PARITY_RUNNER "" CACHE FILEPATH "Optional local Python runner for paired GPU replays")
+        if(DISRUPTOR_RENDER_PARITY_RUNNER)
+            add_test(NAME disruptor_renderer_parity
+                COMMAND "${Python3_EXECUTABLE}" -B "${DISRUPTOR_RENDER_PARITY_RUNNER}"
+                        --build "$<TARGET_FILE_DIR:psx-runtime>")
+            set_tests_properties(disruptor_renderer_parity PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+        endif()
         add_test(NAME disruptor_vulkan_present_pixels
             COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/unit/vulkan_capture_test.py"
                     "$<TARGET_FILE:disruptor-vulkan-renderer-test>")

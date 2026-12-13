@@ -130,11 +130,11 @@ require(
     and "if (!io_lava_sample(drift, (phase + 1) % 5, following)) return false;" in io_sample
     and "vec2 drift = point + vec2(48.0, -96.0) * (tick / 1024.0);" in io_sample
     and "if (detail <= 0.0) { color = mean; return true; }" in io_sample
-    and "psx_io_lava_point(pid[i], s_static_fog_origin.offset, lava_uv[i])" in renderer
+    and "psx_io_lava_point(ids[j],s_static_fog_origin.offset,out->flow[j])"
+    in read("psxrecomp/runtime/src/gpu_scene_material.c.inc")
     and "((visual_flags&2) && psx_io_lava_stretched(pid))" in renderer
     and "psx_io_lava_partial_spike(xs,ys,pz,s_off_x,s_off_y," in renderer
-    and "if(!canonical)return;\n        cut_corners=0;\n        material=0;\n        if(!(visual_flags&2))visual_flags=1;"
-    in renderer
+    and "if(!canonical)return;\n        cut_corners=0;\n        if(!(visual_flags&2))visual_flags=1;" in renderer
     and "const int source_corner = deferred || wrapped_io ? 0 : i;" in renderer
     and "if (family == 1 && io_lava_palette(v_clut.y)) return 204;" in factory
     and "const int io = s_level_material_record_mission == 9;" in thread

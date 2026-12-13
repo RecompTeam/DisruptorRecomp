@@ -13,6 +13,7 @@ typedef struct {
     int world_end, has_effects;
     uint16_t clear;
     uint32_t material_tick;
+    int64_t water_tick, effect_tick;
     float flash[2];
     uint64_t refs[2];
     VkDescriptorSet panorama;
@@ -81,6 +82,7 @@ static void recorded_clear(VkRecordedScene *s) {
     s->refs[0] = s->refs[1] = 0;
     s->active = s->bad = s->nt = s->nc = s->world = 0;
     s->has_effects = s->world_end = 0;
+    s->water_tick = s->effect_tick = -1;
     s->index.count = -1;
     s->panorama = VK_NULL_HANDLE;
     s->sky_texture = -1;
@@ -347,7 +349,7 @@ static void between_clear(int surface, int top, int height, uint16_t color, VkDe
     const PsxCameraPresentBand *pose = psx_camera_present_find(s_present_bands[surface],top);
     s->camera = pose && psx_camera_present_contains(*pose,top,height) ? *pose : (PsxCameraPresentBand){0};
 #ifdef PSX_HAS_GAME_HOST
-    s->material_tick = psx_vk_material_tick();
+    s->material_tick = gpu_scene_tick();
     s->atmosphere = s_weather.current[surface][top >= 240];
 #endif
     if (panorama && sky->fog[3] == 0.f) {
@@ -356,6 +358,18 @@ static void between_clear(int surface, int top, int height, uint16_t color, VkDe
             s->bad = 1;
     }
 }
+/* Capture the untruncated material clock before the GPU vertex loses its high bits. */
+static void between_material(int surface, const GpuSceneMaterial *art) {
+    if ((unsigned)surface >= VK_WIDE_GAME_SURF || s_between_drawing) return;
+    for (int band = 0; band < 2; ++band) {
+        VkRecordedScene *scene = &s_building[surface][band];
+        if (!scene->active || scene->top > s_da_y2 || scene->top + scene->height <= s_da_y1) continue;
+        if (art->tag == 1.f) gpu_scene_note_tick(&scene->water_tick,art->tick);
+        if (gpu_scene_animated_art(art->tag) || art->tag == 8.f)
+            gpu_scene_note_tick(&scene->effect_tick,art->tick);
+    }
+}
+
 static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32_t first, uint32_t n, int xoff,
                          int semi, int mask, int check, int filter, const int *twin) {
     const int top = SDL_max(s_da_y1, s->top), end = SDL_min(s_da_y2 + 1, s->top + s->height);
@@ -428,10 +442,14 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
                 id = s_tex_vertex_id[base + j];
                 /* Panorama tiles share one ray projection. Moving them as world triangles opens seams. */
                 face->world |= !command->retail && v[24] > .5f;
-                if (v[33] <= -1048577.f) s->has_effects = 1;
+                if (!j && gpu_scene_animated_art(v[33])) s->has_effects = 1;
                 if (v[24] > 1.5f) {
                     face->sprite = id ? (int)(uint32_t)id : 1;
-                    if (!j) gpu_temporal_effect_cells(face,v,v[33]);
+                    if (!j) {
+                        gpu_temporal_effect_cells(face,v,v[33]);
+                        const float rows = v[17] - v[15] + 1.f;
+                        if (id && rows >= 1.f && rows <= 256.f) face->sprite_height = (uint16_t)rows;
+                    }
                     face->modelled = 0;
                 }
                 face->q[j] = v[22] > 1.5f ? -1.0f : v[18];
@@ -441,7 +459,10 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
             } else {
                 saved->geo = s_vmap[base + j];
                 Vert *v = &saved->geo;
-                if (v->a >= 2.f) s->flash[v->g > 0.f] = v->a;
+                if (v->a >= 2.f) {
+                    s->flash[v->g > 0.f] = v->a;
+                    gpu_scene_note_tick(&s->effect_tick,s->material_tick);
+                }
                 xx = &v->visual_x;
                 yy = &v->visual_y;
                 w = v->visual_w;
@@ -469,6 +490,13 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
             face->q[0] = face->q[1] = face->q[2] = -1;
         }
         if (tex && face->world && face->modelled) {
+            const VkHistoryVertex *corners = vertices+(s->nt+tri)*3;
+            const float *first_vertex = corners[0].tex.v;
+            if (psx_world_flow_material(first_vertex[33],first_vertex[11])) {
+                const float xy[] = {first_vertex[37],first_vertex[38],corners[1].tex.v[37],corners[1].tex.v[38],
+                                    corners[2].tex.v[37],corners[2].tex.v[38]};
+                face->material = gpu_temporal_flow_material(material,first_vertex[11],xy);
+            }
             face->world_anchor = s_tex_anchors[base/3];
             face->model_shape = gpu_temporal_twin_shape(face);
         }
@@ -554,6 +582,11 @@ static int match_bracket(void) {
     memset(&s_motion_stats, 0, sizeof s_motion_stats);
     s_pair_moving = gpu_temporal_mesh_prepare_scene_with_pose(last,p,now,n,matches,from,&s_motion_stats,old,to,gone,
         &s_motion_camera,&s_motion_workspace,NULL,0,0,NULL,NULL,source,indices.before && indices.now ? &indices : NULL);
+    if (!s_pair_moving && gpu_scene_animated(s_last_scene.water_tick,s_now_scene.water_tick,
+                                               s_last_scene.effect_tick,s_now_scene.effect_tick)) {
+        for (int i = 0; i < n; ++i)
+            if (matches[i] >= 0 && now[i].world) { s_pair_moving = 1; break; }
+    }
     if (!s_pair_moving && s_now_scene.panorama && s_last_scene.panorama == s_now_scene.panorama &&
         memcmp(s_last_scene.sky.camera, s_now_scene.sky.camera, sizeof s_now_scene.sky.camera))
         s_pair_moving = 1;
@@ -599,6 +632,8 @@ enum ReplayLayer { CURRENT_SCENE, PREVIOUS_SURFACES, PREVIOUS_EFFECTS };
 static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *used, VkRecordedScene *s, float alpha,
                          enum ReplayLayer layer, int begin, int end) {
     const int old_layer = layer != CURRENT_SCENE;
+    const GpuScenePhase phase = gpu_scene_phase(alpha,s_last_scene.material_tick,s_now_scene.material_tick,
+        s_last_scene.water_tick,s_now_scene.water_tick,s_last_scene.effect_tick,s_now_scene.effect_tick);
     const VkHistoryCommand *cmds = s->commands.data;
     const VkHistoryVertex *vertices = s->vertices.data;
     const GpuTemporalTriangle *faces = s->triangles.data;
@@ -633,15 +668,10 @@ static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *us
                 float *x, *y, *w, *z;
                 if (cmd->textured) {
                     float *v = ((TexVert *)dst)->v;
-                    if (layer == PREVIOUS_EFFECTS) {
-                        const uint32_t ticks = s_now_scene.material_tick - s_last_scene.material_tick;
-                        if (ticks <= 2) v[36] = -alpha * (float)ticks;
-                    } else if (!old_layer && v[33] != 0.f && s_last_scene.active) {
-                        const uint32_t ticks = s_now_scene.material_tick - s_last_scene.material_tick;
-                        if (ticks <= 8) {
-                            if (v[33] < 0 || v[33] == 8) v[36] = (1.f-alpha)*(float)ticks;
-                            if (v[33] == 1) v[34] -= (1.f-alpha)*(float)ticks;
-                        }
+                    if (layer == PREVIOUS_EFFECTS) v[36] = phase.departing;
+                    else if (!old_layer) {
+                        if (gpu_scene_animated_art(v[33]) || v[33] == 8.f) v[36] = phase.current;
+                        if (v[33] == 1.f && phase.water_valid) v[34] = phase.water;
                     }
                     x = v + 19;
                     y = v + 20;
@@ -649,7 +679,7 @@ static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *us
                     z = v + 23;
                 } else {
                     Vert *v = (Vert *)dst;
-                    if (!old_layer && v->a >= 2.f && s_now_scene.material_tick - s_last_scene.material_tick <= 8) {
+                    if (!old_layer && v->a >= 2.f && phase.flash_pair) {
                         const float previous = s_last_scene.flash[v->g > 0.f];
                         if (floorf(previous) == floorf(v->a)) v->a = previous + alpha * (v->a - previous);
                     }
@@ -911,8 +941,11 @@ static int show_between(float alpha, int optional, int linear) {
     s_between_source_y = s_now_scene.top;
     s_surface_clear[i] = s_now_scene.clear;
     PsxCameraPresentBand camera = s_now_scene.camera;
-    if (camera.valid && s_last_scene.camera.valid && camera.mode == s_last_scene.camera.mode)
-        camera.horizon = s_last_scene.camera.horizon + alpha * (camera.horizon - s_last_scene.camera.horizon);
+    if (camera.valid && s_last_scene.camera.valid) {
+        camera.horizon = gpu_scene_horizon(camera.mode == s_last_scene.camera.mode,
+                                           s_last_scene.camera.horizon,camera.horizon,alpha);
+        camera.teleport_warp |= s_last_scene.camera.teleport_warp;
+    }
     camera.top = 0;
     psx_camera_present_store(s_present_bands[i],camera);
     const int shown = compose_wide(cb, sc, idx, fr, i, 0, h, linear);

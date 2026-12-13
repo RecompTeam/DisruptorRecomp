@@ -96,6 +96,14 @@ static inline uint32_t gpu_temporal_material_raw(uint32_t raw) {
     return gpu_temporal_static_fog(raw) ? raw & ~(511u << 2) : raw;
 }
 
+/* Animated liquid changes atlas cells while the triangle stays at the same world coordinates. */
+static inline uint64_t gpu_temporal_flow_material(uint64_t hash, float palette, const float xy[6]) {
+    const uint32_t key = 0x464c4f57u;
+    hash = gpu_temporal_material_hash(hash,&key,sizeof key);
+    hash = gpu_temporal_material_hash(hash,&palette,sizeof palette);
+    return gpu_temporal_material_hash(hash,xy,6*sizeof(float));
+}
+
 static inline uint64_t gpu_temporal_texture_state(uint64_t hash, const float *vertex, uint32_t raw) {
     hash = gpu_temporal_material_hash(hash, vertex + 8, 5 * sizeof(float));
     hash = gpu_temporal_material_hash(hash, &raw, sizeof raw);

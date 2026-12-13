@@ -105,8 +105,7 @@ void gl_renderer_set_ssao_shape(float radius, float strength) {
 """
     in renderer
     and "int gl_renderer_ssao(void) { return s_ssao_on; }\n" in renderer
-    and "p_glUniform4f(s_ssao_uAo, s_ssao_radius, s_ssao_on || s_ssao_view ? s_ssao_strength : 0.0f, 24.0f * (float)scale, (float)scale);"
-    in renderer,
+    and "p_glUniform4fv(s_ssao_uAo,1,light.ao);" in renderer,
     "the setting and a diagnostic view are kept apart, the first of them has the mirror's depth made afresh, probe lighting "
     "takes the same path with no occlusion unless the setting is on, and a reach or a strength that is not one changes nothing",
 )
@@ -227,12 +226,13 @@ require(
 
 temporal = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
 require(
-    "(v0 + v1) * 0.5f * (float)h + (projected ? 0.0f : horizon * (float)scale));" in renderer
+    "gpu_scene_lighting(lens,centre_x,centre_y,scale,horizon,s_ssao_radius," in renderer
+    and "s_ssao_on || s_ssao_view ? s_ssao_strength : 0.f" in renderer
     and "lx, ly, lw, lh, view.horizon," in renderer
     and "picture->horizon = view.horizon;" in renderer
     and "picture->horizon, picture->focal_x, picture->focal_y, picture->camera_mode," in renderer
     and "s_temp_view_horizon - 120.0f," in temporal
-    and "s_temp_prev.centre_y+(s->centre_y-s_temp_prev.centre_y)*alpha" in temporal
+    and "s_temp_prev.centre_y,s->centre_y,alpha" in temporal
     and "s->focal_x, s->focal_y, s->camera_mode," in temporal
     and "picture->camera_mode," in temporal
     and "cached=t->cached.picture && !memcmp(&key,&t->cached,sizeof key);" in renderer,
@@ -247,7 +247,7 @@ require(
     "height == PSX_CAMERA_FRAME_ROWS && psx_game_teleport_warp_active()" in renderer
     and "sky.draw_heading, teleport_warp);" in thread
     and "glb_wide_clear_view(v[0], v[1], v[2], (uint16_t)v[3], sky, v[18]);" in thread
-    and "0u, teleport_warp});" in clear
+    and "s_off_y,gpu_scene_flow_clock(),teleport_warp));" in clear
     and "picture->teleport_warp = view.teleport_warp;" in renderer
     and "view.fx, view.fy, view.mode, view.teleport_warp, 0);" in renderer
     and "picture->camera_mode, picture->teleport_warp," in renderer

@@ -495,7 +495,7 @@ vk_ambient = read("psxrecomp/runtime/src/gpu_vk_ambient.c.inc")
 vk_between = read("psxrecomp/runtime/src/gpu_vk_temporal.c.inc")
 require(
     "psx_camera_present_find(s_present_bands[i],y)" in vk_ambient
-    and "camera.horizon = s_last_scene.camera.horizon + alpha *" in vk_between
+    and "camera.horizon = gpu_scene_horizon(camera.mode == s_last_scene.camera.mode," in vk_between
     and "s_ddgi_vk_pitch_sin" not in update,
     "Vulkan reconstructs lighting with the displayed band and interpolates its horizon only once",
 )

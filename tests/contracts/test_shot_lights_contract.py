@@ -100,10 +100,11 @@ require(
     "only the marked sprite carries the phase through mirrored sampling and the render thread, never into guest VRAM",
 )
 require(
-    "if (blast.next) temporal_note_blast_tick(blast.tick);" in renderer
-    and "return elapsed <= 2u ? (int)elapsed : 0;" in temporal
-    and "p_glUniform1f(s_temp_uBlastBefore,(1.0f-alpha)*blast_ticks)" in temporal
-    and "p_glUniform1f(s_temp_uBlastBefore,-alpha*blast_ticks)" in temporal
+    "temporal_note_blast_tick(art.tick);" in renderer
+    and "out->tick = blast.tick;" in read("psxrecomp/runtime/src/gpu_scene_material.c.inc")
+    and "return elapsed <= 2u ? (int)elapsed : 0;" in read("psxrecomp/runtime/include/gpu_scene_frame.h")
+    and "p_glUniform1f(s_temp_uBlastBefore,phase.current)" in temporal
+    and "p_glUniform1f(s_temp_uBlastBefore,phase.departing)" in temporal
     and "float elapsed=float(2*(hold-counter)+((next>>23)&1))-before;" in blast_shader
     and "rgb=mix(current,other,amount)*fade; stp=1;" in blast_shader,
     "native and intermediate pictures use the same game timer, including the previous art at a frame boundary",

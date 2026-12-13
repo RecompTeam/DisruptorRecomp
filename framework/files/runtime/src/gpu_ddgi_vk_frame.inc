@@ -26,7 +26,7 @@ static unsigned vk_ddgi_program(const char *vertex, const char *fragment) {
 }
 static DdgiFrame s_vk_light_before, s_vk_light_now;
 int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int target_w, int target_h, int x, int y,
-                       int ao_mode, PsxCameraProjection lens, int warp, int between, float alpha,
+                       int ao_mode, const GpuSceneLighting *light, int between, float alpha,
                        int multisamples, const float clear[3]) {
     if (!ddgi_wanted())
         return 0;
@@ -36,7 +36,10 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     if (clear)
         memcpy(s_ddgi_vk_clear, clear, sizeof s_ddgi_vk_clear);
     ddgi_update((float)source_y + .5f * height);
-    if (s_ddgi_frame_now.valid && s_ddgi_frame_now.pose != s_vk_light_now.pose) {
+    if (!s_ddgi_frame_now.valid) {
+        s_vk_light_before.valid = s_vk_light_now.valid = 0;
+    } else if (!s_vk_light_now.valid || s_ddgi_frame_now.pose != s_vk_light_now.pose ||
+               s_ddgi_frame_now.scene.epoch != s_vk_light_now.scene.epoch) {
         s_vk_light_before = s_vk_light_now;
         s_vk_light_now = s_ddgi_frame_now;
     }
@@ -48,10 +51,11 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     const int top = between ? 0 : source_y;
     const float lower = (float)top / VRAM_H, upper = (float)(top + height) / VRAM_H;
     const int w = width * scale, h = VRAM_H * scale;
-    const float fx = (float)lens.focal_x, fy = (float)lens.focal_y;
-    const float cx = w * .5f, cy = (top + height * .5f) * scale;
-    ddgi_lamp_pass(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, fx * scale, fy * scale, cx, cy, w, h, scale, 0, lower, 1,
-                   upper, target_w, target_h, lens, warp);
+    const PsxCameraProjection lens = light->lens;
+    const float fx = light->projection[0], fy = light->projection[1];
+    const float cx = light->projection[2], cy = light->centre_y;
+    ddgi_lamp_pass(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, fx, fy, cx, cy, w, h, scale, 0, lower, 1,
+                   upper, target_w, target_h, lens, light->teleport_warp);
     vk_light_fbo(PSXGL_FRAMEBUFFER, 0);
     vk_light_rect(0, x, y, target_w, target_h);
     vk_light_enable(GL_BLEND, 0);
@@ -63,7 +67,7 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     vk_light_unit(PSXGL_TEXTURE0);
     const DdgiGlow glow = multisamples > 1 ? (DdgiGlow){VK_LIGHT_COLOR_MS, multisamples} : (DdgiGlow){0, 0};
     const int mix =
-        vk_light_ok() && ddgi_mix_begin(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, glow, fx * scale, fy * scale, cx, cy,
+        vk_light_ok() && ddgi_mix_begin(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, glow, fx, fy, cx, cy,
                                         w, h, scale, 0, lower, 1, upper, (float)x, (float)y, (float)ao_mode, 0, lens, 1.0f, 1.0f);
     if (mix)
         vk_light_draw(0, 3);

@@ -285,6 +285,25 @@ static inline void psx_shown_script_missed(PsxShownScript *s) {
     if (s->shown) s->late++;
 }
 
+/* Each gap skips accepted presentations between two requested captures. */
+static inline int psx_shown_schedule(int *gaps, const char *indices, int first, int count) {
+    for (int i = 0; i < count; ++i) gaps[i] = 0;
+    if (!indices) return 1;
+    int previous = 0;
+    for (int i = 0; i < count; ++i) {
+        int index = 0;
+        if (*indices < '0' || *indices > '9') return 0;
+        do {
+            if (index > 99999999) return 0;
+            index = index * 10 + (*indices++ - '0');
+        } while (*indices >= '0' && *indices <= '9');
+        if (i ? index <= previous : index != first) return 0;
+        if (i) gaps[i] = index - previous - 1;
+        previous = index;
+        if (i + 1 < count && *indices++ != ',') return 0;
+    }
+    return *indices == 0;
+}
 /* An endpoint needs one held frame. A picture between frames needs both. */
 static inline int psx_shown_script_step(PsxShownScript *s, uint32_t frame, uint32_t previous, int held, float *alpha) {
     while (s->next < s->count) {
