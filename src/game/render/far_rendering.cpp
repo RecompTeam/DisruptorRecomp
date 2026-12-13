@@ -1620,6 +1620,21 @@ void check_portal_copy(const CPUState *cpu, uint32_t pc) {
     if (static_cast<uint32_t>(copy) != cpu->gpr[2]) ++g_diagnostics.portal_model_mismatches;
 }
 
+/* The actor pass compares Z + 3|X|/8. Keep that key for sorting, but clip against the horizontal radius. */
+void clip_actor_radius(CPUState *cpu, const ObjectDecisionSite& site) {
+    constexpr auto& actor = kDistanceLoadSites[4];
+    static_assert(actor.pc == 0x8003CD64u);
+    if (site.load_pc != actor.pc) return;
+    const uint32_t depth = cpu->gpr[20], side = cpu->gpr[6];
+    const uint32_t far = g_written.active ? g_written.visual_far : psx_mod_read_word(kFarDistance);
+    if (!far || !depth || depth > kMaximumPlausibleSourceFar || side > 65535u) return;
+    const uint32_t key = depth + ((3u * side) >> 3u);
+    if (key != cpu->gpr[site.threshold_register] || cpu->gpr[site.result_register] != uint32_t(key > far)) return;
+    if (!renderer_ancestry_matches(cpu, actor)) return;
+    if (key > far && key > kMaximumSafeEffectiveFar) return;
+    cpu->gpr[site.result_register] = uint64_t{depth} * depth + uint64_t{side} * side > uint64_t{far} * far;
+}
+
 void observe_object_decision(const CPUState *cpu,
                              const ObjectDecisionSite& site) {
     if (!cpu || g_pending_decision.kind == PendingDecisionKind::None)
@@ -2021,6 +2036,7 @@ void observe_instruction(CPUState *cpu, uint32_t pc, uint32_t opcode) {
     if (const ObjectDecisionSite *site =
             find_object_decision_site(pc, opcode)) {
         observe_object_decision(cpu, *site);
+        clip_actor_radius(cpu, *site);
         return;
     }
 

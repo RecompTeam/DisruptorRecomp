@@ -171,6 +171,7 @@ struct Sprite {
     int32_t key = 0;
     int32_t walked = 0;
     int32_t led = 0;
+    int32_t fade_distance = 0;
     /* An actor's ground above the camera, in the depth's units: where the game lays its shadow. */
     std::optional<int32_t> ground;
     std::array<float, 4> pose{};
@@ -477,6 +478,10 @@ void squash_range(CPUState& cpu, const Funnel& funnel) {
     if (num <= 0 || den <= 0 || !x || depth <= 0) return;
     const int64_t aside = *x < 0 ? -static_cast<int64_t>(*x) : *x;
     if (static_cast<int32_t>(cpu.gpr[funnel.range_gpr]) != range_of(funnel, depth, aside)) return;
+    if (funnel.led && depth <= 65535 && aside <= 65535 && !psx_netplay_active() && !g_ls_mode && !g_ls_replay_active) {
+        const int64_t radius = static_cast<int64_t>(std::sqrt(double(int64_t{depth} * depth + aside * aside)));
+        g_pending.fade_distance = static_cast<int32_t>(range_of(funnel, static_cast<int32_t>(radius), 0));
+    }
     cpu.gpr[funnel.range_gpr] = static_cast<uint32_t>(range_of(funnel, depth, aside * num / den));
 }
 
@@ -874,16 +879,17 @@ void lead_shadow(CPUState& cpu, const Sprite& body, uint32_t packet) {
     return std::clamp(key - start, 0, kFadeLast) >> kFadeStep;
 }
 
-/* The pass faded the body by its led key (0x80043190..0x8004331C): its CLUT goes back to the row of the game's key. */
+/* The deferred pass uses the sorting key. Correct only its palette row using the unsquashed range. */
 void restore_fade(CPUState& cpu, const Sprite& record, uint32_t packet) {
-    if (record.led == record.key || static_cast<int32_t>(cpu.gpr[kRecordKey]) != record.led || !cpu.read_word || !cpu.read_half ||
+    const int32_t distance = record.fade_distance && record.key ? record.fade_distance : record.key;
+    if (record.led == distance || static_cast<int32_t>(cpu.gpr[kRecordKey]) != record.led || !cpu.read_word || !cpu.read_half ||
         !cpu.write_half) {
         return;
     }
     int32_t rows = 0;
-    if (!disruptor_far_rendering_list_fade_rows(packet, record.led, record.key, &rows)) {
+    if (!disruptor_far_rendering_list_fade_rows(packet, record.led, distance, &rows)) {
         const auto start = static_cast<int32_t>(cpu.read_word(cpu.gpr[kGlobals] + kFadeStart));
-        rows = fade_row(record.key, start) - fade_row(record.led, start);
+        rows = fade_row(distance, start) - fade_row(record.led, start);
     }
     if (rows == 0) return;
     const uint32_t at = cpu.gpr[kRecordClut] + kClutStore;

@@ -329,8 +329,9 @@ require(
     in source
     and "    const int64_t aside = *x < 0 ? -static_cast<int64_t>(*x) : *x;\n"
     "    if (static_cast<int32_t>(cpu.gpr[funnel.range_gpr]) != range_of(funnel, depth, aside)) return;\n"
-    "    cpu.gpr[funnel.range_gpr] = static_cast<uint32_t>(range_of(funnel, depth, aside * num / den));\n"
     in source
+    and "g_pending.fade_distance = static_cast<int32_t>(range_of(funnel, static_cast<int32_t>(radius), 0));" in source
+    and "    cpu.gpr[funnel.range_gpr] = static_cast<uint32_t>(range_of(funnel, depth, aside * num / den));\n" in source
     and GUEST_WRITE.findall(source) == ["cpu.gpr[funnel.range_gpr] ="]
     and all(name not in source for name in ("psx_mod_write", "write_byte", "cpu.pc", "cpu->pc")),
     "only while the GTE squashes, only a register that holds the game's own range",
@@ -455,7 +456,9 @@ require(
 require(
     "    const uint32_t at = cpu.gpr[1] + static_cast<uint32_t>(static_cast<int16_t>(kRecordWord & 0xFFFFu));\n"
     in source
-    and "    if (record.led == record.key || static_cast<int32_t>(cpu.gpr[kRecordKey]) != record.led" in source
+    and "const int32_t distance = record.fade_distance && record.key ? record.fade_distance : record.key;" in source
+    and "    if (record.led == distance || static_cast<int32_t>(cpu.gpr[kRecordKey]) != record.led" in source
+    and "disruptor_far_rendering_list_fade_rows(packet, record.led, distance, &rows)" in source
     and "    return std::clamp(key - start, 0, kFadeLast) >> kFadeStep;\n" in source
     and "    if (body.walked == body.key || static_cast<int32_t>(range) != body.key || !front || !writable(cpu)) return;\n"
     in source

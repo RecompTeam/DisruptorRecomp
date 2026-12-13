@@ -2108,6 +2108,29 @@ void test_portal_and_object_decision_observers() {
            "impossible post-SLT result invalidates exactly one pending token");
 }
 
+void test_actor_visibility_uses_horizontal_radius() {
+    const AllowedWrites allowed{__func__, {kFar, kFade}};
+    reset_state();
+    CPUState cpu{};
+    seed_live_game(&cpu);
+    disruptor_far_rendering_set_preset(DISRUPTOR_FAR_RENDERING_EXTENDED);
+    enter(&cpu);
+    const auto &load = kDistanceLoadSites[4];
+    const auto &decision = kObjectDecisionSites.back();
+    const auto rejected = [&](uint32_t depth, uint32_t side) {
+        invoke_load(&cpu, load, load.allowed_return_addresses[0]);
+        cpu.gpr[6] = side;
+        cpu.gpr[20] = depth;
+        cpu.gpr[23] = depth + ((3 * side) >> 3);
+        cpu.gpr[3] = cpu.gpr[23] > 1280;
+        hook_after(&cpu, decision.decision_pc, decision.decision_opcode);
+        return cpu.gpr[3] != 0;
+    };
+    expect(rejected(1290, 0) && rejected(735, 1061), "an actor beyond the limit stays hidden at the edge");
+    expect(!rejected(1250, 0) && !rejected(1152, 512), "an actor in range stays visible off axis");
+    exit_renderer(&cpu);
+}
+
 void test_observer_safety_guards_and_abandon() {
     const AllowedWrites allowed{__func__, {kFar, kFade}};
     reset_state();
@@ -3062,6 +3085,7 @@ int main() {
     test_portals_seen_edge_on();
     test_visibility_recursion_and_packet_stages();
     test_portal_and_object_decision_observers();
+    test_actor_visibility_uses_horizontal_radius();
     test_observer_safety_guards_and_abandon();
     test_reset_and_versioned_snapshot();
 

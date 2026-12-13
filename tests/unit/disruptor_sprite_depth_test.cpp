@@ -1065,6 +1065,11 @@ void test_a_range_comes_under_the_squash() {
     expect(ranged(3, 20, 40) == 8 && game_range(true, 20, 40) == 11 && game_range(true, 20, 30) == 8,
            "the fourth funnel's range keeps its lead and its floor");
     expect(ranged(3, 10, 8) == 8, "a range already on its floor stays there");
+    ranged(3, 3000, 0);
+    const int32_t straight = g_pending.fade_distance;
+    ranged(3, 1800, -2400);
+    expect(straight == 3000 - kBodyLead && g_pending.fade_distance == straight,
+           "turning toward the same actor preserves its fade independently of the sorting key");
     for (std::size_t which = 0; which < kTestFunnels.size(); ++which)
         for (const std::int32_t depth : {0, -1000})
             expect(ranged(which, depth, 400) == game_range(kTestRanges[which].led, depth, 400), "a depth the game does not draw is not a sprite's: the range stands");
