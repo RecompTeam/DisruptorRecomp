@@ -65,6 +65,13 @@ game_sources = "".join(
 )
 resample = host[host.index("            SDL_PumpEvents(); // retain native timing when no policy exists\n") :][:500]
 reapply = host[host.index("static void reapply_pad_edits(void) {") :][:600]
+controls = host[host.index("    if (pace_before_controls) {") : host.index("    mod_call_frame_hooks();")]
+require(
+    "pace_offline();\n        SDL_GameControllerUpdate();\n        SDL_PumpEvents();" in controls
+    and "if (!pace_before_controls && !manual_turbo_active && !turbo_load_paced) pace_offline();" in host
+    and host.count("    mod_call_frame_hooks();") == 1,
+    "refresh mouse and sticks after pacing, before the single gameplay turn, without waiting a second time",
+)
 require(
     "            sample_pad_into_sio(override);\n" in resample
     and "            env_pad_hold_apply();\n            reapply_pad_edits();\n" in resample
