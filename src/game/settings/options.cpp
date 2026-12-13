@@ -559,7 +559,7 @@ constexpr Option option_list[] = {
         "disruptor.shot_lights", "Light from shots and blasts", 0,
         "Shots, impacts and blasts light nearby surfaces and bounce light off them",
         needs_geometry),
-    slider("disruptor.shot_light_strength", "Light strength", 150, "", 0, 400,
+    slider("disruptor.shot_light_strength", "Light strength", 100, "", 0, 400,
            Unit::percent, saved<&Settings::has_shot_light_strength>, read<&Settings::shot_light_strength>,
            write<&Settings::has_shot_light_strength, &Settings::shot_light_strength>, needs_shots),
     toggle<&Settings::has_sun_lighting, &Settings::sun_lighting>(

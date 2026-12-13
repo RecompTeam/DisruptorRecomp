@@ -901,7 +901,8 @@ static const char *DDGI_LAMP_FS =
     "  bool emissive = glow_from_mark(mark).y > 0.5;\n"
     "  int receiver = -1;\n"
     "  if (emissive || sprite) for (uvec2 scan=near; (scan.x|scan.y)!=0u;) {\n"
-    "    int id=next_caster(scan); if (card_receiver(p, d, max(6.0, 0.012*d), id)) { receiver=id; sprite=true; break; } }\n"
+    /* Receiver depth is measured before pitch and Panini, like pc.z. The depth buffer stores the projected distance. */
+    "    int id=next_caster(scan); if (card_receiver(p, pc.z, max(6.0, 0.012*pc.z), id)) { receiver=id; sprite=true; break; } }\n"
     "  if (sprite) n = normalize(u_eye.xyz - p);\n"
     "  else {\n"
     "    vec3 nc = surface_normal(uv, d);\n"
@@ -1116,7 +1117,7 @@ static int ddgi_sun_active(void) {
 static int ddgi_diffuse_sky(void) {
     return s_ddgi_shadows && s_ddgi_sun && s_ddgi_sky_light.light_scale == 0.0f && s_ddgi_sky_light.fill_scale > 0.0f;
 }
-static float s_ddgi_shadow_strength = 1.8f, s_ddgi_contact = 1.0f, s_ddgi_lamp_strength = 1.5f;
+static float s_ddgi_shadow_strength = 1.8f, s_ddgi_contact = 1.0f, s_ddgi_lamp_strength = 1.0f;
 static DdgiContext s_ddgi_ctx[2]; /* the frame loop's context, the in-between presenter's */
 static DdgiFrame s_ddgi_frame_now;
 static int s_ddgi_bvh_next;
@@ -1970,7 +1971,7 @@ typedef struct {
 static DdgiSunMaps s_ddgi_sun_maps[2] = {{.detail_latest = DDGI_SUN_DETAIL_LAST}, {.detail_latest = DDGI_SUN_DETAIL_LAST}};
 static int s_ddgi_sun_set, s_ddgi_sunmap_failed;
 static uint64_t s_ddgi_detail_serial;
-static float s_ddgi_sun_light = 0.45f, s_ddgi_sun_shade = 0.4f; /* prototype: how much brighter in sun, darker in shade */
+static float s_ddgi_sun_light = 0.30f, s_ddgi_sun_shade = 0.4f; /* prototype: how much brighter in sun, darker in shade */
 
 static int ddgi_sunmap_target(DdgiSunMaps *set, int atlas, int tiles) {
     const int size = atlas ? DDGI_SKY_TILE : DDGI_SUNMAP;

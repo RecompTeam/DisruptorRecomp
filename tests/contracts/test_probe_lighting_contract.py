@@ -105,12 +105,12 @@ require(
     "the native, multisample and held pictures keep their clipped additive light out of the receiver's shading",
 )
 require(
-    "if (card_receiver(p, d, max(6.0, 0.012*d), id)) { receiver=id;" in lighting
+    "if (card_receiver(p, pc.z, max(6.0, 0.012*pc.z), id)) { receiver=id;" in lighting
     and "picture[7] = c->receiver.depth;" in lighting
     and "ddgi_receiver(scene, c, objects->refs ? objects->refs[n].drawn : card);" in scene
     and "receiver->depth = drawn->depth;" in scene
     and 'i += " DDGI_STR(GPU_DDGI_CASTERS)' in lighting,
-    "the lamp pass still recognises sprite receivers under blended pixels",
+    "the lamp pass compares sprite receivers and blended pixels at the same pre-projection depth",
 )
 
 require(

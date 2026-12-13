@@ -120,7 +120,7 @@ struct GameUserSettings {
     bool has_shadow_fill = false; int shadow_fill = 50;  // 0..100
     bool has_shadow_underneath = false; int shadow_underneath = 100;
     bool has_shot_lights = false; bool shot_lights = false;
-    bool has_shot_light_strength = false; int shot_light_strength = 150;
+    bool has_shot_light_strength = false; int shot_light_strength = 100;
     bool has_sun_lighting = false; bool sun_lighting = false;
     bool has_sun_turn = false; int sun_turn = 0;              // degrees the found sun is turned round, 0..360
     bool has_sun_raise = false; int sun_raise = 0;            // degrees it is raised, -45..45

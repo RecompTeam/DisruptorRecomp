@@ -945,7 +945,7 @@ void defaults_filled(const fs::path& folder) {
     require(!filled.probe_lighting && !filled.dynamic_shadows && !filled.shot_lights && !filled.sun_lighting && !filled.air_light,
             "experimental lighting starts disabled");
     require(filled.probe_strength == 100 && filled.shadow_strength == 180 && filled.shadow_fill == 50 &&
-                filled.shadow_underneath == 100 && filled.shot_light_strength == 150,
+                filled.shadow_underneath == 100 && filled.shot_light_strength == 100,
             "the lighting controls have the defaults for first use");
     require(empty.shadow_strength == filled.shadow_strength && empty.shadow_fill == filled.shadow_fill,
             "the stored settings and option table start with the same shadows");
@@ -1032,7 +1032,7 @@ void fixed_lighting_amounts(const fs::path& folder) {
     require(settings.load(), "a profile with stored lighting amounts still loads");
     const std::pair<const char*, int> expected[] = {{"disruptor.probe_strength", 100}, {"disruptor.shadow_strength", 180},
                                                     {"disruptor.shadow_fill", 50}, {"disruptor.shadow_underneath", 100},
-                                                    {"disruptor.shot_light_strength", 150}};
+                                                    {"disruptor.shot_light_strength", 100}};
     for (const auto& [key, amount] : expected) {
         const Option& control = option(key);
         require(!row_shown(key) && settings.shown(control) == amount && !settings.set(control, 0),
