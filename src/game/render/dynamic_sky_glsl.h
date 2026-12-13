@@ -23,6 +23,11 @@
     "}\n" \
     "bool deck_window(vec3 ray){\n" \
     "  vec3 eye=u_deck_eye.xyz;\n" \
+    "  /* The lift's solid rear wall is at x 3624. Allow two units behind the jambs for pixel rounding. */\n" \
+    "  if(eye.x>=3624. && ray.x>0.){\n" \
+    "    float depth=3880.-eye.x;\n" \
+    "    if(abs((eye.z-2584.)*ray.x+ray.z*depth)<=98.*ray.x && ray.y*depth<=(2882.-eye.y)*ray.x)return true;\n" \
+    "  }\n" \
     "  return deck_opening(eye.zy-vec2(2168.,2780.),ray.zy,eye.x-2516.,-ray.x) ||\n" \
     "         deck_opening(eye.xy-vec2(3368.,2780.),ray.xy,eye.z-1700.,-ray.z) ||\n" \
     "         deck_opening(eye.xy-vec2(2984.,2780.),ray.xy,3532.-eye.z,ray.z);\n" \

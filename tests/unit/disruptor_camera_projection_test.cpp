@@ -58,6 +58,35 @@ void test_damage_bounds() {
     }
 }
 
+void test_planar_centre_and_wings() {
+    const PsxCameraRay central[3] = {{-.85, .2, 1.}, {.85, .2, 1.}, {0., -.4, 1.}};
+    PsxViewCorner pieces[PSX_VIEW_PIECES_MAX];
+    require(psx_view_split_triangle(central, 1.7, 1., pieces) == -1, "a central triangle stays uncut");
+    const PsxCameraRay crossing[3] = {{-.85, .2, 1.}, {.90, .2, 1.}, {0., -.4, 1.}};
+    require(psx_view_split_triangle(crossing, 1.7, 1., pieces) > 3, "a triangle entering a wing still splits");
+    constexpr double focal = 128.0;
+    for (double width : {160.0, 213.333333, 280.0, 426.666667}) {
+        const auto compression = psx_camera_compression(PSX_CAMERA_PANINI, width, focal);
+        const auto lens = psx_camera_projection(0.0, focal, focal, width, compression);
+        const auto centre = psx_camera_project(lens, {0, 0.6, 1});
+        double last = -width - 1.0;
+        for (int step = -1024; step <= 1024; ++step) {
+            const double tangent = (step / 1024.0) * width / focal;
+            const auto point = psx_camera_project(lens, {tangent, 0.6, 1});
+            const double x = point.x / point.depth;
+            require(x > last && std::abs(x) <= width + 1e-8, "no folds or overshoot in the peripheral strips");
+            if (std::abs(tangent) <= 0.875)
+                require(equal(point.y / point.depth, centre.y), "a horizontal seam stays straight through the central view");
+            const auto ray = psx_camera_ray(lens, x, point.y / point.depth);
+            require(equal(ray.x / ray.z, tangent) && equal(ray.y / ray.z, 0.6),
+                    "the sky and lighting recover the same ray across strip boundaries");
+            last = x;
+        }
+        const auto penultimate = psx_camera_project(lens, {width / focal - .01, 0., 1.});
+        require(width - penultimate.x / penultimate.depth < .01 * focal, "outer strips still compress edge magnification");
+    }
+}
+
 void test_sky_opening_projection() {
     constexpr double pi = 3.14159265358979323846;
     constexpr double half_width = 160.0;
@@ -231,6 +260,7 @@ void test_camera_frame_metadata() {
 }  // namespace
 
 int main() {
+    test_planar_centre_and_wings();
     test_camera_frame_pose();
     test_camera_frame_metadata();
     test_sky_opening_projection();
@@ -313,7 +343,7 @@ int main() {
         const double exact_radius=std::hypot(1.0,x);
         require(std::abs(psx_camera_radius(x)-exact_radius)<0.002,"strip approximation has a bounded radial error");
     }
-    const PsxCameraRay left{0.01,-0.4,1.0},right{0.11,0.7,1.0};
+    const PsxCameraRay left{1.01,-0.4,1.0},right{1.11,0.7,1.0};
     const auto a=psx_camera_project(panini,left),b=psx_camera_project(panini,right);
     for(double share=0.0;share<=1.0;share+=0.05) {
         const auto m=psx_camera_project(panini,{left.x+(right.x-left.x)*share,left.y+(right.y-left.y)*share,1.0});

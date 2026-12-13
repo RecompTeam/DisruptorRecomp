@@ -203,6 +203,13 @@ static void test_fill_depth_proof(void) {
 
 static void test_auxiliary(void) {
     CameraBatchBuffer buffer={0};
+    // Triton's terrain crosses several grid lines entirely inside the planar centre.
+    const PsxCameraRay terrain[3]={{-485,548,720},{-469,516,667},{-547,540,707}};
+    const float face[9]={-485,548,720,-469,516,667,-547,540,707};
+    int vertices=0;
+    require(camera_aux_triangle(&buffer,&vertices,face,3,3,terrain,psx_camera_projection(0,96,128,160,0.5),1.66551,0.9375)
+            && vertices==3 && !memcmp(buffer.vertices,face,sizeof(face)),
+            "an uncut central face must not reject the entire sky terrain");
     const float triangle[15]={-2,-0.5f,1,0,0,2,-0.3f,1,1,0,0.1f,0.2f,-0.2f,0,1};
     const PsxCameraRay points[3]={{-2,-0.5,1},{2,-0.3,1},{0.1,0.2,-0.2}};
     const double pitches[3]={0.0,0.5,-0.5};

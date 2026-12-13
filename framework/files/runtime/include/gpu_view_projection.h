@@ -207,6 +207,10 @@ static inline int psx_camera_present_covers(PsxCameraPresentBand pose, int top, 
 
 /* A continuous row of projective strips bounds Panini's curvature error without bending shared polygon edges differently. */
 #define PSX_CAMERA_STRIPS_PER_UNIT 8
+/* The inner seven strips on either side stay rectilinear. The outer arcs start tangent to that plane. */
+#define PSX_CAMERA_PLANAR_EDGE 0.875
+#define PSX_CAMERA_LITERAL(value) #value
+#define PSX_CAMERA_GLSL_NUMBER(value) PSX_CAMERA_LITERAL(value)
 
 static inline double psx_camera_radius(double horizontal) {
     const double cell = floor(fabs(horizontal) * PSX_CAMERA_STRIPS_PER_UNIT);
@@ -217,16 +221,20 @@ static inline double psx_camera_radius(double horizontal) {
 
 static inline double psx_camera_inverse_depth(double horizontal, double d) {
     const double value = fabs(horizontal), factor = 1.0 + d;
-    const double exact = (factor*factor-d*d*value*value)/(factor+d*sqrt(factor*factor+(1.0-d*d)*value*value));
-    double cell = floor(value / fmax(exact, 0.00001) * PSX_CAMERA_STRIPS_PER_UNIT);
+    if (value <= PSX_CAMERA_PLANAR_EDGE || d == 0.0) return 1.0;
+    /* Solve z + d*hypot(z, value - edge*z) = 1 + d, then invert the actual straight strip. */
+    const double shifted = value - factor * PSX_CAMERA_PLANAR_EDGE;
+    const double numerator = factor*factor - d*d*value*value;
+    const double exact = numerator / (factor - d*d*value*PSX_CAMERA_PLANAR_EDGE + d*sqrt(numerator + shifted*shifted));
+    double cell = floor((value / fmax(exact, 0.00001) - PSX_CAMERA_PLANAR_EDGE) * PSX_CAMERA_STRIPS_PER_UNIT);
     double result = exact;
     for (int attempt = 0; attempt < 3; ++attempt) {
         const double low = cell / PSX_CAMERA_STRIPS_PER_UNIT, high = (cell + 1.0) / PSX_CAMERA_STRIPS_PER_UNIT;
         const double lower = (1.0 + d * hypot(1.0, low)) / factor;
         const double upper = (1.0 + d * hypot(1.0, high)) / factor;
         const double slope = (upper - lower) * PSX_CAMERA_STRIPS_PER_UNIT;
-        result = (1.0 - value*slope) / (lower - slope*low);
-        const double u=value/result;
+        result = (1.0 - value*slope) / (lower - slope*(low + PSX_CAMERA_PLANAR_EDGE));
+        const double u=value/result - PSX_CAMERA_PLANAR_EDGE;
         if (u >= low - 1e-12 && u <= high + 1e-12) break;
         cell += u < low ? -1.0 : 1.0;
     }
@@ -245,7 +253,8 @@ static inline PsxCameraProjection psx_camera_projection(double pitch, double foc
     result.sine = sin(pitch);
     result.cosine = cos(pitch);
     result.compression = fmin(fmax(compression, 0.0), 1.0);
-    const double fit = result.compression==0.0 ? 1.0 : (1.0 + result.compression * psx_camera_radius(half_width / focal_x)) / (1.0 + result.compression);
+    const double fit = result.compression==0.0 ? 1.0 :
+        (1.0 + result.compression * psx_camera_radius(fmax(0.0, half_width / focal_x - PSX_CAMERA_PLANAR_EDGE))) / (1.0 + result.compression);
     result.focal_x = focal_x * fit;
     result.focal_y = focal_y * fit;
     return result;
@@ -267,7 +276,7 @@ static inline PsxCameraRay psx_camera_untwist(PsxCameraProjection view, PsxCamer
 static inline PsxCameraPoint psx_camera_project(PsxCameraProjection view, PsxCameraRay point) {
     const PsxCameraRay turned = psx_camera_turn(view, point);
     const double radial = view.compression == 0.0 ? 0.0 : fabs(turned.z) > 1e-8
-        ? fabs(turned.z) * psx_camera_radius(turned.x / turned.z) : fabs(turned.x);
+        ? fabs(turned.z) * psx_camera_radius(fmax(0.0, fabs(turned.x / turned.z) - PSX_CAMERA_PLANAR_EDGE)) : fabs(turned.x);
     const double depth = (turned.z + view.compression * radial) / (1.0 + view.compression);
     PsxCameraPoint result = {view.focal_x * turned.x, view.focal_y * turned.y, depth};
     return result;
@@ -323,7 +332,19 @@ static inline double psx_camera_opening_edge(PsxCameraProjection view, PsxCamera
     const PsxCameraRay ray = {tangent, upper ? bounds.vertical_max : bounds.vertical_min, 1.0};
     const PsxCameraPoint point = psx_camera_project(view, ray);
     if (!(point.depth > 0.0) || !isfinite(point.x)) return right ? half_width : -half_width;
-    return fmax(-half_width, fmin(half_width, point.x / point.depth));
+    double edge = point.x / point.depth;
+    /* Retain the old sky tile coverage as well. A narrower portal changes the guest's packet stream. */
+    if (view.compression > 0.0) {
+        const PsxCameraRay turned_ray = psx_camera_turn(view, ray);
+        const double half = half_width / view.focal_x;
+        const double original = view.focal_x * psx_camera_inverse_depth(half, view.compression);
+        if (turned_ray.z <= 0.0 || !(original > 0.0)) return right ? half_width : -half_width;
+        const double u = turned_ray.x / turned_ray.z;
+        const double curved = original * u * (1.0 + view.compression * psx_camera_radius(half_width / original)) /
+                              (1.0 + view.compression * psx_camera_radius(u));
+        edge = right ? fmax(edge, curved) : fmin(edge, curved);
+    }
+    return fmax(-half_width, fmin(half_width, edge));
 }
 
 static inline int psx_camera_source_rows(PsxCameraBounds bounds,double centre,double focal,int32_t *top,int32_t *bottom) {
@@ -352,6 +373,7 @@ static inline double psx_camera_sample_reciprocal(double centre,double dx,double
 
 /* The same inverse projection for pixel shaders. `view` carries sin(pitch), cos(pitch), D, and a reserved component. */
 #define PSX_CAMERA_STRIP_GLSL \
+    "const float camera_edge=" PSX_CAMERA_GLSL_NUMBER(PSX_CAMERA_PLANAR_EDGE) ";\n" \
     "const float camera_radii[41]=float[41](" \
     "1.000000000,1.007782219,1.030776406,1.068000468,1.118033989," \
     "1.179247642,1.250000000,1.328768227,1.414213562,1.505199322," \
@@ -363,21 +385,22 @@ static inline double psx_camera_sample_reciprocal(double centre,double dx,double
     "4.487830768,4.609772229,4.731873308,4.854121960,4.976507309," \
     "5.099019514" \
     ");\n" \
-    "float camera_radius(float u){float at=abs(u)*8.0;int cell=int(floor(at));" \
+    "float camera_radius(float u){u=max(0.,abs(u)-camera_edge);float at=u*8.0;int cell=int(floor(at));" \
     "return cell<40?mix(camera_radii[cell],camera_radii[cell+1],fract(at)):length(vec2(1.0,u));}\n" \
     "float camera_strip_depth(float h,float d,int cell){float a=1.0+d,l=float(cell)/8.0;" \
     "float lo=(1.0+d*camera_radii[cell])/a,hi=(1.0+d*camera_radii[cell+1])/a;" \
-    "float slope=(hi-lo)*8.0;return (1.0-h*slope)/(lo-slope*l);}\n"
+    "float slope=(hi-lo)*8.0;return (1.0-h*slope)/(lo-slope*(l+camera_edge));}\n"
 
 #define PSX_CAMERA_RAY_GLSL \
     PSX_CAMERA_STRIP_GLSL \
     "vec3 camera_ray(vec2 p, vec2 focal, vec3 view){\n" \
     "  vec2 q=p/focal; vec3 ray=vec3(q,1.0); float d=view.z;\n" \
-    "  if(d>0.0){float h=abs(q.x),a=1.0+d;\n" \
-    "    float z=(a*a-d*d*h*h)/(a+d*sqrt(a*a+(1.0-d*d)*h*h));\n" \
-    "    int cell=int(floor(h/max(z,0.00001)*8.0));\n" \
+    "  if(d>0.0 && abs(q.x)>camera_edge){float h=abs(q.x),a=1.0+d;\n" \
+    "    float n=a*a-d*d*h*h,s=h-a*camera_edge;\n" \
+    "    float z=n/(a-d*d*h*camera_edge+d*sqrt(max(0.,n+s*s)));\n" \
+    "    int cell=int(floor(max(0.,h/max(z,0.00001)-camera_edge)*8.0));\n" \
     "    if(cell<39){z=camera_strip_depth(h,d,cell);" \
-    "      if(h/z>float(cell+1)/8.0)z=camera_strip_depth(h,d,cell+1);}\n" \
+    "      if(h/z>camera_edge+float(cell+1)/8.0)z=camera_strip_depth(h,d,cell+1);}\n" \
     "    ray.z=z;}\n" \
     "  return vec3(ray.x, view.y*ray.y-view.x*ray.z, view.y*ray.z+view.x*ray.y);}\n"
 

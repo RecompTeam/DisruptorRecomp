@@ -352,7 +352,7 @@ static int camera_aux_triangle(CameraBatchBuffer *buffer,int *count,const float 
         double cell=0.0;
         for(int i=0;i<3;++i){
             if(turned[i].z<=0.0)return 0;
-            const double next=floor(turned[i].x/turned[i].z*PSX_CAMERA_STRIPS_PER_UNIT);
+            const double next=psx_view_projection_strip(turned[i].x/turned[i].z);
             if(i && next!=cell)return 0;
             cell=next;
         }

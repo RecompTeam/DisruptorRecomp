@@ -67,6 +67,11 @@ static inline int psx_view_clip_plane(const PsxViewCorner *source, int count, co
     return psx_view_clip_distances(source,count,distances,inside,output);
 }
 
+/* The central plane is a single strip for both the splitter and the auxiliary mesh fallback. */
+static inline double psx_view_projection_strip(double u) {
+    return fabs(u)<=PSX_CAMERA_PLANAR_EDGE ? 0.0 : floor(u*PSX_CAMERA_STRIPS_PER_UNIT);
+}
+
 /* -1 keeps the uncut triangle, 0 means outside the display. The result covers the same area in independent projective strips. */
 static inline int psx_view_split_triangle_reuse(const PsxCameraRay points[3], double half_x, double half_y,
                                                 PsxViewCorner output[PSX_VIEW_PIECES_MAX], int *reuse) {
@@ -79,7 +84,7 @@ static inline int psx_view_split_triangle_reuse(const PsxCameraRay points[3], do
         if(points[i].z<=0.0) {same=0;break;}
         const double u=points[i].x/points[i].z;
         if(!isfinite(u) || fabs(u)>half_x+1.0/grid || fabs(points[i].y/points[i].z)>vertical) {same=0;break;}
-        const int next=(int)floor(u*grid);
+        const int next=(int)psx_view_projection_strip(u);
         if(i==0) cell=next; else if(next!=cell) same=0;
     }
     if(same) return -1;
