@@ -20,6 +20,7 @@ def require(condition: bool, message: str) -> None:
 
 cmake = read("CMakeLists.txt")
 renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
+ambient = read("psxrecomp/runtime/shaders/ambient_core.glsl")
 presenter = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
 gpu = read("psxrecomp/runtime/src/gpu.c")
 menu = menu_text(ROOT)
@@ -220,14 +221,14 @@ require(
     '        "  else if (v_bill > 1.5) frag.a = 0.5;\\n"\n'
     in renderer
     and '    "  if(c.a<0.5 || (c.a>0.7 && c.a<0.8)) discard; frag=vec4(0.0); }\\n";' in renderer
-    and '    "  return ((mark > 0.2 && mark < 0.3) || (mark > 0.7 && mark < 0.8)) ? 0.0 : cam(uv); }\\n"\n' in renderer
+    and "return ((mark > 0.2 && mark < 0.3) || (mark > 0.7 && mark < 0.8)) ? 0.0 : cam(uv);" in ambient
     and '    "  return ((mark > 0.2 && mark < 0.6) || (mark > 0.7 && mark < 0.8)) ? 0.0 : ao_cam(uv, band, half_pixel); }\\n"'
     in renderer
     and '    "  return (mark > 0.2 && mark < 0.6) || (mark > 0.7 && mark < 0.8) || abs(mark-0.95) < 0.02; }\\n"'
     in renderer
-    and "if (ao_unshaded(ao_mark(v_uv)) && u_span.z < 3.5) return;" in renderer
+    and "if (ao_unshaded(ao_mark(v_uv)) && u_span.z < 3.5) return;" in ambient
     and "if (d == 0.0 || ao_unshaded(ao_mark(uv))) return 1.0;" in renderer
-    and renderer.count("mark > 0.7 && mark < 0.8") == 3,
+    and renderer.count("mark > 0.7 && mark < 0.8") == 2,
     "on the mirror and in an in-between frame a flat picture over the world marks its pixels in the alpha: 0.95 where it is "
     "opaque with the mask bit and 0.75 elsewhere, blended or not. The shading takes 0.75 as it took such a picture's blends, "
     "no surface and nothing to shade, leaves 0.95 alone as a picture with no depth of its own, and the stencil rebuilt from "

@@ -42,7 +42,12 @@ settings = read("src/game/settings/game_user_settings.h")
 
 require("    disruptor_contract(ambient_occlusion)\n" in cmake, "this contract is registered")
 
-ao_shader = between(renderer, "static const char *SSAO_FS =", "static const char *SSAO_MIX_FS =")
+ao_shader = read("psxrecomp/runtime/shaders/ambient_core.glsl")
+require(
+    '#include "ambient_core.inc"' in renderer
+    and '#include "ambient_core.glsl"' in read("psxrecomp/runtime/shaders/ambient.frag"),
+    "both renderers run the same ambient occlusion kernel",
+)
 depth_shader = between(renderer, "#define SSAO_DEPTH_GLSL", "/* Scalable ambient obscurance")
 require(
     "float half_pixel = 0.5*u_ao.w*u_texel.y;" in ao_shader
@@ -57,14 +62,14 @@ require(
     and '"  if (v_bill > 0.5 && v_deep > -999.5 && v_deep < 0.999 && (v_bill < 0.9 || !emits)) frag.a = 0.25;'
     in renderer
     and "static float         s_ssao_tilt = 0.35f;" in renderer
-    and '"float flat_surf(vec2 uv){\\n"' in renderer
-    and "return vec2(flat_surf(v_uv - step), flat_surf(v_uv + step));" in renderer
-    and "d = mend(d, step_x, step_y, depth_x, depth_y);" in renderer
-    and "return ao_mend(d, v_uv, step_x, step_y, depth_x, depth_y, u_uv_rect, 0.5*u_ao.w*u_texel.y, true);" in renderer
+    and "float flat_surf(vec2 uv){" in ao_shader
+    and "return vec2(flat_surf(v_uv - step), flat_surf(v_uv + step));" in ao_shader
+    and "d = mend(d, step_x, step_y, depth_x, depth_y);" in ao_shader
+    and "return ao_mend(d, v_uv, step_x, step_y, depth_x, depth_y, u_uv_rect, 0.5*u_ao.w*u_texel.y, true);" in ao_shader
     and "d = ao_mend(d, uv, step_x, step_y, vec2(0.0), vec2(0.0), u_uv_rect, half_pixel, false);" in renderer
-    and "frag.g = ao_depth_code(d);" in renderer
+    and "frag.g = ao_depth_code(d);" in ao_shader
     and "float code = floor(255.0*ao_depth_code(d)+0.5)/255.0;" in renderer
-    and "cross(edge(step_y, p, d, depth_y), edge(step_x, p, d, depth_x))" in renderer,
+    and "cross(edge(step_y, p, d, depth_y), edge(step_x, p, d, depth_x))" in ao_shader,
     "a polygon with a corner that has no depth is marked as no surface, a joint under 20 degrees is no corner, and a depth "
     "is mended from surfaces alone",
 )
