@@ -544,6 +544,8 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, con
         t->world = !cut;
         t->sprite = posed ? (int)(uint32_t)identities[i] : sprite;
         if (posed) {
+            const float rows = first[17] - first[15] + 1.f;
+            if (textured && rows >= 1.f && rows <= 256.f) t->sprite_height = (uint16_t)rows;
             const int actor = t->sprite & ~GPU_TEMPORAL_SPRITE_KEEP_ART;
             hash = gpu_temporal_material_hash(hash, &actor, sizeof(actor));
         }

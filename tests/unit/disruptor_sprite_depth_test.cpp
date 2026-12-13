@@ -434,6 +434,53 @@ void test_known_bodies_keep_death_art() {
     g_memory.clear();
 }
 
+void test_registered_actor_motion() {
+    CPUState cpu = ready(kTestFunnels[3]);
+    constexpr uint32_t payload = 0x80160000u;
+    const auto prepare = [&](uint32_t bank, uint32_t count, uint32_t state, uint32_t start, uint32_t stride,
+                             uint32_t frame, uint32_t packed, uint32_t middle, uint32_t width, uint32_t height) {
+        fourth_actor(cpu, state, start, frame - start);
+        put(kBody + 807, bank, 1);
+        put(kBody + 805, count, 1);
+        put(kBody + 580 + state, start, 1);
+        put(kBody + 280 + state, stride, 1);
+        const auto picture = kPictures + 20u * frame;
+        put(picture, payload, 4);
+        put(picture + 4, packed, 4);
+        put(picture + 8, width | (height << 8), 2);
+        put(payload + ((packed & 0xffffu) / 2u & ~3u), middle, 4);
+        put(kBody + 0x1cu, 256, 4);
+        put(kBody + 0x18u, 256, 4);
+        cpu.gpr[18] = (width * 4u * 160u * 102u) >> 16;
+        cpu.gpr[19] = (height * 4u * 160u * 102u) >> 16;
+    };
+    const auto sample = [&](uint32_t counter, uint32_t tick) {
+        put(kActor + 0x3cu, counter, 1);
+        put(kAnimationTick, tick, 4);
+        return projected(cpu, kFunnels[3]).pose;
+    };
+    const std::array<float, 4> still{};
+    prepare(7, 142, 7, 112, 1, 112, 0x08011e4cu, 0x32323208u, 108, 142);
+    expect(sample(2, 1) == still, "native rendering leaves the death pose untouched");
+    g_temporal_mode = GL_TEMPORAL_ENABLED | GL_TEMPORAL_CAPTURE;
+    const auto early = sample(2, 0), late = sample(2, 1);
+    expect(sample(8, 0) == still && early[0] < 0.f && early[2] > 0.f && late[0] < early[0] && late[2] > early[2],
+           "the first robot death pose advances on both ticks without pulling from its previous attack");
+    expect(sample(0, 1) == still && sample(255, 0) == still, "a stopped corpse never moves");
+    put(payload + 0xf24u, 0u, 4);
+    expect(sample(2, 1) == still, "a different picture signature must not inherit a death pose");
+    prepare(4, 116, 4, 72, 1, 72, 0x08001c08u, 0x401f1f1fu, 98, 154);
+    expect(sample(2, 1)[2] > 0.f && sample(2, 1)[1] < 0.f, "the shield robot raises its right side during its attack");
+    prepare(17, 139, 1, 40, 5, 41, 0x060015acu, 0x57012101u, 112, 146);
+    put(kPictures + 20u * 40 + 7, 4, 1);
+    expect(sample(4, 0) == still && std::abs(sample(2, 1)[1] - 25.f * 0.375f / (4.f * 146.f)) < 1e-6f,
+           "view one uses the base timer and stays in its own angle");
+    put(kBody + 281, 1, 1);
+    expect(sample(2, 1) == still, "unexpected direction counts leave the sprite alone");
+    g_temporal_mode = 0;
+    g_memory.clear();
+}
+
 void test_reactor_soldier_keeps_art_between_bursts() {
     CPUState cpu = ready(kTestFunnels[3]);
     fourth_actor(cpu, 4u, 80u, 0u);
@@ -1877,6 +1924,7 @@ int main() {
     test_deferred_actor_waits_under_its_record();
     test_an_actor_hands_its_ground_over();
     test_known_bodies_keep_death_art();
+    test_registered_actor_motion();
     test_reactor_soldier_keeps_art_between_bursts();
     test_shotgun_muzzle_follows_the_firing_packet();
     test_weapon_pickup_contact_shape();

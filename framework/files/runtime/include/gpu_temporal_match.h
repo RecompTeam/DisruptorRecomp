@@ -21,6 +21,7 @@ typedef struct GpuTemporalTriangle {
     float depth[3];
     /* The GTE input vertex of each corner when `modelled`: one point of the level gives one value up to a per-frame shift. */
     int16_t model[3][3];
+    uint16_t sprite_height; /* Sampled rows of the actor picture, before pose and camera transforms. */
     int modelled;
     int sprite; /* a CPU-projected billboard: one depth, no model */
     /* Nonzero: x and y are numerators over this weight. Zero: a plain screen position. */

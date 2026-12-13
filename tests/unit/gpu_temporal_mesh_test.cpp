@@ -1358,6 +1358,45 @@ void billboards_keep_their_motion_through_a_new_picture() {
     expect(matched == std::array<int, 2>{0, 1} && reverse == matched &&
            trusted == std::array<int, 2>{GPU_TEMPORAL_POSE_MOTION, GPU_TEMPORAL_POSE_MOTION},
            "the same candidate pairs both halves when both are valid");
+    auto leaning = firing.before;
+    for (auto &half : leaning) {
+        half.sprite |= GPU_TEMPORAL_SPRITE_KEEP_ART;
+        half.material ^= 1u;
+    }
+    for (int upper = 0; upper < 2; ++upper) {
+        leaning[0].y[upper] -= 4.f;
+        leaning[0].x[upper] += 3.f;
+    }
+    leaning[1].y[0] = leaning[0].y[1];
+    leaning[1].x[0] = leaning[0].x[1];
+    auto anchored = leaning;
+    std::array<int, 2> lean_pairs{-1, -1}, lean_reverse{-1, -1}, lean_trust{};
+    gpu_temporal_mesh_pair_sprites(firing.before.data(), 2, leaning.data(), 2, &stationary_camera,
+                                   lean_pairs.data(), lean_trust.data(), lean_reverse.data(), anchored.data());
+    expect(lean_trust[0] == GPU_TEMPORAL_POSE_MOTION && lean_trust[1] == GPU_TEMPORAL_POSE_MOTION &&
+           starts_at(anchored[0], leaning[0]) && starts_at(anchored[1], leaning[1]),
+           "moving the upper edge across an art change leaves both feet fixed");
+    // The robot loses the padding around its explosion when only the wreck remains.
+    auto explosion = firing.before, wreck = firing.before;
+    for (int half = 0; half < 2; ++half) {
+        explosion[half].sprite |= GPU_TEMPORAL_SPRITE_KEEP_ART;
+        explosion[half].sprite_height = 167;
+        wreck[half].sprite |= GPU_TEMPORAL_SPRITE_KEEP_ART;
+        wreck[half].sprite_height = 79;
+        wreck[half].material ^= 1u;
+        for (auto &row : wreck[half].y)
+            row = static_cast<float>(old.top + (old.bottom - old.top) * 0.25 + (row - old.top) * 0.5 + 2.0);
+    }
+    lean_pairs = lean_reverse = {-1, -1};
+    lean_trust = {};
+    anchored = wreck;
+    gpu_temporal_mesh_pair_sprites(explosion.data(), 2, wreck.data(), 2, &stationary_camera,
+                                   lean_pairs.data(), lean_trust.data(), lean_reverse.data(), anchored.data());
+    expect(lean_trust[0] == GPU_TEMPORAL_POSE_MOTION && lean_trust[1] == GPU_TEMPORAL_POSE_MOTION &&
+           gpu_temporal_sprite_box(anchored.data(), 2, 0, &start) &&
+           std::abs(start.top + start.bottom - old.top - old.bottom) < 0.01 &&
+           std::abs(start.bottom - start.top - (old.bottom - old.top) * 0.5) < 0.01,
+           "the smaller wreck follows the previous centre without dropping to the explosion's bottom edge");
     matched = reverse = {0, -1};
     trusted = {};
     auto rejected = firing.now;

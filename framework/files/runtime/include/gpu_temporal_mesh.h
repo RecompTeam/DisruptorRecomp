@@ -1354,8 +1354,12 @@ static inline void gpu_temporal_mesh_pair_sprites_with_storage(
             reverse[pair->was + half] = pair->now + half;
             if (preserve) {
                 const double scale = ((double)now->depth[0] + now->depth[1]) / ((double)was->depth[0] + was->depth[1]);
-                const double x = (prior_box.left + prior_box.right - scale * (current_box.left + current_box.right)) * 0.5;
-                const double y = (prior_box.top + prior_box.bottom - scale * (current_box.top + current_box.bottom)) * 0.5;
+                /* Leaning keeps the feet fixed. A change of picture height adds or removes padding around the centre. */
+                const double x = (was[0].x[2] + was[1].x[2] - scale * (now[0].x[2] + now[1].x[2])) * 0.5;
+                const int resized = was->sprite_height && now->sprite_height && was->sprite_height != now->sprite_height;
+                const double y = resized
+                    ? (prior_box.top + prior_box.bottom - scale * (current_box.top + current_box.bottom)) * 0.5
+                    : prior_box.bottom - scale * current_box.bottom;
                 GpuTemporalTriangle *start = &from[pair->now + half];
                 for (int vertex = 0; vertex < 3; ++vertex) {
                     start->x[vertex] = (float)(x + scale * now[half].x[vertex]);

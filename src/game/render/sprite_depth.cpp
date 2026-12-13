@@ -30,6 +30,7 @@
 #include "game/render/impact_animation.h"
 
 #include "game/render/soldier_pose.h"
+#include "game/render/actor_motion.h"
 
 #include "cpu_state.h"
 #include "gpu.h"
@@ -370,13 +371,16 @@ struct Effect {
         const auto kind = cpu.read_byte(actor + 0x3Au);
         const auto pictures = cpu.read_word(cpu.gpr[kActorTypeGpr]);
         const uint32_t animation = cpu.read_byte(actor + 0x3Bu);
-        const uint32_t frame = animation + (cpu.gpr[16] & 0xFFu);
+        const uint32_t view = kind == 7u || kind == 8u ? 0u : cpu.gpr[16] & 0xFFu;
+        const uint32_t frame = animation + view;
         const uint32_t first_packed = cpu.read_word(pictures + 4u);
         if (kind == 4u && animation == disruptor::shot_lights::kShotgunFireFrame && frame == animation &&
             first_packed == disruptor::soldier_pose::poses.front().packed_size_and_duration)
             sprite.muzzle_power = disruptor::shot_lights::shotgun_muzzle_power(
                 CpuMemory{cpu}, actor, cpu.gpr[kActorTypeGpr], pictures, first_packed);
-        const bool red_flyer = first_packed == disruptor::soldier_pose::red_flyer_first.packed_size_and_duration;
+        // The flyer's first pose changes duration with speed. The picture payload stays the same.
+        const bool red_flyer = ((first_packed ^ disruptor::soldier_pose::red_flyer_first.packed_size_and_duration) &
+                                0x00ffffffu) == 0;
         const bool flyer_attack = red_flyer && kind == 4u && frame >= 48u &&
                                   frame - 48u < disruptor::soldier_pose::red_flyer_attack.size();
         const bool tunnel_creature = first_packed == disruptor::soldier_pose::tunnel_creature_first.packed_size_and_duration;
@@ -399,6 +403,11 @@ struct Effect {
                     cpu.read_byte(picture + 9u), cpu.read_byte(actor + 0x3Cu), *signature, cpu.read_word(kAnimationTick),
                     &preserve_art, guard_attack);
             }
+        }
+        if ((kind == 1u || kind == 4u || kind == 7u) && (gl_renderer_temporal_mode() & GL_TEMPORAL_ENABLED) &&
+            sprite.pose == std::array<float, 4>{}) {
+            sprite.pose = disruptor::actor_motion::displacement(CpuMemory{cpu}, cpu.gpr[kActorTypeGpr], pictures,
+                kind, animation, view, cpu.read_byte(actor + 0x3Cu), cpu.read_word(kAnimationTick));
         }
         const auto &robot_first = disruptor::soldier_pose::robot_attack.front();
         const auto &beast_first = disruptor::soldier_pose::red_eyed_beast_first;
@@ -433,10 +442,10 @@ struct Effect {
         } else if (((first_packed ^ beast_first.packed_size_and_duration) & 0x00FFFFFFu) == 0u) {
             first = &beast_first;
         }
-        if (triton_guard || ((first == &beast_first || first_packed == first->packed_size_and_duration) &&
+        if (triton_guard || ((red_flyer || first == &beast_first || first_packed == first->packed_size_and_duration) &&
             cpu.read_byte(pictures + 8u) == first->width && cpu.read_byte(pictures + 9u) == first->height &&
             disruptor::shot_lights::picture_signature(CpuMemory{cpu}, pictures, first_packed) == first->middle_word)) {
-            const bool keep = preserve_art || kind == 7u || (first != &robot_first && first != &visor_first);
+            const bool keep = preserve_art || kind == 7u || kind == 8u || (first != &robot_first && first != &visor_first);
             sprite.pose_actor = pose_actor_id(cpu, actor) | (keep ? GPU_TEMPORAL_SPRITE_KEEP_ART : 0u);
             if (first == &disruptor::soldier_pose::chemical_fly_first) sprite.contact = GPU_DDGI_CONTACT_FLYER;
         } else if (gl_renderer_temporal_mode() & GL_TEMPORAL_CAPTURE) {
