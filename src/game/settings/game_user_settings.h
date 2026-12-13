@@ -38,6 +38,7 @@ struct GameUserSettings {
     bool has_mouse_aim = false; bool mouse_aim = false;
     bool has_hide_mouse_cursor = false; bool hide_mouse_cursor = false;
     bool has_mouse_wheel_switching = false; bool mouse_wheel_switching = true;
+    bool has_auto_switch_weapons = false; bool auto_switch_weapons = true;
     bool has_modern_controls = false; bool modern_controls = false;
     bool has_selection_wheels = false; bool selection_wheels = false;
     bool has_number_keys = false; bool number_keys = false;

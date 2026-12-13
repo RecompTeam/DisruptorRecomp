@@ -93,7 +93,7 @@ rows = re.findall(ROW, options)
 keys = [key for _, key, _, _ in rows]
 constants = dict(re.findall(r"inline constexpr int (\w+) = (-?\d+);", read("src/game/settings/game_user_settings.h")))
 initial = {key: int(constants[value.split("::")[1]] if "::" in value else value) for _, key, _, value in rows}
-require(len(rows) == 94 and len(set(keys)) == 94, "the shared table must hold its 94 options, each key once")
+require(len(rows) == 95 and len(set(keys)) == 95, "the shared table must hold its 95 options, each key once")
 require(
     initial["disruptor.music_volume"] == initial["disruptor.sound_volume"] == 5,
     "the volumes start at their retail defaults",

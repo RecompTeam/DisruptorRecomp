@@ -197,6 +197,11 @@ Find the switch under **Controls** in the game or at the bottom of
 - The psionic wheel opens once you have a psionic.
 - The game keeps running while a wheel is open.
 
+**Auto-switch to new weapons** is on by default. Turn it off under
+**Controls → Keybindings** in the launcher or **Controls** in the game to
+keep your current weapon when you find a new one. You still collect the
+weapon and its ammo. If you start empty-handed, you equip your first weapon.
+
 **Weapon and psionic keys** is under **Controls → Keybindings** in the
 launcher, off at first in either scheme. Each weapon and each psionic power
 takes two keys. The weapons have these at first, the powers none:

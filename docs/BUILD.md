@@ -348,8 +348,9 @@ recordings can start between two frames when only the later one is available.
 
 A capsule holds the pad buttons, the heading the mouse wrote and the part of a
 step it turned the picture by, direct weapon selections and the pitch of
-the vertical look. Version 7 records analog movement, God mode, pause sound
-cues, the Options hint and the selected save slot. Slot playback is read-only.
+the vertical look. Version 7 records analog movement, God mode, whether a
+pickup kept the current weapon, pause sound cues, the Options hint and the
+selected save slot. Slot playback is read-only.
 Thumbnails, save descriptions and changes in the settings window are outside
 the recording. Use the original build and settings for comparisons.
 Recording is disabled in network games. The software frame is stored before

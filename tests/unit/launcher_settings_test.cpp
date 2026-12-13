@@ -918,6 +918,7 @@ void defaults_filled(const fs::path& folder) {
                 disruptor::settings::describe(empty, true).find("disruptor.vertical_look=0") != std::string::npos,
             "older recordings without the field retain horizontal-only look, while explicit choices stay recorded");
     require(filled.has_mouse_wheel_switching && filled.mouse_wheel_switching, "mouse wheel switching starts enabled");
+    require(filled.has_auto_switch_weapons && filled.auto_switch_weapons, "new weapons equip by default");
     require(filled.has_impact_indicator && !filled.impact_indicator, "impact indicator starts disabled");
     require(filled.has_impact_size && filled.impact_size == PSXRecompV4::kDisruptorImpactSizeDefault &&
                 filled.has_impact_colour && filled.impact_colour == 0 && filled.has_impact_opacity &&
@@ -1120,9 +1121,9 @@ void controls_tabs() {
         if (tab == ControlsTab::keys) bindings.emplace_back(row.key);
     }
     require(shown.size() == std::size(kControlsTabs), "every tab of the Controls page holds rows");
-    require(bindings == std::vector<std::string_view>{"disruptor.modern_controls", "disruptor.number_keys",
-                                                      "disruptor.psionic_keys_use"},
-            "Keybindings groups direct selection keys after the scheme");
+    require(bindings == std::vector<std::string_view>{"disruptor.modern_controls", "disruptor.auto_switch_weapons",
+                                                      "disruptor.number_keys", "disruptor.psionic_keys_use"},
+            "Keybindings groups pickup behaviour and direct selection after the scheme");
 }
 
 int main() {

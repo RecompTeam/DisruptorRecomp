@@ -33,12 +33,13 @@ struct HostFrame {
     bool recorded = false, god_mode = false, hidden = false, title_back = false;
     std::optional<PauseTick> pause;
     SlotView slots;
-    bool options = false, terminal = false;
+    bool options = false, terminal = false, keep_weapon = false;
 };
 
 std::optional<PauseTick> replay_pause();
 MenuSound pause_sound(PauseTick tick);
 bool title_back_sound(bool requested);
+bool keep_weapon_on_pickup(bool requested);
 bool hide_pause(bool live);
 void note_slots(SlotView view);
 SlotView replay_slots();

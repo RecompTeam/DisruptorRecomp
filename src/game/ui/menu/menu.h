@@ -35,6 +35,7 @@
 #include "game/ui/password_hint.h"
 #include "cpu_state.h"
 #include "mod_plugins.h"
+#include "game/input/baton_choice.h"
 #include "game/input/mouse_aim.h"
 #include "game/input/vertical_camera.h"
 #include "game/session/menu_mouse.h"

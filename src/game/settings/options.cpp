@@ -347,6 +347,9 @@ constexpr Option option_list[] = {
            "  Side buttons choose a weapon or a psionic\n"
            "Keys you set stay either way",
            schemes, saved<&Settings::has_modern_controls>, scheme, set_scheme),
+    toggle<&Settings::has_auto_switch_weapons, &Settings::auto_switch_weapons>(
+        "disruptor.auto_switch_weapons", "Auto-switch to new weapons", 1,
+        "Equip a weapon the first time you pick it up"),
     toggle<&Settings::has_number_keys, &Settings::number_keys>(
         "disruptor.number_keys", "Weapon and psionic keys", 0,
         "A key puts a weapon or a psionic you own in hand\n"

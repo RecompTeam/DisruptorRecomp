@@ -176,6 +176,11 @@ void draw_controls_tab() {
     }
 
     ImGui::SeparatorText("Weapons and psionics");
+    bool auto_switch = disruptor_auto_switch_weapons_enabled();
+    if (option_toggle("disruptor.auto_switch_weapons", &auto_switch)) {
+        disruptor_auto_switch_weapons_set_enabled(auto_switch);
+        mark("disruptor.auto_switch_weapons", auto_switch);
+    }
     bool wheel_switching = disruptor_mouse_wheel_switching_enabled() != 0;
     if (option_toggle("disruptor.mouse_wheel_switching", &wheel_switching)) {
         disruptor_mouse_wheel_switching_set_enabled(wheel_switching ? 1 : 0);

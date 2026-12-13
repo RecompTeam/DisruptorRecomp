@@ -87,6 +87,8 @@ int main() {
         written.has_camera_projection = true;
         written.camera_projection = 1;
         written.has_mouse_wheel_switching = true;
+        written.has_auto_switch_weapons = true;
+        written.auto_switch_weapons = false;
         written.has_hide_mouse_cursor = true;
         written.hide_mouse_cursor = true;
         written.mouse_wheel_switching = false;
@@ -266,6 +268,7 @@ int main() {
         require(loaded.has_mouse_aim && loaded.mouse_aim &&
                     loaded.has_camera_projection && loaded.camera_projection == 1 &&
                     loaded.has_mouse_wheel_switching && !loaded.mouse_wheel_switching &&
+                    loaded.has_auto_switch_weapons && !loaded.auto_switch_weapons &&
                     loaded.has_hide_mouse_cursor && loaded.hide_mouse_cursor &&
                     loaded.has_modern_controls && loaded.modern_controls &&
                     loaded.has_selection_wheels && loaded.selection_wheels &&

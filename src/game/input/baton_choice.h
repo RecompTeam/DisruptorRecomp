@@ -3,6 +3,8 @@
 #include <cstdint>
 
 extern "C" {
+bool disruptor_auto_switch_weapons_enabled(void);
+void disruptor_auto_switch_weapons_set_enabled(bool enabled);
 // The player put this weapon in hand: by a number key, on the wheel, or a capsule replays that choice.
 void disruptor_weapon_chosen(uint8_t weapon);
 void disruptor_weapon_choice_state_loaded(void);

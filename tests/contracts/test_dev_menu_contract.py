@@ -1147,7 +1147,7 @@ fixed_light_amounts = {
     "disruptor.shot_light_strength",
 }
 require(
-    len(shared_keys) == 94
+    len(shared_keys) == 95
     and staged_keys
     == shared_keys
     - legacy_light_offsets

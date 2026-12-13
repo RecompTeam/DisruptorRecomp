@@ -483,11 +483,13 @@ void test_host_choices_round_trip() {
     using namespace disruptor::capsule;
     std::vector<Frame> frames(2), replay;
     frames[0].host = {true, true, true, false, PauseTick{2, false, true, true, MenuSound::back}, {11, 3, true, true, false, 1025}};
+    frames[0].host.keep_weapon = true;
     frames[0].movement.forward = -500;
     frames[1].host.recorded = frames[1].host.title_back = true;
     const auto bytes = encode(frames, 122);
     uint64_t first = 0;
     expect(bytes.substr(0, 8) == "DCAPSUL7" && decode(bytes, replay, first) && first == 122 &&
+           replay[0].host.keep_weapon && !replay[1].host.keep_weapon &&
            replay[0].host.hidden && replay[0].host.god_mode && replay[0].host.pause &&
            replay[0].host.pause->sound == MenuSound::back && replay[0].host.pause->cursor == 2 &&
            replay[0].host.slots.occupied == 1025 && replay[0].host.slots.selected == 11 && replay[0].host.slots.yes &&

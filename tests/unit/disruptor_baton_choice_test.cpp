@@ -8,6 +8,7 @@ namespace {
 
 constexpr std::uint32_t kTestAutoPick = 0x80032514u, kTestWeapon = 0x80077627u;
 std::uint8_t g_current = 0;
+bool g_networked = false;
 std::uint32_t g_entry_address = 0;
 PSXModFunctionEntryCallback g_entry = nullptr;
 int g_failures = 0;
@@ -23,6 +24,7 @@ void expect(bool condition, const char *message) {
 extern "C" {
 int g_ls_mode = 0;
 int g_ls_replay_active = 0;
+int psx_netplay_active(void) { return g_networked; }
 std::uint8_t psx_mod_read_byte(std::uint32_t address) { return address == kTestWeapon ? g_current : 0u; }
 int psx_mod_register_function_entry_plugin(const char *, std::uint32_t address, PSXModFunctionEntryCallback callback) {
     g_entry_address = address;
@@ -33,11 +35,14 @@ int psx_mod_register_function_entry_plugin(const char *, std::uint32_t address, 
 
 #include "../../src/game/input/baton_choice.cpp"
 
+bool disruptor::capsule::keep_weapon_on_pickup(bool requested) { return requested; }
+
 namespace {
 
-std::uint32_t auto_pick(std::uint32_t argument) {
+std::uint32_t auto_pick(std::uint32_t argument, std::uint32_t return_address = 0) {
     CPUState cpu{};
     cpu.gpr[4] = argument;
+    cpu.gpr[31] = return_address;
     g_entry(&cpu, kTestAutoPick);
     return cpu.gpr[4];
 }
@@ -46,9 +51,23 @@ std::uint32_t auto_pick(std::uint32_t argument) {
 
 int main() {
     expect(g_entry_address == kTestAutoPick && g_entry, "the hook sits on the game's automatic weapon pick");
+    constexpr std::uint32_t pickup = 0x80033F94u;
+    g_current = 2;
+    expect(auto_pick(4, pickup) == 4, "a new weapon equips by default");
+    disruptor_auto_switch_weapons_set_enabled(false);
+    expect(auto_pick(4, pickup) == 2, "the new weapon leaves the selected weapon in hand");
+    expect(auto_pick(4) == 4 && auto_pick(0xFF, 0x80032C30u) == 0xFF, "other choices and empty-ammo fallback are unchanged");
+    g_networked = true;
+    expect(auto_pick(4, pickup) == 4, "network play keeps the original pickup");
+    g_networked = false;
+    g_current = 0xFF;
+    expect(auto_pick(4, pickup) == 4, "empty hands still equip the first weapon");
     g_current = 0;
     expect(auto_pick(0xFFu) == 0xFFu, "a baton the game fell back to is swapped for a gun as before");
     disruptor_weapon_chosen(0);
+    expect(auto_pick(3, pickup) == 0, "a chosen baton stays in hand on pickup");
+    disruptor_auto_switch_weapons_set_enabled(true);
+    expect(auto_pick(3, pickup) == 3, "turning the option back on takes effect immediately");
     expect(auto_pick(0xFFu) == 0u, "a baton the player chose stays in hand");
     expect(auto_pick(0xFFu) == 0u, "on every later call too");
     expect(auto_pick(3u) == 3u, "a weapon the game hands over itself, such as one picked up, still goes through");

@@ -42,6 +42,10 @@ void read_game_user_settings(const toml::value& doc, UserSettings& s) {
             s.hide_mouse_cursor = toml::find<bool>(d, "hide_mouse_cursor");
             s.has_hide_mouse_cursor = true;
         });
+        if (d.contains("auto_switch_weapons")) try_get([&]{
+            s.auto_switch_weapons = toml::find<bool>(d, "auto_switch_weapons");
+            s.has_auto_switch_weapons = true;
+        });
         if (d.contains("mouse_wheel_switching")) try_get([&]{
             s.mouse_wheel_switching = toml::find<bool>(d, "mouse_wheel_switching");
             s.has_mouse_wheel_switching = true;
@@ -621,7 +625,7 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
     const auto [menu_width, menu_height] = s.settings_menu_size;
     const bool menu_size_saved = menu_width > 0 && menu_height > 0;
     if (s.has_mouse_aim || s.has_hide_mouse_cursor || s.has_mouse_wheel_switching || s.has_modern_controls || s.has_selection_wheels || s.has_number_keys || s.has_pick_keys ||
-        s.has_key_second || s.has_psionic_keys_use || menu_size_saved ||
+        s.has_key_second || s.has_psionic_keys_use || s.has_auto_switch_weapons || menu_size_saved ||
         s.has_horizontal_sensitivity || s.has_invert_horizontal ||
         s.has_vertical_look || s.has_vertical_sensitivity ||
         s.has_invert_vertical || s.has_auto_aim || s.has_crosshair || s.has_crosshair_shape || s.has_crosshair_size ||
@@ -651,6 +655,8 @@ void write_game_user_settings(std::ostream& f, const UserSettings& s) {
             f << "mouse_aim = " << (s.mouse_aim ? "true" : "false") << "\n";
         if (s.has_hide_mouse_cursor)
             f << "hide_mouse_cursor = " << (s.hide_mouse_cursor ? "true" : "false") << "\n";
+        if (s.has_auto_switch_weapons)
+            f << "auto_switch_weapons = " << (s.auto_switch_weapons ? "true" : "false") << "\n";
         if (s.has_mouse_wheel_switching)
             f << "mouse_wheel_switching = " << (s.mouse_wheel_switching ? "true" : "false") << "\n";
         if (s.has_modern_controls)
