@@ -59,6 +59,7 @@ typedef struct {
     int64_t water_tick;  /* -1 without runoff, -2 when the draws use different ticks */
     int archive_terminal;
     int blast_animation;
+    float psionic_flash[2]; /* Display-only blue and green overlays, encoded in flat vertices. */
     int64_t blast_tick;  /* -1 without a tick, -2 if a captured band contains different game ticks */
     float clear[4], tint;
     GLuint textures[TEMP_MAX_TEXTURES];
@@ -316,6 +317,7 @@ static void temporal_begin(GLuint fbo, int y, int h, uint16_t color, NightView s
     s->water_tick = -1;
     s->archive_terminal = 0;
     s->blast_animation = 0;
+    s->psionic_flash[0] = s->psionic_flash[1] = 0.f;
     s->blast_tick = -1;
     s->night_view = sky_view;
     s->focal_x = s_yaw_focal_x;
@@ -512,6 +514,10 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, con
     command_hash=gpu_temporal_material_hash(command_hash,c->twin,sizeof(c->twin));
     if (mode == GL_TRIANGLES) for (int i=0; i<n; i+=3) {
         const float *first = &s->vertices[(s->nv+i)*TEXV];
+        if (!textured && first[6] < -.5f) {
+            s->psionic_flash[first[3] > 0.f] = first[6];
+            s->blast_animation = 1;
+        }
         if (textured && first[28] != 0.0f) {
             if (first[28] <= -1048577.0f) s->blast_animation = 1;
             else if (first[28] < 0.0f) s->archive_terminal = 1;
@@ -2122,6 +2128,13 @@ static void temporal_prepare_command(const TemporalScene *s, const TemporalComma
     if (c->mode==GL_TRIANGLES) for (int j=0;j<c->count;j+=3) {
         int ti=c->first_tri+j/3;
         const GpuTemporalTriangle *now=&s->triangles[ti];
+        if (!t && source[j*TEXV+6]<-.5f) {
+            const float current=source[j*TEXV+6];
+            const float previous=s_temp_prev.psionic_flash[source[j*TEXV+3]>0.f];
+            const int paired=s_temp_prev.active && previous<-.5f && temporal_blast_elapsed(s_temp_prev.blast_tick,s->blast_tick);
+            const float tint=paired?previous+alpha*(current-previous):current;
+            for (int k=0;k<3;++k) scratch[(j+k)*TEXV+6]=tint;
+        }
         for (int k=0;k<3;++k)
             scratch[(j+k)*TEXV+(t?23:9)]=
                 now->world && now->depth[k]>0.0f ? temporal_order(now->depth[k])
@@ -2167,6 +2180,7 @@ static void temporal_prepare_command(const TemporalScene *s, const TemporalComma
 
 /* This command's prepared vertex data is independent of alpha. Near faces and panorama edges keep their own path. */
 static int temporal_command_invariant(const TemporalScene *s, const TemporalCommand *c) {
+    if (!c->textured && (s->psionic_flash[0] || s->psionic_flash[1])) return 0;
     if (c->textured) for (int j=0;j<c->count;++j) {
         const float flags=s->vertices[(size_t)(c->first+j)*TEXV+19];
         if (flags < -1.5f || (flags > 3.5f && flags < 4.5f)) return 0;

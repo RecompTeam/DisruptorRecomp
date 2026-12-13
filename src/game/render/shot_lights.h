@@ -129,12 +129,12 @@ Appearance appearance(const Memory &memory, uint32_t record) {
     result.description = memory.word(kKinds + 4u * result.kind);
     if (!in_ram(result.description, kKeyFrom + kKeyBytes)) return result;
     result.stage = memory.byte(record + kStageByte) & 0xFFu;
+    result.key = description_key(memory, result.description);
     /* Enemy shots only enter stage 1 on collision result 6. Result 5 also sets it for player shots hitting an actor. */
     if (result.kind < kFirstPlayerKind && result.stage == kPlayerImpactStage) {
         result.gain = 0.0f;
         return result;
     }
-    result.key = description_key(memory, result.description);
     for (const Light &light : kLights)
         if (light.key == result.key) result.gain = result.stage == 0u ? light.flying : light.hit;
     return result;

@@ -977,7 +977,8 @@ extern "C" void disruptor_sprite_depth_packet(
             }
             const bool drain = disruptor::drain_animation::known(shot.key);
             const bool shock = shot.key == disruptor::shock_animation::kKey;
-            const bool impact = disruptor::impact_animation::layout(shot.key).count != 0;
+            const bool impact = shot.kind < disruptor::shot_lights::kFirstPlayerKind ||
+                                disruptor::impact_animation::layout(shot.key).count != 0;
             if ((drain || shock || impact || shot.key == disruptor::blast_animation::kBlastKey || shot.key == disruptor::blast_animation::kTeraKey) &&
                 !comparator_active() && !psx_netplay_active()) {
                 const uint32_t tick = memory.word(kAnimationTick);

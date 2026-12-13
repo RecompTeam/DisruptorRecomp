@@ -687,7 +687,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_UI_SUSPENDED: interp_set_suspended(&s_interp_host_ui_suspended, v[0]); break;
 #endif
     case RTH_DDGI_MISSION: gl_renderer_set_ddgi_mission(v[0]); break;
-    case RTH_LEVEL_MATERIALS: gl_renderer_set_level_materials(v[0], (uint32_t)v[1], (uint32_t)v[2]); break;
+    case RTH_LEVEL_MATERIALS: gl_renderer_set_level_materials(v[0], (uint32_t)v[1], (uint32_t)v[2], (uint32_t)v[3]); break;
     case RTH_STATIC_FOG_ORIGIN: gl_renderer_set_static_fog_origin(v[0] ? v + 1 : NULL); break;
 #ifdef PSX_HAS_GAME_HOST
     case RTH_ARCHIVE_TERMINAL: gl_renderer_set_archive_terminal(v[0], v[1], v[2], v[3]); break;

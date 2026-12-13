@@ -114,12 +114,12 @@ require(
     and "const bool drain = disruptor::drain_animation::known(shot.key);" in depth
     and "visual->phase.previous | GPU_EFFECT_DRAIN_FILTER" in depth
     and "g_drain_animation = {};" in depth
-    and "bool drain=v_material_animation.z>=0. && (previous&8388608)!=0;" in blast_shader
-    and "if(!smooth_sampling && (g_filter&15)==0)" in blast_shader
-    and "if(!drain && amount==0. && fade==1.)return -1;" in blast_shader
-    and "blast_emission(uv,location,false,drain,valid)" in blast_shader
+    and "if(v_material_animation.z>=0. && u_semipass==1)return -1;" in blast_shader
+    and "g_filter" not in blast_shader
+    and "vec3 current=blast_emission(uv,0,true,valid);" in blast_shader
+    and "amount>0. && location!=current_location?blast_emission(uv,location,false,valid)" in blast_shader
     and "drain-energy.png" not in cmake,
-    "Drain resamples only its own original art and uses the same mirrored frame locations and lighting as Blast",
+    "Blast, TeraBlast and Drain resample their own original art even at native phases with Nearest",
 )
 require(
     "uv.x+=10.*(float(phase>>2)+u_blast_before);" in blast_shader

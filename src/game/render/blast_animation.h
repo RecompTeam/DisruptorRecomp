@@ -39,9 +39,9 @@ struct Picture {
     uint32_t width() const { return words[2] & 255u; }
     uint32_t height() const { return (words[2] >> 8) & 255u; }
     uint32_t location() const { return (page() & 15u) | (u() << 4) | (v() << 12); }
-    bool valid() const {
-        return flags() == 1u && hold() >= 1u && hold() <= 7u && ((page() >> 7) & 3u) == 1u &&
-               ((page() >> 5) & 3u) == 1u && width() > 0u && height() > 0u &&
+    bool valid(uint32_t depth = 1u, uint32_t blend = 1u) const {
+        return flags() == blend && hold() >= 1u && hold() <= 7u && ((page() >> 7) & 3u) == depth &&
+               ((page() >> 5) & 3u) == (blend == 255u ? 0u : blend) && width() > 0u && height() > 0u &&
                u() + width() <= 256u && v() + height() <= 256u;
     }
     bool compatible(const Picture &other) const {
@@ -103,7 +103,7 @@ bool matches_packet(const Memory &memory, uint32_t packet, const Picture &pictur
     if ((packet & 3u) || (!shot_lights::in_ram(packet, 40u) && !psx_mod_gpu_dma_memory_contains(packet, 40u)))
         return false;
     const uint32_t opcode = memory.word(packet + 4u) >> 24;
-    if (opcode != 0x2eu && opcode != 0x2fu) return false;
+    if ((opcode & ~1u) != (picture.flags() == 255u ? 0x2cu : 0x2eu)) return false;
     const uint32_t uv0 = memory.word(packet + 12u), uv1 = memory.word(packet + 20u);
     const uint32_t uv2 = memory.word(packet + 28u), uv3 = memory.word(packet + 36u);
     const uint32_t clut = uv0 >> 16, page = uv1 >> 16;

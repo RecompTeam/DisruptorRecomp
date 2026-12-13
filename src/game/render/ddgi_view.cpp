@@ -106,7 +106,8 @@ void world_draw(CPUState *cpu, uint32_t) {
     const int material_mission = dream ? 12 : io ? 9 : (factory || mars || mission == 13u ? mission : 0);
     const auto tick = psx_mod_read_word(disruptor::stock_frames::kTicks);
     const auto strip = disruptor::shock_animation::strip(disruptor::Guest{});
-    gl_renderer_set_level_materials(material_mission, tick, strip);
+    const auto pulses = psx_mod_read_word(0x80077640u) & 0xffffu;
+    gl_renderer_set_level_materials(material_mission, tick, strip, pulses);
     gl_renderer_set_ddgi_mission(loaded_mission);
     if (gl_renderer_ddgi_shadows() || gl_renderer_ddgi_lamps()) {
         disruptor::lighting_objects::capture(gte_pose_current_sequence(), loaded_mission, gl_renderer_ddgi_shadows(),

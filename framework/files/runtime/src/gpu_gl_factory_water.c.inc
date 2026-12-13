@@ -2,6 +2,7 @@ static int s_level_material_mission;
 static int s_level_material_record_mission;
 static uint32_t s_factory_water_ticks;
 static uint32_t s_shock_strip;
+static uint32_t s_psionic_timers;
 
 #define FORTRESS_WATER_PATCH_UNIT 13
 
@@ -114,15 +115,16 @@ static void fortress_water_patch_release(int context_current) {
     s_fortress_water_patch = 0;
 }
 
-void gl_renderer_set_level_materials(int mission, uint32_t ticks, uint32_t strip) {
-    int32_t words[] = {mission, 0, 0};
+void gl_renderer_set_level_materials(int mission, uint32_t ticks, uint32_t strip, uint32_t pulses) {
+    int32_t words[] = {mission, 0, 0, (int32_t)(pulses & 65535u)};
     memcpy(&words[1], &ticks, sizeof(ticks));
     memcpy(&words[2], &strip, sizeof(strip));
     if (!rth_replaying()) s_level_material_record_mission = mission;
-    if (rth_rec_call(RTH_LEVEL_MATERIALS, words, 3)) return;
+    if (rth_rec_call(RTH_LEVEL_MATERIALS, words, 4)) return;
     s_level_material_mission = mission;
     s_factory_water_ticks = ticks;
     s_shock_strip = strip;
+    s_psionic_timers = pulses;
 }
 
 static int level_material(uint16_t page, uint16_t clut_x, uint16_t clut_y, const int us[3], const int vs[3]) {

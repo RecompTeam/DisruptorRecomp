@@ -4,6 +4,8 @@
 #include "game/render/shock_animation.h"
 #include "game/render/shock_strip.h"
 #include "game/render/impact_animation.h"
+#include "game/render/psionic_flash.h"
+#include "game/render/hud_widgets_glsl.h"
 
 #include <cmath>
 #include <cstdint>
@@ -188,6 +190,111 @@ void robot_and_plasma_pictures() {
     expect(select(plasma, 0, 0, 1) && !select(plasma, 0, 0, 2) && select(plasma, 1, 1, 2) &&
                select(plasma, 1, 2, 2) && select(plasma, 1, 3, 2) && !select(plasma, 0, 3, 1),
            "Plasma Lance keeps its single flight picture separate from its shared impact sequence");
+}
+
+void flight_and_enemy_variants() {
+    namespace impact = disruptor::impact_animation;
+    namespace frames = disruptor::blast_animation;
+    Memory memory = shot(16u);
+    memory.put(kDescription, kEffectPictures);
+    memory.bytes[kDescription + 39u] = 25u;
+    memory.put(kDescription + 44u, 0x08080800u);
+    for (uint32_t i : {0u, 1u, 6u, 7u, 8u, 9u}) {
+        const auto address = kEffectPictures + 16u * i;
+        memory.put(address, 0x132000a5u);
+        memory.put(address + 4u, 0x01010000u | (i * 24u));
+        memory.put(address + 8u, 0x1818u);
+    }
+    const auto sample = [&](uint32_t frame, uint32_t stage, uint32_t index) {
+        select_frame(memory, index, stage, 1u, 100u);
+        memory.bytes[kRecord + frames::kFrameIndex] = static_cast<uint8_t>(frame);
+        auto appearance = disruptor::shot_lights::appearance(memory, kRecord);
+        if (appearance.kind == 16u) appearance.key = 0x8f59968cu;
+        return impact::sample(memory, appearance, kRecord, kEffectPictures + 16u * index, kEffectPacket, 20u);
+    };
+    const auto first = sample(0, 0, 0), last = sample(7, 0, 7);
+    expect(first && last && (first->phase.previous & frames::kLocationMask) == (5u | (168u << 4)) &&
+               (last->phase.next & frames::kLocationMask) == 5u && (first->phase.previous & impact::kLockonCoverage) &&
+               sample(8, 1, 8) && !sample(7, 1, 7),
+           "Lockon flight wraps at eight frames without entering the explosion");
+    memory = shot(0u, kFlyingRobotBolt);
+    memory.put(kDescription, kEffectPictures);
+    memory.bytes[kDescription + 34u] += 7u;
+    for (uint32_t i : {6u, 7u, 32u, 33u, 34u, 35u}) {
+        const auto address = kEffectPictures + 16u * i;
+        memory.put(address, 0x151c0045u);
+        memory.put(address + 4u, 0x01020000u | ((i % 2u) * 40u));
+        memory.put(address + 8u, 0x2828u);
+    }
+    expect(sample(6, 1, 6) && gain(memory, kRecord) == 0.f && sample(33, 2, 33) && sample(34, 3, 34) && !sample(34, 2, 34),
+           "a changed speed preserves subtractive impacts and direct hits stay unlit");
+    memory.put(kEffectPictures + 16u * 35u, 0x151c0025u);
+    expect(!sample(34, 3, 34) && !memory.outside, "a different blend mode cannot bleed into a subtractive hit");
+    memory = shot(0u, kGreenBolt);
+    memory.put(kDescription, kEffectPictures);
+    memory.put(kEffectPictures + 48u, 0x132000a5u);
+    memory.put(kEffectPictures + 52u, 0x01010018u);
+    memory.put(kEffectPictures + 56u, 0x1818u);
+    const auto side = sample(0, 0, 3);
+    expect(side && (side->phase.next & frames::kLocationMask) == (side->phase.previous & frames::kLocationMask) &&
+               !sample(4, 0, 3), "a directional projectile samples its own view without blending other angles");
+}
+
+void psionic_overlays() {
+    const int left[] = {0, 320, 0}, right[] = {0, 320, 320};
+    const int top[] = {0, 0, 240}, bottom[] = {480, 240, 480};
+    const uint16_t blue[] = {0x2c00, 0x2c00, 0x2c00}, green[] = {0x140, 0x140, 0x140}, start[] = {32, 32, 32};
+    const float peak = psionic_flash(11, 1, left, top, blue);
+    expect(std::abs(peak - 88.f / 255.f) < 0.00001f && peak == psionic_flash(11 | 0x6000, 1, right, bottom, blue),
+           "both framebuffer pages retain the Heal peak and priority");
+    const float enter = psionic_flash(191u << 8, 1, left, top, start);
+    expect(enter > 0.f && enter == psionic_flash(1u << 8, 1, right, bottom, start) &&
+               enter < psionic_flash(5u << 8, 1, left, top, green) &&
+               psionic_flash(5u << 8, 1, left, top, green) < psionic_flash(96u << 8, 1, left, top, green),
+           "Shield ramps up and down symmetrically");
+    expect(!psionic_flash(11, 1, left, top, green) && !psionic_flash(11, 2, left, top, blue) &&
+               !psionic_flash(11, 1, left, bottom, blue) && !psionic_flash(0x10000, 1, left, top, blue),
+           "other colours, packets and inactive timers keep the original draw");
+}
+
+void indexed_impacts_and_zodiac_tiles() {
+    namespace impact = disruptor::impact_animation;
+    constexpr uint32_t bank[] = {kEffectPictures, 0, 32, 0, 0, 32, 40, 48, 0x08304003, 0x65010001,
+                                 0x0b0a0908, 0x24170a00, 0x18181820, 0x18181820};
+    Memory memory = shot(13, bank);
+    for (uint32_t index = 35; index <= 51; ++index) {
+        const uint32_t address = kEffectPictures + index * 16;
+        memory.put(address, 0x151c0025u);
+        memory.put(address + 4, 0x01013000u | index);
+        memory.put(address + 8, 0x1818u);
+    }
+    const auto sample = [&](uint32_t index, uint32_t stage) {
+        select_frame(memory, index, stage, 1, 10);
+        return impact::sample(memory, appearance(memory, kRecord), kRecord, kEffectPictures + index * 16u, kEffectPacket, 422);
+    };
+    const auto first = sample(36, 3), last = sample(50, 3);
+    expect(first && last && (last->phase.previous & impact::kLastPicture) && !sample(51, 3) && !sample(36, 2) &&
+           !sample(35, 0), "the ring's 4-bit impact stays in its stage and stops before untextured records");
+    for (uint32_t index = 0; index < 10; ++index) {
+        const uint32_t address = kEffectPictures + index * 16;
+        memory.put(address, 0x121c0026u);
+        memory.put(address + 4, 0x06013000u | (index % 8) * 32u);
+        memory.put(address + 8, 0x2020u);
+    }
+    const auto ring = sample(9, 0);
+    expect(ring && (ring->phase.next & disruptor::blast_animation::kLocationMask) == 0x30006u &&
+           !sample(10, 0) && !sample(9, 1), "the last red ring wraps to the first, never into its impact");
+    const auto semi = impact::layout(0xf59c5fe9u), automatic = impact::layout(0x6ca04519u);
+    expect(semi.count == 42 && semi.count == automatic.count && semi.starts == automatic.starts &&
+           !semi.flight_hold, "both pistol animations use the same impact ranges without a flight sprite");
+    const int short_ring[] = {0, 51, 21, 66}, long_ring[] = {0, 52, 55, 105}, housing[] = {0, 0, 119, 51};
+    expect(phase_ring(0x8f, 512, 172, short_ring) && phase_ring(0x8f, 512, 173, long_ring) &&
+           !phase_ring(0x8f, 512, 172, housing) && !phase_ring(0x8f, 512, 174, short_ring),
+           "only the ring rectangles use the Phase overlay filter");
+    const int first_tile[] = {0, 0, 31, 31}, last_tile[] = {128, 64, 159, 95}, gap[] = {64, 64, 95, 95};
+    expect(zodiac_tile(0x25, 320, 84, first_tile) == 0 && zodiac_tile(0x27, 320, 84, last_tile) == 34 &&
+           zodiac_tile(0x25, 320, 84, gap) < 0 && zodiac_tile(0x25, 320, 85, first_tile) < 0,
+           "Zodiac wraps within each set of four tiles and excludes the gap and other palettes");
 }
 
 void impact_sizes_follow_the_selected_stage() {
@@ -471,6 +578,9 @@ void light_record_identity() {
 }  // namespace
 
 int main() {
+    flight_and_enemy_variants();
+    psionic_overlays();
+    indexed_impacts_and_zodiac_tiles();
     robot_and_plasma_pictures();
     impact_sizes_follow_the_selected_stage();
     shock_keeps_each_spark_in_its_own_sequence();
