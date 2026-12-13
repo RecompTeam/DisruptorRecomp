@@ -98,6 +98,20 @@ In the game's menu, pick **New Game** with the arrow keys and **Enter**, or
 
 ### Launch from Steam or another game manager
 
+On Steam Deck, switch to Desktop Mode and exit Steam. Open the launcher,
+select the arrow beside **Play** and choose **Add to Steam**. If several
+accounts are available, choose the one you play with. Leave **Skip launcher
+when starting from Steam** checked to start the game directly. Reopen Steam
+and look for **Disruptor Recompiled** in your library.
+
+After moving the game, choose **Manage Steam shortcut** and **Update shortcut**.
+**Remove from Steam** removes only the shortcut created by this launcher.
+Your game and saves stay in place.
+
+With a controller connected, the launcher starts on **Play** or the disc
+picker if you still need to import the game. Use **Exit** below **About** to
+close the launcher.
+
 Point the manager at the launcher and pass `--play` as its launch option.
 Use `current/DisruptorLauncher.exe` inside a Windows installation or portable
 copy, the AppImage itself, or `DisruptorLauncher` from the Linux archive.
@@ -281,6 +295,8 @@ only while the keys are a scheme's own: keys you set yourself stay.
   it back.
   The view moves smoothly between the game's 256 heading steps.
 - **Invert horizontal** and **Sensitivity** are under Mouse turning.
+- Set **Mouse cursor** to **Always hidden** to hide the pointer in the game
+  and its menus, including Save States. The crosshair keeps its own settings.
 - **Vertical mouse look** needs Mouse turning and starts on. It tilts as fast
   as the view turns unless **Separate vertical speed** is on.
 - Speeds are shown as a multiple of the default speed, 1.0x.

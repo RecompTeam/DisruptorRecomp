@@ -356,6 +356,12 @@ void scroll_pane(const Reading& asked) {
 // A drawn control's area: the keyboard and the gamepad reach it, which they do not an InvisibleButton by default.
 bool control(const char* id, ImVec2 size) { return ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav); }
 
+void request_exit() {
+    SDL_Event quit{};
+    quit.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&quit);
+}
+
 // The keyboard and gamepad cursor around `min` to `max` while item `id` has it, as ImGui draws its own.
 void focus_ring(ImGuiID id, ImVec2 min, ImVec2 max, float rounding) {
     const ImGuiContext& g = *GImGui;
@@ -370,6 +376,40 @@ void focus_ring(ImGuiID id, ImVec2 min, ImVec2 max, float rounding) {
 }
 
 void nav_cursor(float rounding) { focus_ring(ImGui::GetItemID(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), rounding); }
+
+void play_glow(ImDrawList* draw, ImVec2 min, ImVec2 max, float scale) {
+    for (int layer = 9; layer > 0; --layer) {
+        const float spread = layer * scale;
+        const float falloff = 1.0f - layer / 10.0f;
+        draw->AddRectFilled(min - ImVec2(spread, spread), max + ImVec2(0, spread),
+                            colour(kRedHover, 0.19f * falloff * falloff), 10.0f * scale + spread, ImDrawFlags_RoundCornersLeft);
+    }
+}
+
+bool steam_button(bool installed, float scale) {
+    ImGui::PushStyleColor(ImGuiCol_Border, rgb(kGreen, 0.72f));
+    const bool pressed = ImGui::Button(installed ? "Manage Steam shortcut..." : "Add to Steam...",
+                                       ImVec2(-FLT_MIN, ImGui::GetFrameHeight() + 6.0f * scale));
+    ImGui::PopStyleColor();
+    hand_when_hovered();
+
+    const auto at = ImGui::GetItemRectMin();
+    const float radius = 9.0f * scale;
+    const ImVec2 centre(at.x + 19.0f * scale, at.y + ImGui::GetItemRectSize().y * 0.5f);
+    const ImVec2 crank = centre + ImVec2(0.35f * radius, -0.31f * radius);
+    const ImVec2 joint = centre + ImVec2(-0.25f * radius, 0.41f * radius);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImU32 ink = colour(kGreen), cutout = colour(kSurface);
+    draw->AddCircleFilled(centre, radius, ink);
+    draw->AddLine(joint, crank, cutout, 0.48f * radius);
+    draw->AddCircleFilled(crank, 0.43f * radius, cutout);
+    draw->AddCircleFilled(crank, 0.29f * radius, ink);
+    draw->AddCircleFilled(crank, 0.20f * radius, cutout);
+    draw->AddCircleFilled(joint, 0.32f * radius, cutout);
+    draw->AddCircleFilled(joint, 0.21f * radius, ink);
+    draw->AddLine(centre - ImVec2(radius, 0.0f), joint, cutout, 0.3f * radius);
+    return pressed;
+}
 
 // ImGui 1.93's SDL renderer samples every texture linearly unless a callback asks for the texture's own scale mode.
 void sampled_as_made(ImDrawList* draw) {
@@ -579,6 +619,21 @@ bool View::draw() {
     ImGui::Begin("launcher", nullptr, flags);
     // A key a modal took this frame, Escape closing Details for one, must not also cancel the task behind it.
     const bool modal_before = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
+    const auto& io = ImGui::GetIO();
+    if (io.MouseDelta.x || io.MouseDelta.y || io.MouseWheel || io.MouseWheelH || ImGui::IsAnyMouseDown()) {
+        show_play_focus_ = false;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Tab) || ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
+               ImGui::IsKeyPressed(ImGuiKey_RightArrow) || ImGui::IsKeyPressed(ImGuiKey_UpArrow) ||
+               ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+        show_play_focus_ = true;
+    } else if (!pad_blocked() && (io.BackendFlags & ImGuiBackendFlags_HasGamepad)) {
+        for (int key = ImGuiKey_GamepadStart; key <= ImGuiKey_GamepadRStickDown && !show_play_focus_; ++key)
+            show_play_focus_ = ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false);
+    }
+    if (screen_ != Screen::home || ImGui::IsMouseClicked(0) || ImGui::IsKeyPressed(ImGuiKey_Tab) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight))
+        startup_focus_pending_ = false;
     // The button a capture took is still held: until every button is let go it neither moves nor presses.
     if (pad_quiet_ && !gamepad_held()) pad_quiet_ = false;
     const bool back = ImGui::IsKeyPressed(ImGuiKey_Escape, false) || (!pad_blocked() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false));
@@ -694,11 +749,7 @@ void View::caption() {
             if (index == 0) SDL_MinimizeWindow(window_);
             else if (index == 1 && maximized) SDL_RestoreWindow(window_);
             else if (index == 1) SDL_MaximizeWindow(window_);
-            else {
-                SDL_Event quit{};
-                quit.type = SDL_EVENT_QUIT;
-                SDL_PushEvent(&quit);
-            }
+            else request_exit();
         }
         const bool closing = index == 2;
         if (hovered || held)
@@ -821,9 +872,9 @@ void View::sidebar(const UpdateView& update) {
 
     const bool free = !session_.busy() && !session_.game_running();
     const bool dialog_open = dialog_is_open();
-    const float utility = 32.0f * scale_;
-    const float bottom = utility * 4.0f + divider_advance + ImGui::GetTextLineHeightWithSpacing() * (waiting ? 2.0f : 1.0f) +
-                         row_spacing * 5.0f;
+    const float utility = (tight ? 27.0f : 32.0f) * scale_;
+    const float bottom = utility * 5.0f + divider_advance + ImGui::GetTextLineHeightWithSpacing() * (waiting ? 2.0f : 1.0f) +
+                         row_spacing * 6.0f;
     const float gap = 8.0f * scale_;
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(gap, ImGui::GetContentRegionAvail().y - bottom));
     const auto small = [&](const char* glyph, const char* label, bool enabled, const char* hint, bool current = false,
@@ -869,6 +920,7 @@ void View::sidebar(const UpdateView& update) {
         screen_ = Screen::about;
         enter_page_ = ImGui::GetIO().NavVisible;
     }
+    if (small(icon::x, "Exit", !dialog_open, "Close the launcher") && !held_off("exit")) request_exit();
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(kFaint));
     ImGui::PushFont(nullptr, kFontSize * 0.8f);
     ImGui::PushStyleColor(ImGuiCol_TextLink, rgb(kFaint));
@@ -893,6 +945,14 @@ void View::sidebar(const UpdateView& update) {
     if (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible) focus_sidebar_ = true;
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor();
+}
+
+void View::focus_startup_action(bool enabled) {
+    if (!startup_focus_pending_ || !enabled || !(ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad) ||
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) || ImGui::IsAnyItemActive()) return;
+    ImGui::SetKeyboardFocusHere();
+    ImGui::SetNavCursorVisible(true);
+    startup_focus_pending_ = false;
 }
 
 bool View::home(const UpdateView& update) {
@@ -1029,15 +1089,22 @@ void View::banner(float height, bool dialog_open) {
         if (ImGui::Button("Cancel")) session_.cancel();
     } else {
         ImGui::SetCursorScreenPos(play_at);
+        focus_startup_action(playable && !dialog_open);
         ImGui::BeginDisabled(!playable || dialog_open);
-        const bool pressed = control("play", play_size);
-        const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, 0u);
+        const bool pressed = control("play", play_size) ||
+                             (ImGui::IsItemFocused() && !dialog_open && !pad_blocked() &&
+                              ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false));
+        ImGui::PopStyleColor();
+        const bool focused = show_play_focus_ && ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+        const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride), held = ImGui::IsItemActive();
         const float press = eased(ImGui::GetItemID(), held && playable ? 1.0f : 0.0f, 0.1f);
         if (playable) hand_when_hovered();
         ImGui::EndDisabled();
         tooltip(!playable ? (running ? "The game is running" : busy ? "Wait for the task to finish" : "Add your game disc first")
                           : "Enter starts it too");
-        const unsigned fill = !playable ? 0x232b24 : held ? kRedPressed : hovered ? kRedHover : kRed;
+        if (playable && focused) play_glow(draw, play_at, play_at + play_size, scale_);
+        const unsigned fill = !playable ? 0x232b24 : held ? kRedPressed : (hovered || focused) ? kRedHover : kRed;
         const ImU32 ink = colour(playable ? 0xffffff : 0x66736a);
         // A press sinks the button by 3 percent, so it answers before the game window comes.
         const float sink = 1.0f - 0.03f * press;
@@ -1056,7 +1123,6 @@ void View::banner(float height, bool dialog_open) {
             draw->AddText(heavy_, letters, ImVec2(x, y), ink, &letter, &letter + 1);
             x += heavy_->CalcTextSizeA(letters, FLT_MAX, 0.0f, &letter, &letter + 1).x + spacing;
         }
-        focus_ring(ImGui::GetItemID(), play_at, play_at + play_size, 10.0f * scale_);
         if (media_busy) tooltip(media.phase == movies::DownloadPhase::downloading ? "Pause the HD movie download to play" :
                                 "Wait for the HD movie pack operation to finish");
         if (pressed && playable && !held_off("play")) session_.play();
@@ -1077,7 +1143,24 @@ void View::banner(float height, bool dialog_open) {
     ImGui::EndDisabled();
     tooltip("Play options");
     ImGui::SetNextWindowPos(menu_end + ImVec2(0, 4.0f * scale_), ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
+    bool show_steam = false;
     if (ImGui::BeginPopup("Play options")) {
+        if (ImGui::IsWindowAppearing()) {
+            steam_profiles_.clear();
+            steam_message_.clear();
+            try {
+                steam_profiles_ = steam::profiles();
+            } catch (const std::exception& e) { steam_message_ = e.what(); }
+            steam_profile_ = steam_profiles_.size() == 1 ? 0 : -1;
+            steam_direct_ = steam_profile_ < 0 || steam_profiles_.front().direct;
+        }
+        const bool installed = std::ranges::any_of(steam_profiles_, [](const auto& p) { return p.installed; });
+        if (steam_button(installed, scale_)) {
+            ImGui::CloseCurrentPopup();
+            show_steam = true;
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
         close_choice();
         const Option& intro = *find_option("disruptor.skip_intro");
         bool skip_intro = session_.settings().shown(intro) != 0;
@@ -1099,6 +1182,8 @@ void View::banner(float height, bool dialog_open) {
         hand_when_hovered();
         ImGui::EndPopup();
     }
+    if (show_steam) ImGui::OpenPopup("Steam shortcut");
+    steam_popup();
     if (busy) {
         const float done = std::clamp(static_cast<float>(session_.progress()) / 100.0f, 0.0f, 1.0f);
         const float inset = rounding;
@@ -1107,6 +1192,54 @@ void View::banner(float height, bool dialog_open) {
     }
     ImGui::SetCursorScreenPos(top);
     ImGui::Dummy(ImVec2(width, height));
+}
+
+void View::steam_popup() {
+    if (!ImGui::IsPopupOpen("Steam shortcut")) return;
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(460.f * scale_, 0.f));
+    if (!ImGui::BeginPopupModal("Steam shortcut", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    if (steam_profiles_.empty() && steam_message_.empty()) {
+        wrapped("No Steam profile found. Sign in to Steam once, then reopen this menu");
+    }
+    if (steam_profiles_.size() > 1 && ImGui::BeginCombo("Account", steam_profile_ < 0 ? "Choose an account" :
+                                                       steam_profiles_[steam_profile_].label.c_str())) {
+        for (int i = 0; i < static_cast<int>(steam_profiles_.size()); ++i) {
+            const auto& profile = steam_profiles_[i];
+            if (ImGui::Selectable(profile.label.c_str(), steam_profile_ == i)) {
+                steam_profile_ = i;
+                steam_direct_ = profile.direct;
+                steam_message_.clear();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (steam_profile_ >= 0) {
+        auto& profile = steam_profiles_[steam_profile_];
+        if (!profile.error.empty()) wrapped(profile.error);
+        else {
+            wrapped("Exit Steam before saving. On Steam Deck, use Desktop Mode");
+            ImGui::Checkbox("Skip launcher when starting from Steam", &steam_direct_);
+            if (profile.installed) muted("Update to use this copy of the game");
+            ImGui::Spacing();
+            const bool update = ImGui::Button(profile.installed ? "Update shortcut" : "Add to Steam");
+            ImGui::SameLine();
+            const bool remove = profile.installed && ImGui::Button("Remove from Steam");
+            if (profile.installed) ImGui::SameLine();
+            if ((update || remove) && !held_off("steam")) {
+                try {
+                    steam::save(profile, steam::launcher(), session_.data(), steam_direct_, remove);
+                    profile.installed = !remove;
+                    profile.direct = steam_direct_;
+                    steam_message_ = remove ? "Shortcut removed. Game files and saves are unchanged" :
+                                              "Shortcut saved. Open Steam to play Disruptor Recompiled";
+                } catch (const std::exception& e) { steam_message_ = e.what(); }
+            }
+        }
+    }
+    if (way_out("Close")) ImGui::CloseCurrentPopup();
+    if (!steam_message_.empty()) wrapped(steam_message_);
+    ImGui::EndPopup();
 }
 
 void View::close_choice() {
@@ -1158,6 +1291,7 @@ void View::first_run(bool dialog_open) {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(kRedPressed));
     ImGui::PushStyleColor(ImGuiCol_Border, rgb(kRed));
     ImGui::PushFont(bold_, 0.0f);
+    focus_startup_action(free && !dialog_open);
     if (ImGui::Button(choose.c_str())) pick(Wanted::image);
     ImGui::PopFont();
     ImGui::PopStyleColor(4);

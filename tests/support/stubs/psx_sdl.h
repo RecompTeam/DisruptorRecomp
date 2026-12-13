@@ -74,6 +74,7 @@ const Uint8 *SDL_GetKeyboardState(int *count);
 SDL_WindowFlags SDL_GetWindowFlags(SDL_Window *window);
 bool SDL_GetWindowSize(SDL_Window *window, int *w, int *h);
 bool SDL_HideCursor();
+bool SDL_ShowCursor();
 bool SDL_GetWindowSizeInPixels(SDL_Window *window, int *w, int *h);
 bool SDL_SetWindowTitle(SDL_Window *window, const char *title);
 const char *SDL_GetError();

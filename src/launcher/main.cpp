@@ -104,6 +104,7 @@ Arguments parse(int count, char** values) {
     for (std::size_t i = 0; i < words.size(); ++i) {
         const bool more = i + 1 < words.size();
         const auto option = words[i];
+        if (option == "--steam-shortcut") continue;
         const auto path_argument = [&]() {
             if (!more || words[i + 1].empty() || words[i + 1].starts_with("--"))
                 throw std::runtime_error(std::string(option) + " requires a path");

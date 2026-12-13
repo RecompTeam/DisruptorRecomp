@@ -416,7 +416,7 @@ void placements() {
     const std::pair<std::string_view, int> mouse_look[] = {
         {"disruptor.mouse_aim", 0}, {"disruptor.high_precision_camera", 1}, {"disruptor.invert_horizontal", 1},
         {"disruptor.horizontal_sensitivity", 1}, {"disruptor.vertical_look", 0}, {"disruptor.invert_vertical", 1},
-        {"disruptor.separate_vertical_speed", 1}, {"disruptor.vertical_sensitivity", 1}, {"disruptor.auto_aim", 0},
+        {"disruptor.separate_vertical_speed", 1}, {"disruptor.vertical_sensitivity", 1}, {"disruptor.hide_mouse_cursor", 0}, {"disruptor.auto_aim", 0},
         {"disruptor.crosshair", 0}, {"disruptor.crosshair_shape", 1}, {"disruptor.crosshair_size", 1},
         {"disruptor.crosshair_colour", 1}, {"disruptor.crosshair_opacity", 1}, {"disruptor.impact_indicator", 1},
         {"disruptor.impact_size", 2}, {"disruptor.impact_colour", 2}, {"disruptor.impact_opacity", 2},

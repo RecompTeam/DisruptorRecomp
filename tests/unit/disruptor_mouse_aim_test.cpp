@@ -292,7 +292,13 @@ const Uint8 *SDL_GetKeyboardState(int *count) {
 }
 
 int g_cursor_hidden = 0;
+bool g_system_cursor_visible = true;
+bool SDL_ShowCursor() {
+    g_system_cursor_visible = true;
+    return true;
+}
 bool SDL_HideCursor() {
+    g_system_cursor_visible = false;
     ++g_cursor_hidden;
     return true;
 }
@@ -667,6 +673,21 @@ void test_mouse_waits_for_the_first_gameplay_draw() {
 
 void test_menu_pointer() {
     reset_state();
+    g_menu_pointing = 0;
+    g_system_cursor_visible = true;
+    disruptor_mouse_cursor_set_hidden(0);
+    mouse_aim_frame();
+    expect(!disruptor_mouse_cursor_hidden() && !g_mouse.captured && g_system_cursor_visible,
+           "Automatic starts with the system cursor visible and the mouse free");
+    disruptor_mouse_cursor_set_hidden(1);
+    mouse_aim_frame();
+    expect(disruptor_mouse_cursor_hidden() && !g_mouse.captured && !g_system_cursor_visible,
+           "Always hidden hides a free system pointer outside menus");
+    disruptor_mouse_cursor_set_hidden(0);
+    mouse_aim_frame();
+    expect(!disruptor_mouse_cursor_hidden() && !g_mouse.captured && g_system_cursor_visible,
+           "Automatic restores the free system pointer outside menus");
+    g_cursor_hidden = 0;
     g_mouse.enabled = g_mouse.mouse_aim_enabled = g_mouse.configured = true;
     g_mouse.log = std::tmpfile();
     g_window_flags = SDL_WINDOW_INPUT_FOCUS;
@@ -679,6 +700,10 @@ void test_menu_pointer() {
     expect(g_cursor_hidden == 1, "and hides the system's pointer once, the game draws its own");
     float drawn_x = 0.0f, drawn_y = 0.0f;
     expect(disruptor_mouse_menu_pointer_drawn(&drawn_x, &drawn_y) == 1, "the arrow is drawn while the menu points");
+    disruptor_mouse_cursor_set_hidden(1);
+    mouse_aim_frame();
+    expect(!g_system_cursor_visible && !disruptor_mouse_menu_pointer_drawn(&drawn_x, &drawn_y),
+           "both system and game pointers are hidden after release");
     double x = 0.0, y = 0.0;
     int width = 0, height = 0;
     expect(disruptor_mouse_menu_pointer(&x, &y, &width, &height) == 1 && width == 2560 && height == 1440,
@@ -690,6 +715,8 @@ void test_menu_pointer() {
     g_menu_held = 0u;
     mouse_aim_frame();
     expect(g_pad_buttons == 0xFFFFu && g_menu_left == 1 && g_menu_right == 0, "a left click the menu gives nothing for presses nothing");
+    disruptor_mouse_cursor_set_hidden(0);
+    expect(disruptor_mouse_menu_pointer_drawn(&drawn_x, &drawn_y) == 1, "automatic mode restores the arrow");
     g_menu_held = kPadCross;
     g_pad_buttons = static_cast<std::uint16_t>(0xFFFFu & ~(kPadUp | kPadTriangle));
     mouse_aim_frame();

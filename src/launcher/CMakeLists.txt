@@ -80,6 +80,7 @@ add_library(disruptor-launcher-model STATIC
     state_stamp.cpp
     launcher_flow.cpp
     launcher_settings.cpp
+    steam_shortcut.cpp
     region_disc.cpp
     report.cpp
     startup_log.cpp

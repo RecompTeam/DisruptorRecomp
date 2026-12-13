@@ -179,6 +179,7 @@ bool psx_game_settings_loaded(const PSXRecompV4::UserSettings &settings) {
     disruptor_diagnostics_configure(settings.has_detailed_logging && settings.detailed_logging);
     disruptor::sky_grower::configure(settings.enhanced_skyboxes);
     disruptor_camera_projection_set(disruptor::settings::camera_projection_for(settings, disruptor::settings::camera_replay_override()));
+    disruptor_mouse_cursor_set_hidden(settings.hide_mouse_cursor);
     disruptor_mouse_wheel_switching_set_enabled(settings.mouse_wheel_switching);
     disruptor::impact_indicator::set_enabled(settings.impact_indicator);
     disruptor::movies::enable(settings.has_hd_movies && settings.hd_movies);

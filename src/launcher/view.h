@@ -5,6 +5,7 @@
 #include "guide.h"
 #include "release_notes.h"
 #include "session.h"
+#include "steam_shortcut.h"
 #include "updater.h"
 
 #include "game/settings/pad_family.h"
@@ -110,6 +111,8 @@ private:
     // The choice to close the launcher once the game shows, its lower right corner at `right` and `bottom`.
     void close_choice();
     void first_run(bool dialog_open);
+    void focus_startup_action(bool enabled);
+    void steam_popup();
     void disc_panel(bool dialog_open);
     float disclosure_button(const char* title, bool& open, float height);
     // The last task's line between `left` and `right`. False, with nothing drawn, when it has no room there.
@@ -285,6 +288,12 @@ private:
     std::optional<Replacing> replacing_;
     bool replace_asked_ = false;
     bool slider_focused_ = false;  // this frame's keyboard or gamepad cursor is on a slider
+    bool startup_focus_pending_ = true;
+    bool show_play_focus_ = false;
+    std::vector<steam::Profile> steam_profiles_;
+    int steam_profile_ = -1;
+    bool steam_direct_ = true;
+    std::string steam_message_;
     bool focus_sidebar_ = false;   // the side bar's entry of the page shown takes the cursor at its next frame
     bool enter_page_ = false;      // the page's first control takes the cursor: its side bar entry was pressed by key or button
     bool enter_rows_ = false;      // the card's first control takes it: Down was pressed on a tab of Controls

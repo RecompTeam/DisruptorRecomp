@@ -361,6 +361,7 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
         set_modern_controls_live(settings.modern_controls);
     disruptor_selection_wheels_set_enabled(settings.has_selection_wheels && settings.selection_wheels);
     disruptor_number_keys_set_enabled(settings.has_number_keys && settings.number_keys);
+    disruptor_mouse_cursor_set_hidden(settings.hide_mouse_cursor);
     disruptor_mouse_wheel_switching_set_enabled(settings.mouse_wheel_switching);
     disruptor_psionic_keys_use_set_enabled(stored(settings, *find_option("disruptor.psionic_keys_use")) != 0);
     disruptor_smooth_movies_set_enabled(stored(settings, *find_option("disruptor.movie_filter")) != 0);
@@ -488,6 +489,7 @@ void apply_pending_preferences() {
         disruptor_selection_wheels_set_enabled(pending.selection_wheels);
     if (changed("disruptor.number_keys"))
         disruptor_number_keys_set_enabled(pending.number_keys);
+    if (changed("disruptor.hide_mouse_cursor")) disruptor_mouse_cursor_set_hidden(pending.hide_mouse_cursor);
     if (changed("disruptor.mouse_wheel_switching"))
         disruptor_mouse_wheel_switching_set_enabled(pending.mouse_wheel_switching);
     if (changed("disruptor.psionic_keys_use"))

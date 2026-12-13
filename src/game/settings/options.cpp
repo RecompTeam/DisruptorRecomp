@@ -129,6 +129,7 @@ constexpr const char* schemes[] = {"Classic", "Modern"};
 constexpr const char* antialiasing_levels[] = {"Off", "2x MSAA", "4x MSAA", "8x MSAA", "2x SSAA", "4x SSAA", "8x SSAA"};
 constexpr const char* texture_filters[] = {"Nearest (original)", "Bilinear", "Trilinear", "Anisotropic 2x",
                                            "Anisotropic 4x", "Anisotropic 8x", "Anisotropic 16x", "xBR"};
+constexpr const char* cursor_modes[] = {"Automatic", "Always hidden"};
 constexpr const char* skyboxes[] = {"Original", "Enhanced"};
 constexpr const char* camera_projections[] = {"Legacy", "Perspective", "Panini"};
 constexpr const char* draw_distances[] = {"Original", "1.25x", "1.5x", "2x"};
@@ -351,6 +352,10 @@ constexpr Option option_list[] = {
         "A key puts a weapon or a psionic you own in hand\n"
         "Weapons: 1 to 9 and 0 at first, on the keypad too\n"
         "Powers: no keys at first"),
+    choice("disruptor.hide_mouse_cursor", "Mouse cursor", 0,
+           "Hide the pointer throughout the game, including menus", cursor_modes,
+           saved<&Settings::has_hide_mouse_cursor>, read<&Settings::hide_mouse_cursor>,
+           write<&Settings::has_hide_mouse_cursor, &Settings::hide_mouse_cursor>),
     toggle<&Settings::has_mouse_wheel_switching, &Settings::mouse_wheel_switching>(
         "disruptor.mouse_wheel_switching", "Mouse wheel switching", 1,
         "Scroll for weapons, hold Shift for psionics"),

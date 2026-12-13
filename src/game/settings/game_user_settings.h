@@ -36,6 +36,7 @@ struct SkyLightOffset {
 struct GameUserSettings {
     std::array<int, 2> settings_menu_size{};
     bool has_mouse_aim = false; bool mouse_aim = false;
+    bool has_hide_mouse_cursor = false; bool hide_mouse_cursor = false;
     bool has_mouse_wheel_switching = false; bool mouse_wheel_switching = true;
     bool has_modern_controls = false; bool modern_controls = false;
     bool has_selection_wheels = false; bool selection_wheels = false;

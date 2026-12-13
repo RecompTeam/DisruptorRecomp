@@ -542,6 +542,7 @@ int impact_colour() { return g_impact_style.colour; }
 int impact_opacity() { return g_impact_style.opacity; }
 
 void draw_arrow_at(float x, float y, int width, int height) {
+    if (disruptor_mouse_cursor_hidden()) return;
     namespace pointer = disruptor::menu_pointer;
     int numerator = 4, denominator = 3;
     psx_host_video_get_display_aspect(&numerator, &denominator);
@@ -679,6 +680,7 @@ void render_gl(void *, int width, int height) {
     draw_pause_row_behind_menu(width, height);
     if (g_menu.options_hint) draw_options_hint();
     else draw_menu();
+    if (disruptor_mouse_cursor_hidden()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
     draw_achievements_overlay(width, height);
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());

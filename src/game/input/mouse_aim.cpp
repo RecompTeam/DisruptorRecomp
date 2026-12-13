@@ -220,7 +220,7 @@ bool scroll_requested() {
            g_mouse.pending_weapon.scroll || g_mouse.pending_psionic.scroll;
 }
 /* Read by the frame's drawing on another thread: whether the main menu's arrow shows and the pixels of a point. */
-std::atomic<bool> g_menu_pointer_shown{false};
+std::atomic<bool> g_menu_pointer_shown{false}, g_hide_mouse_cursor{false};
 std::atomic<float> g_pixel_scale_x{1.0f}, g_pixel_scale_y{1.0f};
 
 std::string trim_copy(const std::string& value) {
@@ -882,8 +882,13 @@ bool menu_pointer_frame() {
     const uint32_t buttons = get_mouse_buttons();
     if (pointing && g_mouse.captured) set_capture(false, "menu-pointer");
 #if defined(PSX_SDL3)
+    const bool hidden = disruptor_mouse_cursor_hidden();
     /* The game's own arrow stands in for the system's: one pointer, drawn as the menu's letters are. */
-    if (pointing && !g_menu_pointer_shown.load(std::memory_order_relaxed)) SDL_HideCursor();
+    static bool forced_hidden = false;
+    if ((pointing && !g_menu_pointer_shown.load(std::memory_order_relaxed)) ||
+        (hidden && !forced_hidden && sdl_window)) SDL_HideCursor();
+    if (!hidden && forced_hidden && !pointing && !g_mouse.captured) SDL_ShowCursor();
+    forced_hidden = hidden && sdl_window;
 #endif
     g_menu_pointer_shown.store(pointing, std::memory_order_relaxed);
     int key_total = 0;
@@ -1222,6 +1227,14 @@ void refresh_live_control_state(const char *event) {
 
 }  // namespace
 
+extern "C" int disruptor_mouse_cursor_hidden(void) {
+    return g_hide_mouse_cursor.load(std::memory_order_relaxed);
+}
+
+extern "C" void disruptor_mouse_cursor_set_hidden(int hidden) {
+    g_hide_mouse_cursor.store(hidden != 0, std::memory_order_relaxed);
+}
+
 extern "C" int disruptor_mouse_menu_pointer(double *x, double *y, int *width, int *height) {
 #if defined(PSX_SDL3)
     if (!sdl_window || g_mouse.captured || (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) == 0) return 0;
@@ -1250,7 +1263,7 @@ extern "C" int disruptor_mouse_menu_pointer(double *x, double *y, int *width, in
 
 extern "C" int disruptor_mouse_menu_pointer_drawn(float *x, float *y) {
 #if defined(PSX_SDL3)
-    if (!g_menu_pointer_shown.load(std::memory_order_relaxed)) return 0;
+    if (disruptor_mouse_cursor_hidden() || !g_menu_pointer_shown.load(std::memory_order_relaxed)) return 0;
     float at_x = 0.0f, at_y = 0.0f;
     SDL_GetMouseState(&at_x, &at_y);
     *x = at_x * g_pixel_scale_x.load(std::memory_order_relaxed);

@@ -168,6 +168,13 @@ void draw_controls_tab() {
     ImGui::Unindent();
     ImGui::Unindent();
 
+    int cursor = disruptor_mouse_cursor_hidden();
+    ImGui::SetNextItemWidth(220.0f);
+    if (option_list("disruptor.hide_mouse_cursor", &cursor)) {
+        disruptor_mouse_cursor_set_hidden(cursor);
+        mark("disruptor.hide_mouse_cursor", cursor);
+    }
+
     ImGui::SeparatorText("Weapons and psionics");
     bool wheel_switching = disruptor_mouse_wheel_switching_enabled() != 0;
     if (option_toggle("disruptor.mouse_wheel_switching", &wheel_switching)) {
