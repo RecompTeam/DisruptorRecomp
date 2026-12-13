@@ -69,6 +69,8 @@ constexpr float kRowWidth = 860.0f, kRowsPadding = 18.0f;
 
 enum Resource { regular_font = 3, semibold_font = 4, extrabold_font = 5, icon_font = 6, players_guide = 8, changelog = 9 };
 
+constexpr Page sidebar_pages[] = {Page::display, Page::enhancements, Page::controls, Page::movies, Page::audio,
+                                  Page::experimental, Page::achievements, Page::troubleshooting};
 constexpr const char* page_icons[] = {icon::monitor, icon::sparkles, icon::gamepad_2, icon::disc_3, icon::volume_2,
                                       icon::flask_conical, icon::wrench, icon::trophy};
 constexpr std::array<SDL_DialogFileFilter, 4> image_filters = {{
@@ -698,9 +700,8 @@ bool View::draw() {
 }
 
 void View::step_page(int step) {
-    std::vector<std::pair<Screen, int>> order{{Screen::home, 0}, {Screen::settings, static_cast<int>(Page::achievements)}};
-    for (int page = 0; page < static_cast<int>(page_labels().size()); ++page)
-        if (page != static_cast<int>(Page::achievements)) order.emplace_back(Screen::settings, page);
+    std::vector<std::pair<Screen, int>> order{{Screen::home, 0}};
+    for (const Page page : sidebar_pages) order.emplace_back(Screen::settings, static_cast<int>(page));
     order.emplace_back(Screen::help, 0);
     order.emplace_back(Screen::about, 0);
     const auto here = std::ranges::find_if(order, [&](const std::pair<Screen, int>& entry) {
@@ -845,28 +846,16 @@ void View::sidebar(const UpdateView& update) {
     };
     if (item(icon::play, "Play", screen_ == Screen::home)) screen_ = Screen::home;
     rule();
-    const int achievements = static_cast<int>(Page::achievements);
-    if (item(icon::trophy, "Achievements", screen_ == Screen::settings && page_ == achievements)) {
-        screen_ = Screen::settings;
-        page_ = achievements;
-    }
-    rule();
-    int index = 0;
-    for (const wchar_t* label : page_labels()) {
-        if (index == achievements) {
-            ++index;
-            continue;
-        }
-        if (index == static_cast<int>(Page::experimental) || index == static_cast<int>(Page::troubleshooting)) rule();
-        const std::string text = text_of(label);
+    for (const Page page : sidebar_pages) {
+        const int index = static_cast<int>(page);
+        if (page == Page::experimental || page == Page::troubleshooting) rule();
+        const std::string text = text_of(page_labels()[index]);
         ImGui::PushID(index);
-        if (item(page_icons[std::min<std::size_t>(static_cast<std::size_t>(index), std::size(page_icons) - 1)], text.c_str(),
-                 screen_ == Screen::settings && page_ == index, nullptr, true)) {
+        if (item(page_icons[index], text.c_str(), screen_ == Screen::settings && page_ == index, nullptr, true)) {
             screen_ = Screen::settings;
             page_ = index;
         }
         ImGui::PopID();
-        ++index;
     }
     const bool waiting = update.state == UpdateState::available || update.state == UpdateState::ready;
 

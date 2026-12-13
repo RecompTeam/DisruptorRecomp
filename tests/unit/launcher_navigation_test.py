@@ -164,12 +164,16 @@ def check(launcher: Path, folder: Path) -> None:
         "the fixed maximum of 320 FPS remains selectable",
     )
 
-    # From Enhancements down the side bar: Controls, Movies, Audio, Experimental, Troubleshooting, Saves folder, Bring saves, Help.
+    # From Enhancements down the side bar: Controls, Movies, Audio, Experimental, Achievements, Troubleshooting, Saves folder, Bring saves, Help.
     right = drive(
-        launcher, folder, "right", "Tab Escape Down Down Down Down Down Down Down Down Right Escape Down Right", page=1
+        launcher,
+        folder,
+        "right",
+        "Tab Escape Down Down Down Down Down Down Down Down Down Right Escape Down Right",
+        page=1,
     )
-    require(right[10].view.startswith("help") and not right[10].in_sidebar, "Right on Help opens it and goes into it")
-    require(right[13].view.startswith("about") and not right[13].in_sidebar, "Right on About opens it and goes into it")
+    require(right[11].view.startswith("help") and not right[11].in_sidebar, "Right on Help opens it and goes into it")
+    require(right[14].view.startswith("about") and not right[14].in_sidebar, "Right on About opens it and goes into it")
 
     # The settings column stands in the middle of the page: the wheel over its margin scrolls the card as the card does.
     wheel = drive(launcher, folder, "wheel", "Wheel:255,400,-1 Wheel:700,400,-1", page=1)
@@ -216,7 +220,11 @@ def check(launcher: Path, folder: Path) -> None:
             f"Down on the Controls page's tab {tab} goes into its card, not to the side bar",
         )
 
-    # From Enhancements: a release's Experimental page has no controls to go into.
+    pages = drive(launcher, folder, "page-order", "Pad:RB Pad:RB Pad:LB", page=5, pad=True)
+    require(
+        all(f"page {page}" in step.view for step, page in zip(pages, (7, 6, 7), strict=True)),
+        "Bumpers follow Experimental, Achievements and Troubleshooting in both directions",
+    )
     pad = drive(launcher, folder, "pad", "Pad:Down Pad:B Pad:Down Pad:A Pad:RB", page=1, pad=True)
     require(pad[0].in_rows, "the D-pad reaches the page's controls")
     require(pad[1].in_sidebar, "B takes the cursor back to the side bar")
