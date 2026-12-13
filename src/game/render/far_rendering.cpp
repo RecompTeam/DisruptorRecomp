@@ -705,6 +705,20 @@ void repair_io_railing(CPUState *cpu, uint32_t mesh, const disruptor::Guest &gue
 void repair_sector_mesh(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
     if ((mesh & 3u) || !valid_main_ram_pointer(mesh, 3u)) return;
     const uint32_t header = cpu->read_word(mesh);
+    // Both rooms draw the floor behind the crate. Match the shared corner to its shaded neighbours.
+    if ((header == 0x2C1Bu || header == 0xB825u) && guest.byte(0x80071354u) == 3u &&
+        guest.byte(0x80071518u) == 3u && !comparator_active() && !psx_netplay_active()) {
+        if (header == 0x2C1Bu && valid_main_ram_pointer(mesh, 0x6B3u) &&
+            guest.word(mesh + 0xB4u) == 0x0280B35Cu && guest.word(mesh + 0x6ACu) == 0x2689C370u) {
+            repair_mesh_words(cpu, mesh, std::array{
+                MeshWordRepair{0x40u, 0x5C5C5C5Cu, 0x5C5C5C29u}, MeshWordRepair{0x194u, 0x295C295Cu, 0x2929295Cu}});
+        } else if (header == 0xB825u && valid_main_ram_pointer(mesh, 0x41Fu) &&
+                   guest.word(mesh + 0xA4u) == 0x0380F370u && guest.word(mesh + 0x418u) == 0x1505235Cu) {
+            repair_mesh_words(cpu, mesh, std::array{
+                MeshWordRepair{0x14u, 0x5C5C5C5Cu, 0x5C295C5Cu}, MeshWordRepair{0x174u, 0x29295C5Cu, 0x29295C29u}});
+        }
+        return;
+    }
     if (header == kTrainingAlcoveMesh || header == kTrainingOppositeAlcoveMesh) {
         if (!comparator_active() && !psx_netplay_active()) repair_training_alcove(cpu, mesh, guest, header);
         return;
