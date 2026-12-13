@@ -20,6 +20,7 @@ static void color_reset(void) {
     memset(s_color_scene, 0, sizeof s_color_scene);
     s_color_presented = s_color_saved = s_color_pending = 0;
     s_color_valid = 0;
+    s_menu_source = MENU_UNKNOWN;
 }
 static void color_shutdown(void) {
     color_reset();
@@ -122,6 +123,30 @@ failed:
 static int color_available(void) {
     return s_color_valid >= 2 || (s_color_valid && s_color_pending && s_color_saved != s_color_pending);
 }
+static uint64_t s_menu_serial;
+static void menu_native(int source, int surface, int x, int y, int width, int height, int pin) {
+    const int changed_inside_frame = s_color_pending == s_menu_serial &&
+        (s_color_surface != surface || s_menu_x != x || s_color_top != y);
+    if (changed_inside_frame || source != s_menu_source || width != s_menu_width ||
+        height != s_color_height || pin != s_menu_pin) {
+        s_color_valid = 0;
+        s_color_saved = 0;
+    }
+    s_menu_source = source;
+    s_menu_x = x;
+    s_menu_width = width;
+    s_menu_pin = pin;
+    s_color_surface = surface;
+    s_color_top = y;
+    s_color_height = height;
+    if (s_color_pending != s_menu_serial) {
+        s_color_pending = s_menu_serial;
+        s_vk_previous_cycle = s_color_valid ? s_color_images[s_color_current].cycle : 0;
+        s_vk_current_cycle = s_vk_cycle;
+        ++s_base_count;
+    }
+}
+
 static int color_native(int surface, int top, int height) {
     if ((unsigned)surface >= VK_WIDE_GAME_SURF || top < 0 || height <= 0 || top + height > VRAM_H)
         return 0;
@@ -156,13 +181,21 @@ static int color_present(VkCommandBuffer cb, VkImage swap, uint32_t index, uint3
         img_to(cb, prior->image, &prior->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         img_to(cb, to->image, &to->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         VkOffset3D dst[2];
-        letterbox((int)s_sc_extent.width, (int)s_sc_extent.height, s_aspect_num, s_aspect_den, dst);
+        const int pin = surface < 0 && s_menu_pin;
+        letterbox((int)s_sc_extent.width, (int)s_sc_extent.height, pin ? 4 : s_aspect_num, pin ? 3 : s_aspect_den, dst);
         s_pp_override = to->framebuffer;
-        img_to(cb, s_wide_img[surface], &s_wide_layout[surface], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        int good = ambient_present(cb, index, frame, surface, top, height, linear, dst) ||
-                   pp_draw(cb, index, frame, s_wide_view[surface], linear, dst, 0, (float)top / VRAM_H, 1,
-                           (float)(top + height) / VRAM_H);
-        img_to(cb, s_wide_img[surface], &s_wide_layout[surface], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        int good;
+        if (surface < 0) {
+            vram_to(cb,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            good = pp_draw(cb,index,frame,s_vram_view,linear,dst,s_menu_x/(float)VRAM_W,top/(float)VRAM_H,
+                           (s_menu_x+s_menu_width)/(float)VRAM_W,(top+height)/(float)VRAM_H);
+            vram_to(cb,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        } else {
+            img_to(cb, s_wide_img[surface], &s_wide_layout[surface], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            good = ambient_present(cb,index,frame,surface,top,height,linear,dst) ||
+                   pp_draw(cb,index,frame,s_wide_view[surface],linear,dst,0,top/(float)VRAM_H,1,(top+height)/(float)VRAM_H);
+            img_to(cb, s_wide_img[surface], &s_wide_layout[surface], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        }
         s_pp_override = VK_NULL_HANDLE;
         timing_end(cb,endpoint);
         if (!good)
@@ -195,7 +228,7 @@ static int color_present(VkCommandBuffer cb, VkImage swap, uint32_t index, uint3
     const struct {
         float alpha;
         int mode;
-    } params = {alpha, s_between_mode};
+    } params = {alpha, s_menu_frame ? 1 : s_between_mode};
     effect_triangle(cb, s_color_pipeline, s_color_layout, s_color_images[s_color_current].set, &params, sizeof params,
                     pass.renderArea);
     p_vkCmdEndRenderPass(cb);

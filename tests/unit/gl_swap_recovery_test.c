@@ -18,7 +18,8 @@ static unsigned swap_calls, swap_receipts;
 static int watch_driver_swaps(void) { return driver; }
 static uint64_t SDL_GetPerformanceCounter(void) { return ticks; }
 static uint64_t SDL_GetPerformanceFrequency(void) { return 1000; }
-static void SDL_GL_SwapWindow(SDL_Window *window) { (void)window; ++swap_calls; ticks += swap_duration; }
+static bool SDL_GL_SwapWindow(SDL_Window *window) { (void)window; ++swap_calls; ticks += swap_duration; return true; }
+void psx_video_telemetry_present(int result) { (void)result; }
 static void ddgi_probe_note_swap(void) { ++swap_receipts; }
 static const char *SDL_GetError(void) { return "test refusal"; }
 static void glcap_forget(void) { ++invalidations; }

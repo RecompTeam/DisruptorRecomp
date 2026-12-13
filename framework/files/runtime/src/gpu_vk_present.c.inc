@@ -69,6 +69,8 @@ static int present_worker(void *arg) {
         const VkResult result = s_presenter.deadline && start >= s_presenter.deadline
             ? VK_NOT_READY : p_vkQueuePresentKHR(s_queue,&info);
         const uint32_t elapsed = perf_elapsed_us(start);
+        if (result != VK_NOT_READY)
+            psx_video_telemetry_present(result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR);
         SDL_LockMutex(s_presenter.mutex);
         s_presenter.result = result;
         s_presenter.elapsed = elapsed;
@@ -97,7 +99,6 @@ static int present_retire(int wait) {
         present_accepted(s_presenter.capture,s_presenter.epoch,s_presenter.extra,s_presenter.color);
     if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
         s_present_pending[s_presenter.image] = 1;
-    psx_video_telemetry_present(result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR);
     s_perf_cur.present_us += s_presenter.elapsed;
     if (result == VK_ERROR_OUT_OF_DATE_KHR) s_swapchain_stale = 1;
     else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) vk_failed("queue presentation",result);

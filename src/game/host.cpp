@@ -385,6 +385,14 @@ int psx_game_fast_boot_forced(void) {
     return forced && forced[0] && forced[0] != '0';
 }
 
+int psx_game_menu_active(void) {
+    if (!psx_mod_game_started()) return 0;
+    if (psx_mod_read_byte(0x800715FCu) == 0x18u) return 1;
+    // Recorded pause transitions can reference the world frame on the other side of the pause.
+    return psx_mod_read_byte(disruptor::menu_rows::kPauseState) == disruptor::menu_rows::kPaused &&
+           !disruptor_capsule_replaying_as_shown();
+}
+
 int psx_game_native_frame_cadence(void) {
     return !disruptor_capsule_replaying_as_shown() && disruptor_frame_rate_native_ready();
 }

@@ -128,7 +128,12 @@ static int gl_window_swap_timed_checked(GlSwapClock *clock, uint64_t *finished, 
     /* Driver restores and diagnostic preparation can block; the final measured timestamp decides the swap. */
     const uint64_t start = observe || elapsed || expires || submitted ? SDL_GetPerformanceCounter() : 0;
     if (expires && start >= expires) return 0;
+#ifdef PSX_SDL3
+    psx_video_telemetry_present(SDL_GL_SwapWindow(s_win) ? 1 : 0);
+#else
     SDL_GL_SwapWindow(s_win);
+    psx_video_telemetry_present(-1);
+#endif
     ddgi_probe_note_swap();
     if (!finished && !observe && !elapsed) {
         if (submitted) *submitted = start;

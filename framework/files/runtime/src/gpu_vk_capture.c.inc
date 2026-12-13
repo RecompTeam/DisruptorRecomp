@@ -50,7 +50,8 @@ static void vk_capture_record(VkCaptureReadback *readback, VkCommandBuffer cb, V
     VkBufferImageCopy copy = {0};
     copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     copy.imageSubresource.layerCount = 1;
-    copy.imageExtent = (VkExtent3D){s_sc_extent.width, s_sc_extent.height, 1};
+    copy.imageOffset.y = hidden_rows();
+    copy.imageExtent = (VkExtent3D){s_sc_extent.width, s_sc_extent.height - copy.imageOffset.y, 1};
     p_vkCmdCopyImageToBuffer(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
     readback_to_host(cb, buffer);
 }
@@ -91,7 +92,7 @@ static uint8_t *vk_capture_rgb(const void *pixels,int w,int h,VkFormat screen,in
 #ifdef PSX_VK_SHOWN_CAPTURE
 static int vk_capture_write(const void *pixels) {
     int w,h;
-    uint8_t *rgb=vk_capture_rgb(pixels,(int)s_sc_extent.width,(int)s_sc_extent.height,s_sc_format,s_capture_width,&w,&h);
+    uint8_t *rgb=vk_capture_rgb(pixels,(int)s_sc_extent.width,(int)s_sc_extent.height-hidden_rows(),s_sc_format,s_capture_width,&w,&h);
     if(!rgb)return 0;
     char path[544];snprintf(path,sizeof path,"%s/shown_%04d.ppm",s_capture_folder,s_capture_index);
     FILE *f=fopen(path,"wb");

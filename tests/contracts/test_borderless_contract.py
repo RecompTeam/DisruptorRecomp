@@ -25,21 +25,24 @@ keep = host[
     )
 ]
 require(
-    "#if defined(_WIN32) && defined(PSX_SDL3)\n/* Keeps a borderless OpenGL window" in host
-    and "    int hidden = 0;\n    if (sdl_window && g_video_renderer == 1 && s_window_fullscreen.mode == 1) {\n" in keep
+    "#if defined(_WIN32) && defined(PSX_SDL3)\n/* Keeps a borderless GPU window" in host
+    and "    if (sdl_window && (g_video_renderer == 1 || g_video_renderer == 2) && s_window_fullscreen.mode == 1) {\n"
+    in keep
     and "GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &info) && GetWindowRect(handle, &now)"
     in keep
     and "            if (psx_borderless_wanted(window, screen, &wanted) &&\n"
     "                SetWindowPos(handle, nullptr, wanted.left, wanted.top, wanted.right - wanted.left, wanted.bottom - wanted.top,\n"
     "                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {\n                window = wanted;\n"
     in keep,
-    "only a borderless window of the OpenGL renderer is moved, to where the rule says, and by nothing but its place and size",
+    "only a borderless OpenGL or Vulkan window is moved, to where the rule says, and by nothing but its place and size",
 )
 require(
     "            SDL_GetWindowSizeInPixels(sdl_window, &pixels_wide, &pixels_high);\n"
     "            hidden = psx_borderless_hidden_rows(window, screen, pixels_high);\n"
     in keep
-    and keep.rstrip().endswith("    gl_renderer_set_hidden_rows(hidden);\n}\n#else")
+    and "vk_renderer_set_hidden_rows(hidden, pixels_high);" in keep
+    and "gl_renderer_set_hidden_rows(hidden);" in keep
+    and "if (g_video_renderer == 2) psx_borderless_keep_windowed();" in host
     and "static void sdl_vblank_present(void) {\n    psx_pad_edits_clear(&s_pad_edits);\n    psx_borderless_keep_windowed();\n"
     in host
     and "SDL_SetWindowSize(sdl_window, g_video_res_w, g_video_res_h);\n"

@@ -1,7 +1,7 @@
 #ifndef PSXRECOMP_HOST_BORDERLESS_H
 #define PSXRECOMP_HOST_BORDERLESS_H
 
-/* A borderless OpenGL window that covers its screen exactly is taken by the driver for exclusive fullscreen, and Alt+Tab then behaves as it does there. */
+/* A borderless GPU window that covers its screen exactly is taken by the driver for exclusive fullscreen, and Alt+Tab then behaves as it does there. */
 /* Measured on Windows 11 with the window in front: the shell reports "running D3D full screen" for it, and a plain full-screen window once it is one row taller. */
 
 typedef struct PsxHostRect {

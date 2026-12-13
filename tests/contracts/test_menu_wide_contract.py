@@ -190,10 +190,14 @@ require(
     "the kept logo is drawn once both halves of one frame's backdrop are, squashed on a wide frame and in its old place on any other",
 )
 require(
-    "const bool content_suspended = fmv_frame || mdec_recently_active(2) || gpu_ws_displayed_menu() != 0;" in host
+    "const bool content_suspended = di.depth24 || mdec_recently_active(2) || (!menu && (fmv_frame || menu_screen));"
+    in host
+    and "if (menu_frame()) {" in host
+    and "(pin ? PSX_VK_PACE_MENU_43 : PSX_VK_PACE_MENU);" in host
+    and "menu_blend ? PSX_HOST_FRAME_INTERPOLATION_MOTION_ADAPTIVE : g_frame_interpolation_blend" in host
     and "gl_renderer_set_interpolation_suspended(content_suspended || native_cadence);" in host
     and "int  gpu_ws_displayed_menu(void);" in read("psxrecomp/runtime/include/gpu.h"),
-    "nothing is put in between the frames of a front-end screen",
+    "the front end uses the requested display rate while movies keep their original cadence",
 )
 require(
     "+runtime/include/gpu_ws_menu.h" in read("framework/FILES.txt").splitlines()

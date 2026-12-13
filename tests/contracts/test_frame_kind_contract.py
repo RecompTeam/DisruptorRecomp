@@ -299,16 +299,17 @@ require(
     "the present must be able to ask whether the frame on display is a flat one that is not the front end's",
 )
 require(
-    "        bool wide_present = (!fmv_frame && !di.depth24 && g_ws_engaged &&\n"
-    "                             gr_wide_supported() && !gpu_ws_displayed_flat() &&\n"
-    "                             (ws_native_wide_active() || corrected_present));\n"
-    in runtime
+    "return !native && g_ws_engaged && gr_wide_supported() && !gpu_ws_displayed_flat() &&" in runtime
+    and "(ws_native_wide_active() || gpu_geometry_correction_enabled());" in runtime
+    and "bool wide_present = wide_picture(fmv_frame);" in runtime
+    and "extras = wide_picture(native) ? (pin ? PSX_VK_PACE_MENU_WIDE_43 : PSX_VK_PACE_MENU_WIDE)" in runtime
     and runtime.count("wide_present = true") == 0
-    and "!psx_host_ui_game_input_captured() && !gpu_ws_displayed_flat();" in runtime,
+    and "!psx_host_ui_game_input_captured() && !gpu_ws_displayed_flat()) extras = PSX_VK_PACE_WORLD;" in runtime,
     "a flat frame must be presented from video memory whatever would send it to the mirror: uploads and copies do not reach it",
 )
 require(
-    "        fmv_frame = di.depth24 || !g_ws_engaged || gpu_ws_displayed_native_43() != 0;" in runtime
+    "fmv_frame = di.depth24 || native_picture();" in runtime
+    and "return !g_ws_engaged || gpu_ws_displayed_native_43() != 0;" in runtime
     and runtime.count("gpu_ws_displayed_native_43()") == 1,
     "the present must ask about the frame on display",
 )

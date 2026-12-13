@@ -1,5 +1,5 @@
 diff --git a/runtime\include\gpu_vk_renderer.h b/runtime\include\gpu_vk_renderer.h
-index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..1bff3916edef7e934ac7e1506903c9f6aa05fc24 100644
+index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..0e658c1aae2a9474e1708f935440bf7ba0fe2282 100644
 --- a/runtime\include\gpu_vk_renderer.h
 +++ b/runtime\include\gpu_vk_renderer.h
 @@ -12,6 +12,11 @@
@@ -23,7 +23,7 @@ index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..1bff3916edef7e934ac7e1506903c9f6
  void vk_renderer_present_blank(void);
  
  /* Sync the GPU VRAM image down into the CPU VRAM mirror (screenshots, debug
-@@ -51,6 +56,60 @@
+@@ -51,7 +56,63 @@
  /* Set the present policy: 1=tear-free, 0=IMMEDIATE (lowest latency, may tear),
   * -1=MAILBOX. Tear-free prefers MAILBOX because the frontend already paces
   * frames; unsupported modes fall back to FIFO (always available). */
@@ -36,6 +36,7 @@ index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..1bff3916edef7e934ac7e1506903c9f6
 +int vk_renderer_interpolation_enabled(void);
 +int vk_renderer_records_geometry(void);
 +void vk_renderer_interpolation_stats(uint64_t out[6]);
++enum { PSX_VK_PACE_OFF, PSX_VK_PACE_WORLD, PSX_VK_PACE_MENU, PSX_VK_PACE_MENU_43, PSX_VK_PACE_MENU_WIDE, PSX_VK_PACE_MENU_WIDE_43 };
 +void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle, void (*wait_until)(uint64_t), int allowed,int linear);
 +void vk_renderer_shown_log_begin(uint64_t first,uint64_t period);
 +void vk_renderer_shown_log_end(void);
@@ -82,5 +83,7 @@ index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..1bff3916edef7e934ac7e1506903c9f6
 +int vk_renderer_shown_script(const PsxShownPicture *pictures, int count, uint64_t first, uint64_t period);
 +void vk_renderer_shown_counts(unsigned *shown,unsigned *missed,unsigned *late,unsigned *timeouts,unsigned *left);
  void vk_renderer_set_present_mode(int mode);
++void vk_renderer_set_hidden_rows(int rows, int drawable_height);
  void vk_renderer_set_display_aspect(int num, int den);
  
+ #ifdef __cplusplus

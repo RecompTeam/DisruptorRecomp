@@ -9,7 +9,7 @@ typedef struct {
         left, right, nearest, palette;
 } VkHistoryCommand;
 typedef struct {
-    int active, bad, width, height, top, base_x, world, nc, nt;
+    int active, bad, width, height, top, base_x, world, nc, nt, first_world_command;
     uint16_t clear;
     uint32_t material_tick;
     uint64_t refs[2];
@@ -324,6 +324,7 @@ static void between_clear(int surface, int top, int height, uint16_t color, VkDe
                           const VkSkyParams *sky) {
     if (surface < 0 || surface >= VK_WIDE_GAME_SURF || top < 0 || height < 120 || top + height > VRAM_H)
         return;
+    if (s_menu_frame) return;
     if (s_between_mode != 2) {
         s_color_scene[surface][top >= VRAM_H / 2 || top >= height] = ++s_color_serial;
         return;
@@ -418,7 +419,8 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
                 w = v[21];
                 z = v[23];
                 id = s_tex_vertex_id[base + j];
-                face->world |= v[24] > .5f;
+                /* Panorama tiles share one ray projection. Moving them as world triangles opens seams. */
+                face->world |= !command->retail && v[24] > .5f;
                 if (v[24] > 1.5f) {
                     face->sprite = id ? (int)(uint32_t)id : 1;
                     face->modelled = 0;
@@ -462,8 +464,10 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
         }
         if (face->sprite)
             face->material = gpu_temporal_material_hash(face->material, &face->sprite, sizeof face->sprite);
-        if (face->world)
+        if (face->world) {
+            if (!s->world) s->first_world_command = s->nc - 1;
             ++s->world;
+        }
     }
     s->nt += triangles;
 }
@@ -561,15 +565,34 @@ static int replay_buffer(VkReplayBuffer *b, size_t needed) {
     *b = made;
     return 1;
 }
+/* Signed near-plane corners keep clip coordinates until the GPU clips the whole triangle. */
+static int replay_near(const VkHistoryVertex *vertices, const GpuTemporalTriangle *from,
+                       float alpha, PsxViewPoint placed[3]) {
+    if (s_motion_camera.inliers < GPU_TEMPORAL_CAMERA_MIN_INLIERS) return 0;
+    for (int j = 0; j < 3; ++j) {
+        const float *point = vertices[j].tex.v + 19;
+        const float depth = point[2];
+        double x, y, weight;
+        if (!gpu_temporal_near_share(from,j,&x,&y,&weight) &&
+            (fabsf(depth) < 1.e-6f || !gpu_temporal_camera_project_h(&s_motion_camera,
+                 point[0]/depth,point[1]/depth,depth,&x,&y,&weight))) return 0;
+        const double prior = (1.0 - alpha) * depth;
+        placed[j] = (PsxViewPoint){(float)(prior*x + alpha*point[0]), (float)(prior*y + alpha*point[1]),
+                                   (float)(prior*weight + alpha*depth)};
+        if (!isfinite(placed[j].x + placed[j].y + placed[j].w)) return 0;
+    }
+    return 1;
+}
+
 static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *used, VkRecordedScene *s, float alpha,
-                         int old_layer) {
+                         int old_layer, int begin, int end) {
     const VkHistoryCommand *cmds = s->commands.data;
     const VkHistoryVertex *vertices = s->vertices.data;
     const GpuTemporalTriangle *faces = s->triangles.data;
     const GpuTemporalTriangle *from = old_layer ? s_old_from_buf.data : s_from_buf.data,
                               *to = old_layer ? s_old_to_buf.data : faces;
     const int *gone = s_gone_buf.data;
-    for (int c = 0; c < s->nc; ++c) {
+    for (int c = begin; c < end; ++c) {
         const VkHistoryCommand *cmd = &cmds[c];
         if (old_layer && cmd->semi >= 0)
             continue;
@@ -581,6 +604,9 @@ static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *us
                 continue;
             GpuTemporalTriangle placed;
             const int move = faces[f].world && faces[f].q[0] >= 0.f && faces[f].q[1] >= 0.f && faces[f].q[2] >= 0.f;
+            PsxViewPoint near_points[3];
+            const int near_face = !move && !old_layer && cmd->textured && gpu_temporal_mesh_near(&faces[f]) &&
+                vertices[3*f].tex.v[22] > 1.5f && replay_near(vertices+3*f, &from[f], alpha, near_points);
             if (move)
                 gpu_temporal_lerp(&from[f], &to[f], alpha, &placed);
             if (old_layer && move && !gpu_temporal_mesh_facing(&faces[f], &placed))
@@ -610,10 +636,17 @@ static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *us
                     w = &v->visual_w;
                     z = &v->visual_z;
                 }
-                if (move && *w > 0.0f) {
-                    const float ratio = placed.w[j] != 0.0f                          ? placed.w[j]
-                                        : faces[f].q[j] > 0.0f && placed.q[j] > 0.0f ? faces[f].q[j] / placed.q[j]
-                                                                                     : 1.0f;
+                if (near_face) {
+                    *x = near_points[j].x;
+                    *y = near_points[j].y;
+                    *w = near_points[j].w;
+                    *z = *w - 16.f;
+                } else if (move && *w > 0.0f) {
+                    /* A recovered corner may be welded to the new mesh, whose depth is the reference for its weight. */
+                    const float ratio = old_layer && faces[f].depth[j] > 0.f
+                        ? gpu_temporal_lerp_depth(&to[f], &placed, j) / faces[f].depth[j]
+                        : placed.w[j] != 0.f ? placed.w[j]
+                        : faces[f].q[j] > 0.f && placed.q[j] > 0.f ? faces[f].q[j] / placed.q[j] : 1.f;
                     if (ratio > 0.0001f && isfinite(ratio)) {
                         const float clip_near = *w - *z;
                         *w *= ratio;
@@ -748,7 +781,7 @@ static void replay_sky(VkCommandBuffer cb, const VkRecordedScene *s, const VkRec
 }
 static int show_between(float alpha, int optional, int linear) {
     if (optional && !present_retire(0)) return 0;
-    if (between_recording() && s_between_mode != 2 && alpha > 0 && alpha < 1 && color_available()) {
+    if (between_recording() && !use_geometry() && alpha > 0 && alpha < 1 && color_available()) {
         if (!color_resources())
             return 0;
         flush_work();
@@ -760,10 +793,13 @@ static int show_between(float alpha, int optional, int linear) {
         int shown = color_present(cb, swap, index, frame, s_color_surface, s_color_top, s_color_height, linear, alpha);
         if (shown)
             return shown == 1;
-        (void)compose_wide(cb, swap, index, frame, s_color_surface, s_color_top, s_color_height, linear);
+        if (s_color_surface < 0)
+            compose_vram(cb,swap,index,frame,s_menu_x,s_color_top,s_menu_width,s_color_height,linear,s_menu_pin);
+        else
+            compose_wide(cb,swap,index,frame,s_color_surface,s_color_top,s_color_height,linear);
         return 0;
     }
-    if (!(alpha > 0 && alpha < 1) || !between_recording() || !match_bracket() || s_now_scene.width != s_wide_w)
+    if (!use_geometry() || !(alpha > 0 && alpha < 1) || !between_recording() || !match_bracket() || s_now_scene.width != s_wide_w)
         return 0;
     const int i = wide_surf_for(VK_INTERMEDIATE_BASE);
     if (i < 0)
@@ -799,6 +835,11 @@ static int show_between(float alpha, int optional, int linear) {
         float change = s_weather.replay.motion[0] - previous->motion[0];
         if (change < -.5f) change += 1.f;
         if (fabsf(change) < .1f) s_weather.replay.motion[0] = previous->motion[0] + alpha * change;
+        const float horizon = previous->frame[2] + alpha * (s_weather.replay.frame[2] - previous->frame[2]);
+        const PsxViewRotation view = psx_view_rotation(0,0,s_view.center_x,horizon,s_view.focal_x,s_view.focal_y);
+        s_weather.replay.frame[2] = horizon;
+        s_weather.replay.lens[0] = view.pitch_sin;
+        s_weather.replay.lens[1] = view.pitch_cos;
         const float turn = atan2f(previous->focal[3], previous->focal[2]);
         const float angle = turn + alpha * remainderf(atan2f(s_weather.replay.focal[3],s_weather.replay.focal[2])-turn,6.28318530718f);
         s_weather.replay.focal[2] = cosf(angle);
@@ -822,9 +863,14 @@ static int show_between(float alpha, int optional, int linear) {
     VkViewport vp = {0, 0, (float)(s_wide_w * s_scale), (float)(VRAM_H * s_scale), 0, 1};
     p_vkCmdSetViewport(cb, 0, 1, &vp);
     size_t written = 0;
-    if (s_motion_stats.departed_faces)
-        replay_layer(cb, storage, &written, &s_last_scene, alpha, 1);
-    replay_layer(cb, storage, &written, &s_now_scene, alpha, 0);
+    int first = 0;
+    if (s_motion_stats.departed_faces) {
+        /* Sky tiles overwrite colour but leave depth intact. Draw them before any recovered faces. */
+        first = s_now_scene.first_world_command;
+        replay_layer(cb, storage, &written, &s_now_scene, alpha, 0, 0, first);
+        replay_layer(cb, storage, &written, &s_last_scene, alpha, 1, 0, s_last_scene.nc);
+    }
+    replay_layer(cb, storage, &written, &s_now_scene, alpha, 0, first, s_now_scene.nc);
     p_vkCmdEndRenderPass(cb);
     ms_resolve_in(cb, i);
     s_between_source_y = s_now_scene.top;
@@ -862,7 +908,7 @@ int vk_renderer_configure_interpolation(int enabled, double refresh, int request
     return 1;
 #endif
 }
-int vk_renderer_records_geometry(void) { return between_recording() && s_between_mode == 2; }
+int vk_renderer_records_geometry(void) { return between_recording() && use_geometry(); }
 int vk_renderer_interpolation_enabled(void) {
     return between_recording();
 }
@@ -898,6 +944,17 @@ void vk_renderer_shown_counts(unsigned *shown, unsigned *missed, unsigned *late,
     if (left)
         *left = s_vk_script.count - s_vk_script.next;
 }
+static void finish_script(void) {
+    if (s_vk_script.next == s_vk_script.count) {
+        free(s_vk_script.pictures);
+        s_vk_script.pictures = NULL;
+        s_between_scripted = 0;
+    }
+}
+static void script_vram_presented(void) {
+    const uint32_t frame = psx_shown_frame_of(s_vk_cycle, s_vk_script.first, s_vk_script.period);
+    if (psx_shown_script_native_presented(&s_vk_script, frame)) finish_script();
+}
 static int play_script(int surface, int y, int h, int linear) {
     if (!s_vk_script.pictures || !s_between_scripted)
         return 0;
@@ -905,35 +962,43 @@ static int play_script(int surface, int y, int h, int linear) {
     float alpha = 1.0f;
     while (psx_shown_script_step(
                &s_vk_script, frame, psx_shown_frame_of(s_vk_previous_cycle,s_vk_script.first,s_vk_script.period),
-               (s_between_mode == 2 ? s_last_scene.active && s_now_scene.active : color_available()) ? 2 : 1,
+               (use_geometry() ? s_last_scene.active && s_now_scene.active : color_available()) ? 2 : 1,
                &alpha) == PSX_SHOWN_PRESENT) {
         int ok = 0;
         if (alpha < 1.0f) {
-            if (s_between_mode == 2 ? match_bracket() : color_available())
+            if (use_geometry() ? match_bracket() : color_available())
                 ok = show_between(alpha, 0, linear);
         } else {
             VkCommandBuffer cb;
             VkImage sc;
             uint32_t idx, fr;
-            if (acquire_present(&sc, &cb, &idx, &fr))
-                ok = compose_wide(cb, sc, idx, fr, surface, y, h, linear);
+            if (acquire_present(&sc, &cb, &idx, &fr)) {
+                if (surface >= 0) ok = compose_wide(cb,sc,idx,fr,surface,y,h,linear);
+                else {
+                    const int result = color_present(cb,sc,idx,fr,-1,y,h,linear,1.f);
+                    ok = result ? result > 0 : compose_vram(cb,sc,idx,fr,s_menu_x,y,s_menu_width,h,linear,s_menu_pin);
+                }
+            }
         }
         if (ok)
             psx_shown_script_presented(&s_vk_script);
         else
             psx_shown_script_missed(&s_vk_script);
     }
-    if (s_vk_script.next == s_vk_script.count) {
-        free(s_vk_script.pictures);
-        s_vk_script.pictures = NULL;
-        s_between_scripted = 0;
-    }
+    finish_script();
     return 1;
 }
 void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle, void (*wait_until)(uint64_t),
                              int allowed, int linear) {
     s_native_target = 0;
     s_vk_cycle = cycle;
+    const int menu = allowed >= PSX_VK_PACE_MENU && between_recording() &&
+        (s_between_scripted || s_between_rate * period_ms > 1000.5);
+    if (menu != s_menu_frame) {
+        between_invalidate();
+        s_menu_frame = menu;
+    }
+    if (menu) s_menu_serial = ++s_color_serial;
     if (!s_between_on || s_vk_script.pictures || !allowed || !wait_until || !deadline || !(period_ms > 0.0) ||
         !s_between_rate || !s_present_fences || !s_live_extra_mode)
         return;
@@ -950,14 +1015,10 @@ void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle
     gpu_get_display_info(&di);
     if (di.depth24 || di.disabled || !di.width || !di.height)
         return;
-    int surface = -1;
-    for (int i = 0; i < VK_WIDE_GAME_SURF; ++i)
-        if (s_wide_fb[i] && s_wide_base[i] == (int)di.display_x) {
-            surface = i;
-            break;
-        }
-    if (surface < 0)
-        return;
+    const int wide = !menu || allowed == PSX_VK_PACE_MENU_WIDE || allowed == PSX_VK_PACE_MENU_WIDE_43;
+    const int surface = wide ? displayed_surface((int)di.display_x) : -1;
+    if (surface < 0 && !menu) return;
+    const int pin = surface < 0 && (allowed == PSX_VK_PACE_MENU_43 || allowed == PSX_VK_PACE_MENU_WIDE_43);
     /* Pace the native swap on the worker, leaving the CPU free to build the next pair. */
     uint64_t phase = 0;
 #if defined(PSX_SDL3) && defined(VK_EXT_swapchain_maintenance1)
@@ -969,10 +1030,15 @@ void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle
     const uint64_t cutoff = deadline + phase - SDL_min(phase, freq / 500);
     if (now >= cutoff || now < s_costly_until) return;
     if (!phase && !present_retire(0)) return;
+    if (menu) flush_cpu_upload();
     flush_tex_batch();
     flush_geometry();
     int ready;
-    if (s_between_mode == 2) {
+    if (menu) {
+        menu_native(surface < 0 ? MENU_VRAM : MENU_WIDE,surface,(int)di.display_x,(int)di.display_y,
+                    surface < 0 ? (int)di.width : s_wide_w,(int)di.height,pin);
+        ready = color_available();
+    } else if (use_geometry()) {
         const uint64_t prior = s_bracket;
         ready = seal_scene(surface, (int)di.display_y, (int)di.height);
         if (s_bracket == prior)
@@ -988,7 +1054,7 @@ void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle
         span = deadline - s_last_native_deadline;
     /* The bracket has advanced even when a busy page rules out its optional frame. */
     s_last_native_deadline = deadline;
-    if (s_between_mode == 2) {
+    if (use_geometry()) {
         /* The native image can render while the CPU matches the pair and waits for its display slot. */
         VkWorkPage *next = &s_work_pages[(s_work_index + 1u) % VK_WORK_PAGES];
         if (!s_work_cb || s_vcount || s_tcount ||
@@ -1002,21 +1068,21 @@ void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle
 
     /* Quantize phases inside a bracket so 59.94 Hz never generates a redundant 0.999 endpoint at 120 FPS. */
     /* Match while the preceding swap is in flight. Its result is needed only for cadence. */
-    if (phase && s_between_mode == 2 && !match_bracket()) return;
+    if (phase && use_geometry() && !match_bracket()) return;
     if (phase && !present_retire(1)) return;
     const uint64_t bracket = s_base_count;
     float alpha = psx_live_presentation_sample(&s_cadence, bracket, span, step, 1);
     const uint64_t start = deadline - span;
-    int prepared = phase && s_between_mode == 2;
+    int prepared = phase && use_geometry();
     while (alpha < 1.f) {
         const uint64_t target = start + phase + (uint64_t)(span * (double)alpha);
         now = SDL_GetPerformanceCounter();
         if (now >= cutoff || cutoff - now <= guard) break;
         if (target > start && now < target + step / 4) {
             if (!prepared) {
-                if (s_between_mode == 2) {
+                if (use_geometry()) {
                     if (!match_bracket()) break;
-                } else ms_resolve(surface);
+                } else if (surface >= 0) ms_resolve(surface);
                 prepared = 1;
             }
             const uint64_t lead = phase ? step - step / 8 : psx_live_presentation_lead(step, guard, step / 8);
