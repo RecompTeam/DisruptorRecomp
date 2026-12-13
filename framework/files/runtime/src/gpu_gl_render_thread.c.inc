@@ -12,6 +12,7 @@
 #define RTHF_BLAST 0x0400u
 
 static uint16_t *s_rth_vram_pub = NULL, *s_rth_vram_priv = NULL;
+static int s_rthm_set, s_rthm_check;
 static int s_rthm_area[4] = {0, 0, VRAM_W - 1, VRAM_H - 1};
 static uint64_t s_rth_syncs = 0, s_rth_frames = 0;
 static int s_rth_primsync_due = 0;
@@ -75,7 +76,7 @@ static void gl_rth_acquire(const char *reason) {
     rth_group_close();
     rt_acquire(reason);
     coverage_verify_pending();
-    /* The replayed uploads, a save state's whole VRAM among them, reached only the render thread's copy. */
+    /* Restore the game thread mirror after the renderer has drained queued work. */
     rth_copy_vram_pages(s_rth_vram_pub, s_rth_vram_priv);
     s_vram = s_rth_vram_pub;
     sw_renderer_rebind_vram(s_rth_vram_pub);
@@ -89,6 +90,8 @@ static void gl_rth_release(void) {
     rth_copy_vram_pages(s_rth_vram_priv, s_rth_vram_pub);
     s_vram = s_rth_vram_priv;
     sw_renderer_rebind_vram(s_rth_vram_priv);
+    s_rthm_set = s_mask_set;
+    s_rthm_check = s_mask_check;
     sw_get_draw_area(&s_rthm_area[0], &s_rthm_area[1], &s_rthm_area[2], &s_rthm_area[3]);
     rt_release();
 }
@@ -169,7 +172,14 @@ static int rtb_scale(void) { return glb_scale(); }
 static void rtb_set_texture_filter(int b) { if (rth_record_mode()) RTH_REC(RTH_TEXTURE_FILTER, 0, b); glb_set_texture_filter(b); }
 static int rtb_texture_filter(void) { GL_RT_SYNC("texture_filter"); return glb_texture_filter(); }
 static void rtb_set_semi_transparency(int e, int m) { if (rth_record_mode()) RTH_REC(RTH_SEMI, 0, e, m); glb_set_semi_transparency(e, m); }
-static void rtb_set_mask_bits(int s, int c) { if (rth_record_mode()) RTH_REC(RTH_MASK, 0, s, c); glb_set_mask_bits(s, c); }
+static void rtb_set_mask_bits(int s, int c) {
+    if (rth_record_mode()) {
+        s_rthm_set = s;
+        s_rthm_check = c;
+        RTH_REC(RTH_MASK, 0, s, c);
+    }
+    glb_set_mask_bits(s, c);
+}
 static void rtb_set_texture_window(uint32_t r) { if (rth_record_mode()) RTH_REC(RTH_TWIN, 0, (int32_t)r); glb_set_texture_window(r); }
 static void rtb_set_color_modulation(int r, int g, int b, int raw) {
     if (rth_record_mode()) RTH_REC(RTH_MOD, 0, r, g, b, raw);
@@ -312,7 +322,13 @@ static void rtb_fill_rect(int x, int y, int w, int h, uint16_t c) {
     glb_fill_rect(x, y, w, h, c);
 }
 static void rtb_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
-    if (rth_record_mode()) RTH_REC(RTH_COPY, rth_prim_flags(), sx, sy, dx, dy, w, h);
+    if (rth_record_mode()) {
+        const int32_t copy[] = {sx,sy,dx,dy,w,h};
+        if (rth_put(RTH_COPY,rth_prim_flags(),copy,sizeof copy)) {
+            mirror_texture_copy(s_rth_vram_pub,sx,sy,dx,dy,w,h,s_rthm_set,s_rthm_check);
+            return;
+        }
+    }
     glb_copy_rect(sx, sy, dx, dy, w, h);
 }
 static void rtb_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t col) {
@@ -390,7 +406,16 @@ static int rtb_render_display_hires(uint32_t *o, int p, int dx, int dy, int dw, 
     GL_RT_SYNC("render_display_hires");
     return glb_render_display_hires(o, p, dx, dy, dw, dh);
 }
-static void rtb_vram_write(int x, int y, uint16_t px) { if (rth_record_mode()) RTH_REC(RTH_VRAM_WRITE, 0, x, y, px); glb_vram_write(x, y, px); }
+static void rtb_vram_write(int x, int y, uint16_t px) {
+    if (rth_record_mode()) {
+        const int32_t pixel[] = {x,y,px};
+        if (rth_put(RTH_VRAM_WRITE,0,pixel,sizeof pixel)) {
+            s_rth_vram_pub[(y & (VRAM_H-1))*VRAM_W + (x & (VRAM_W-1))] = px;
+            return;
+        }
+    }
+    glb_vram_write(x, y, px);
+}
 static uint16_t rtb_vram_read(int x, int y) { GL_RT_SYNC("vram_read"); return glb_vram_read(x, y); }
 static void rtb_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d) {
     if (rth_record_mode()) {
@@ -400,6 +425,18 @@ static void rtb_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d) 
         if (p) {
             p[0] = x; p[1] = y; p[2] = w; p[3] = h;
             if (n) memcpy(p + 4, d, n * 2u);
+            /* A texture copy or DDGI lookup can follow before either thread synchronizes. */
+            const uint16_t *source = (const uint16_t *)(p + 4);
+            for (int row = 0; row < h && n; ++row) {
+                uint16_t *line = s_rth_vram_pub + ((y + row) & (VRAM_H-1))*VRAM_W;
+                int left = x & (VRAM_W-1);
+                for (int remaining = w; remaining > 0; left = 0) {
+                    const int count = SDL_min(remaining,VRAM_W-left);
+                    memcpy(line+left,source,(size_t)count*sizeof(*source));
+                    source += count;
+                    remaining -= count;
+                }
+            }
             rt_cmd_commit();
             return;
         }
@@ -739,6 +776,8 @@ int gl_renderer_render_thread_start(int max_frames) {
     flush_cpu_upload();
     glFlush();
     memcpy(s_rth_vram_priv, s_rth_vram_pub, (size_t)VRAM_W * VRAM_H * sizeof(uint16_t));
+    s_rthm_set = s_mask_set;
+    s_rthm_check = s_mask_check;
     sw_get_draw_area(&s_rthm_area[0], &s_rthm_area[1], &s_rthm_area[2], &s_rthm_area[3]);
     s_vram = s_rth_vram_priv;
     sw_renderer_rebind_vram(s_rth_vram_priv);

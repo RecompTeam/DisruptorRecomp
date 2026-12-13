@@ -485,10 +485,19 @@ require(
 apply_set = function_body(lighting, "static void ddgi_apply_set(const DdgiApplyUniforms *u, const DdgiFrame *f,")
 require(
     "    if (!projected && f->focal > 0.0f) centre_y += (f->centre_y - 120.0f) * focal_y / f->focal;\n" in apply_set
-    and "        now->centre_y = s_ddgi_vk_active ? 120.0f : (float)cam.centre_y16 / 65536.0f;\n" in update
+    and "        now->centre_y = (float)cam.centre_y16 / 65536.0f;\n" in update
     and "    shown->centre_y = before->centre_y * keep + after->centre_y * (1.0f - keep);\n" in between,
     "a world place taken back from the picture uses the projection's own centre row: the vertical look moves the horizon "
     "off the picture's middle",
+)
+
+vk_ambient = read("psxrecomp/runtime/src/gpu_vk_ambient.c.inc")
+vk_between = read("psxrecomp/runtime/src/gpu_vk_temporal.c.inc")
+require(
+    "psx_camera_present_find(s_present_bands[i],y)" in vk_ambient
+    and "camera.horizon = s_last_scene.camera.horizon + alpha *" in vk_between
+    and "s_ddgi_vk_pitch_sin" not in update,
+    "Vulkan reconstructs lighting with the displayed band and interpolates its horizon only once",
 )
 
 print("Disruptor probe lighting source contract: PASS")

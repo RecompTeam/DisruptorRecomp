@@ -2,7 +2,6 @@
 #include "gpu_vk_light_graph.h"
 #include "gpu_vk_renderer.h"
 static int s_ddgi_vk_active, s_ddgi_vk_between;
-static float s_ddgi_vk_pitch_sin, s_ddgi_vk_pitch_cos=1.0f;
 static unsigned vk_ddgi_program(const char *vertex,const char *fragment);
 static void vk_ddgi_draw_buffer(unsigned t){vk_light_buffers(t ? 1 : 0,&t);}
 static void ddgi_gl_enable(unsigned c){glEnable(c);}

@@ -54,7 +54,7 @@ void gpu_shown_snapshot_store(uint8_t *rgb, int w, int h, int sequence) {
 }
 void psx_ddgi_end_vk(void) {}
 int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int target_w, int target_h, int x, int y,
-                       int mode, float fx, float fy, float sine, float cosine, int between, float alpha, int samples,
+                       int mode, PsxCameraProjection lens, int warp, int between, float alpha, int samples,
                        const float clear[3]) {
     (void)source_y;
     (void)height;
@@ -65,10 +65,8 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     (void)x;
     (void)y;
     (void)mode;
-    (void)fx;
-    (void)fy;
-    (void)sine;
-    (void)cosine;
+    (void)lens;
+    (void)warp;
     (void)between;
     (void)alpha;
     (void)samples;

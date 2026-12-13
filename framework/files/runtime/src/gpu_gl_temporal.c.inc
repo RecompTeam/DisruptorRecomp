@@ -60,6 +60,7 @@ typedef struct {
     int archive_terminal;
     int blast_animation;
     float psionic_flash[2]; /* Display-only blue and green overlays, encoded in flat vertices. */
+    uint32_t scene_tick;
     int64_t blast_tick;  /* -1 without a tick, -2 if a captured band contains different game ticks */
     float clear[4], tint;
     GLuint textures[TEMP_MAX_TEXTURES];
@@ -319,6 +320,7 @@ static void temporal_begin(GLuint fbo, int y, int h, uint16_t color, NightView s
     s->blast_animation = 0;
     s->psionic_flash[0] = s->psionic_flash[1] = 0.f;
     s->blast_tick = -1;
+    s->scene_tick = s_factory_water_ticks;
     s->night_view = sky_view;
     s->focal_x = s_yaw_focal_x;
     s->focal_y = s_yaw_focal_y;
@@ -543,6 +545,7 @@ static void temporal_draw(const float *vertices, const uint64_t *identities, con
             identities[i+1]==TEMPORAL_CUT_IDENTITY && identities[i+2]==TEMPORAL_CUT_IDENTITY;
         t->world = !cut;
         t->sprite = posed ? (int)(uint32_t)identities[i] : sprite;
+        if (textured && t->sprite) gpu_temporal_effect_cells(t,first,first[28]);
         if (posed) {
             const float rows = first[17] - first[15] + 1.f;
             if (textured && rows >= 1.f && rows <= 256.f) t->sprite_height = (uint16_t)rows;
@@ -1924,25 +1927,8 @@ static float temporal_order(float depth) {
  * only, unless it is a near face. A sprite goes over the scene only, and only when no current sprite
  * stands in its place. A translucent current face writes its depth too, so
  * behind one the second pass is lost and the far face shows. */
-static void temporal_bounds(const GpuTemporalTriangle *face,float box[4]) {
-    for (int k=0;k<3;++k) {
-        const float w=face->w[k]!=0.0f ? face->w[k] : 1.0f, x=face->x[k]/w, y=face->y[k]/w;
-        if (!k || x<box[0]) box[0]=x;
-        if (!k || x>box[1]) box[1]=x;
-        if (!k || y<box[2]) box[2]=y;
-        if (!k || y>box[3]) box[3]=y;
-    }
-}
-/* A current sprite stands where the departed one ends: its next animation frame, as a rule. */
 static int temporal_sprite_replaced(const TemporalScene *s,const GpuTemporalTriangle *to) {
-    float gone[4]={0}, now[4]={0};
-    temporal_bounds(to,gone);
-    for (int i=0;i<s->nt;++i) {
-        if (!s->triangles[i].sprite) continue;
-        temporal_bounds(&s->triangles[i],now);
-        if (now[0]<=gone[1] && gone[0]<=now[1] && now[2]<=gone[3] && gone[2]<=now[3]) return 1;
-    }
-    return 0;
+    return gpu_temporal_sprite_replaced(s->triangles,s->nt,to);
 }
 static int temporal_underlay_reserve(const TemporalScene *s) {
     if (!s_world_depth || !s_temp_marked || !s_temp_under_vao[0] || !s_temp_under_vao[1] || !s_temp_under_vbo ||
@@ -2022,7 +2008,8 @@ static void temporal_underlay(float alpha,int covered) {
     if (!s->mesh_stats.departed_faces || p->width!=s->width || p->scale!=s->scale) return;
     s_temp_fade_nearer=covered ? TEMP_ORDER_CLEARANCE : 1.0f;
     const int blast = p->blast_animation || s->blast_animation;
-    const float blast_ticks = p->active && p->blast_animation && s->blast_animation ? (float)temporal_blast_elapsed(p->blast_tick, s->blast_tick) : 0.0f;
+    const float blast_ticks = p->active && p->blast_animation
+        ? (float)temporal_blast_elapsed(p->scene_tick, s->scene_tick) : 0.0f;
     if (blast) { p_glUseProgram(s_temp_tex_prog); p_glUniform1f(s_temp_uBlastBefore,-alpha*blast_ticks); }
     glDepthFunc(covered ? GL_LESS : GL_ALWAYS); glDepthMask(covered ? GL_FALSE : GL_TRUE);
     if (covered) glDepthRange(TEMP_ORDER_OVER_NEAREST,1.0);

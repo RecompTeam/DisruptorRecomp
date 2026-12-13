@@ -30,12 +30,44 @@ typedef struct GpuTemporalTriangle {
     uint64_t model_material;
     uint64_t world_anchor; /* exact first world corner from the source packet's pose */
     uint64_t model_shape; /* immutable ordered shape of this captured triangle */
+    uint32_t effect_cell, effect_next;
 } GpuTemporalTriangle;
 
+static inline void gpu_temporal_effect_cells(GpuTemporalTriangle *face, const float *vertex, float animation) {
+    if (animation > -1048577.f) return;
+    const unsigned cell = (unsigned)vertex[8] / 64u | ((unsigned)vertex[14] & 255u) << 4 |
+                          ((unsigned)vertex[15] & 255u) << 12;
+    face->effect_cell = cell + 1u;
+    face->effect_next = (((unsigned)-animation - 1u) & 0xfffffu) + 1u;
+}
+
+static inline void gpu_temporal_bounds(const GpuTemporalTriangle *face,float box[4]) {
+    for (int k=0;k<3;++k) {
+        const float w=face->w[k]!=0.0f ? face->w[k] : 1.0f, x=face->x[k]/w, y=face->y[k]/w;
+        if (!k || x<box[0]) box[0]=x;
+        if (!k || x>box[1]) box[1]=x;
+        if (!k || y<box[2]) box[2]=y;
+        if (!k || y>box[3]) box[3]=y;
+    }
+}
 static inline int gpu_temporal_same_actor(const GpuTemporalTriangle *before, const GpuTemporalTriangle *now) {
     const int previous = before->sprite & ~GPU_TEMPORAL_SPRITE_KEEP_ART;
     const int current = now->sprite & ~GPU_TEMPORAL_SPRITE_KEEP_ART;
     return previous == current || (previous < GPU_TEMPORAL_SPRITE_ACTOR_BASE && current < GPU_TEMPORAL_SPRITE_ACTOR_BASE);
+}
+
+/* Overlapping actors cannot stand in for the next picture of a departing flash. */
+static inline int gpu_temporal_sprite_replaced(const GpuTemporalTriangle *triangles, int count, const GpuTemporalTriangle *to) {
+    float gone[4]={0}, now[4]={0};
+    gpu_temporal_bounds(to,gone);
+    for (int i=0;i<count;++i) {
+        if (!triangles[i].sprite || !gpu_temporal_same_actor(to,&triangles[i])) continue;
+        if (to->effect_cell && triangles[i].effect_cell != to->effect_cell &&
+            triangles[i].effect_cell != to->effect_next) continue;
+        gpu_temporal_bounds(&triangles[i],now);
+        if (now[0]<gone[1] && gone[0]<now[1] && now[2]<gone[3] && gone[2]<now[3]) return 1;
+    }
+    return 0;
 }
 
 #define GPU_TEMPORAL_MAX_TRIANGLES 16384 /* a dense corridor filled 8558 at a 1.25x draw distance: at 8192 most frames fell back */

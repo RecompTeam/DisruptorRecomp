@@ -1,6 +1,7 @@
 #ifndef PSX_GPU_VK_LIGHT_GRAPH_H
 #define PSX_GPU_VK_LIGHT_GRAPH_H
 #include <stdint.h>
+#include "gpu_view_projection.h"
 enum {
     VK_LIGHT_RAW = 1,
     VK_LIGHT_COLOR,
@@ -57,7 +58,7 @@ void vk_light_get_mask(unsigned char *v);
 void vk_light_draw(int first, int count);
 int vk_light_ok(void);
 int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int target_w, int target_h, int x, int y,
-                       int ao_mode, float fx, float fy, float pitch_sin, float pitch_cos, int between, float alpha,
+                       int ao_mode, PsxCameraProjection lens, int warp, int between, float alpha,
                        int multisamples, const float clear[3]);
 void psx_ddgi_end_vk(void);
 void vk_renderer_set_light_enabled(int enabled);

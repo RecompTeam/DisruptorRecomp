@@ -26,7 +26,7 @@ static unsigned vk_ddgi_program(const char *vertex, const char *fragment) {
 }
 static DdgiFrame s_vk_light_before, s_vk_light_now;
 int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int target_w, int target_h, int x, int y,
-                       int ao_mode, float fx, float fy, float pitch_sin, float pitch_cos, int between, float alpha,
+                       int ao_mode, PsxCameraProjection lens, int warp, int between, float alpha,
                        int multisamples, const float clear[3]) {
     if (!ddgi_wanted())
         return 0;
@@ -35,8 +35,6 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     ddgi_vk_clear_known = clear != NULL;
     if (clear)
         memcpy(s_ddgi_vk_clear, clear, sizeof s_ddgi_vk_clear);
-    s_ddgi_vk_pitch_sin = pitch_sin;
-    s_ddgi_vk_pitch_cos = pitch_cos;
     ddgi_update((float)source_y + .5f * height);
     if (s_ddgi_frame_now.valid && s_ddgi_frame_now.pose != s_vk_light_now.pose) {
         s_vk_light_before = s_vk_light_now;
@@ -50,13 +48,10 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     const int top = between ? 0 : source_y;
     const float lower = (float)top / VRAM_H, upper = (float)(top + height) / VRAM_H;
     const int w = width * scale, h = VRAM_H * scale;
-    const PsxCameraProjection lens = psx_camera_projection(0.0,fx,fy,width*.5,
-        psx_camera_compression(gpu_geometry_camera_draw_mode(),width*.5,fx));
-    fx = (float)lens.focal_x;
-    fy = (float)lens.focal_y;
+    const float fx = (float)lens.focal_x, fy = (float)lens.focal_y;
     const float cx = w * .5f, cy = (top + height * .5f) * scale;
     ddgi_lamp_pass(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, fx * scale, fy * scale, cx, cy, w, h, scale, 0, lower, 1,
-                   upper, target_w, target_h, lens, 0);
+                   upper, target_w, target_h, lens, warp);
     vk_light_fbo(PSXGL_FRAMEBUFFER, 0);
     vk_light_rect(0, x, y, target_w, target_h);
     vk_light_enable(GL_BLEND, 0);

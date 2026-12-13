@@ -119,11 +119,12 @@ require(
     "a departed sprite must be drawn only over the scene and only when no current sprite stands in its place",
 )
 replaced = function_body(
-    temporal, "static int temporal_sprite_replaced(const TemporalScene *s,const GpuTemporalTriangle *to)"
+    read("psxrecomp/runtime/include/gpu_temporal_match.h"), "static inline int gpu_temporal_sprite_replaced("
 )
 require(
-    "if (!s->triangles[i].sprite) continue;" in replaced
-    and "if (now[0]<=gone[1] && gone[0]<=now[1] && now[2]<=gone[3] && gone[2]<=now[3]) return 1;" in replaced,
+    "gpu_temporal_same_actor(to,&triangles[i])" in replaced
+    and "gpu_temporal_sprite_replaced(s->triangles,s->nt,to)" in temporal
+    and "triangles[i].effect_cell != to->effect_next" in replaced,
     "only a current sprite whose box meets the departed one's replaces it",
 )
 require(

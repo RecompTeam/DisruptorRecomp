@@ -4,6 +4,20 @@
 #include <math.h>
 #include <stdint.h>
 
+static inline void gpu_sprite_expand_animation(float px[3], float py[3], const int ys[3], const int lim[4],
+                                                uint32_t sizes) {
+    /* Both triangles of a scaled rectangle have the same diagonal. Expand only the displayed card. */
+    const int corner = ys[0] == ys[1] ? 2 : 0;
+    const float span_x = (float)(lim[2] - lim[0] + 1), span_y = (float)(lim[3] - lim[1] + 1);
+    const float sx = fmaxf(span_x, fmaxf((float)(sizes & 63u), (float)((sizes >> 12) & 63u))) / span_x;
+    const float sy = fmaxf(span_y, fmaxf((float)((sizes >> 6) & 63u), (float)((sizes >> 18) & 63u))) / span_y;
+    const float cx = (px[corner] + px[1]) * 0.5f, cy = (py[corner] + py[1]) * 0.5f;
+    for (int i = 0; i < 3; ++i) {
+        px[i] = cx + (px[i] - cx) * sx;
+        py[i] = cy + (py[i] - cy) * sy;
+    }
+}
+
 enum { GPU_TEMPORAL_SPRITE_KEEP_ART = 1 << 22 };
 
 /* What the game's seams hand over for one sprite, in pixels. */

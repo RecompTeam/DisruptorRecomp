@@ -1,5 +1,5 @@
 diff --git a/runtime\shaders\geo_tex.vert b/runtime\shaders\geo_tex.vert
-index d0c17863cf5697f3e8743ca6d113b6acf8d107a1..d83b23e7459965f5d8e0d61f82ceac6b7cc47697 100644
+index d0c17863cf5697f3e8743ca6d113b6acf8d107a1..b7875d6f236d2207955e48f85b5a12a3a5869393 100644
 --- a/runtime\shaders\geo_tex.vert
 +++ b/runtime\shaders\geo_tex.vert
 @@ -17,6 +17,20 @@
@@ -23,7 +23,7 @@ index d0c17863cf5697f3e8743ca6d113b6acf8d107a1..d83b23e7459965f5d8e0d61f82ceac6b
  
  layout(push_constant) uniform PC {
      float u_shift;
-@@ -25,32 +39,56 @@
+@@ -25,32 +39,60 @@
      int   u_semipass;
      int   u_maskset;
      int   u_filter;
@@ -62,6 +62,10 @@ index d0c17863cf5697f3e8743ca6d113b6acf8d107a1..d83b23e7459965f5d8e0d61f82ceac6b
      v_depth = int(a_depth + 0.5);
      v_raw   = int(a_raw + 0.5);
      v_limits = ivec4(floor(a_limits + 0.5));
++    if (effect.x == -33554432.) {
++        v_limits = ivec4(0,0,199,63);
++        v_surface = 1;
++    }
 +    if(pc.visual!=0 && a_col.a>.5 && placement.w>0.5){
 +        v_uv.x+=placement.z;v_uv_p.x+=placement.z;v_limits.x-=64;v_limits.z+=64;
 +    }

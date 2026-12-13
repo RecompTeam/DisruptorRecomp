@@ -242,7 +242,10 @@ static void effect_triangle(VkCommandBuffer cb, VkPipeline pipeline, VkPipelineL
 
 static int ambient_present(VkCommandBuffer cb, uint32_t index, uint32_t frame, int i, int y, int h, int linear,
                            const VkOffset3D dst[2]) {
-    const int shade = s_ambient_view || (s_ambient_on && s_ambient_strength > 0.0f);
+    const PsxCameraPresentBand *pose = psx_camera_present_find(s_present_bands[i],y);
+    const int warp = pose && pose->teleport_warp && psx_camera_present_contains(*pose,y,h);
+    if (pose && (pose->top != y || pose->height != h)) pose = NULL;
+    const int shade = !warp && (s_ambient_view || (s_ambient_on && s_ambient_strength > 0.0f));
     if (!s_geometry_corrected || !s_sample_depth || (!s_lighting_on && !shade))
         return 0;
     VkAmbientTarget *t = &s_ambient_targets[frame];
@@ -260,12 +263,15 @@ static int ambient_present(VkCommandBuffer cb, uint32_t index, uint32_t frame, i
         return 0;
     const float w = (float)(s_wide_w * s_scale), height = (float)(VRAM_H * s_scale);
     const int mode = s_ambient_view ? s_ambient_view + 1 : 1;
-    const PsxCameraProjection lens = vk_view_lens();
+    const PsxCameraProjection lens = pose && pose->fx > 1.f && pose->fy > 1.f
+        ? psx_camera_projection(pose->mode == PSX_CAMERA_LEGACY ? 0. : atan((double)pose->horizon/pose->fy),
+                                pose->fx,pose->fy,s_wide_w*.5,psx_camera_compression(pose->mode,s_wide_w*.5,pose->fx))
+        : vk_view_lens();
     VkAmbientParams params = {{0, (float)y / VRAM_H, 1, (float)(y + h) / VRAM_H},
                               {1.0f / w, 1.0f / height, (float)mode, 0},
                               {(float)lens.focal_x * s_scale, (float)lens.focal_y * s_scale, w * .5f, (y + h * .5f) * s_scale},
                               {s_ambient_radius, s_ambient_strength, 24.0f * s_scale, (float)s_scale},
-                              {s_ambient_fade[0], s_ambient_fade[1], s_ambient_tilt, 0}, {0,1,(float)lens.compression,0}};
+                              {s_ambient_fade[0], s_ambient_fade[1], s_ambient_tilt, 0}, {(float)lens.sine,(float)lens.cosine,(float)lens.compression,0}};
     if (params.projection[0] <= 1 || params.projection[1] <= 1)
         params.projection[0] = params.projection[1] = 160.0f * s_scale;
     depth_to_sample(cb, depth, 1);
@@ -286,7 +292,7 @@ static int ambient_present(VkCommandBuffer cb, uint32_t index, uint32_t frame, i
         img_to(cb, t->image, &t->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     const int lit = s_lighting_on && render_lighting(cb, index, frame, i, y, h, screen, s_wide_view[i], view,
-                                                     shade ? t->view : VK_NULL_HANDLE, shade ? mode : 0, linear);
+                                                     shade ? t->view : VK_NULL_HANDLE, shade ? mode : 0, linear, lens, warp);
     depth_to_sample(cb, depth, 0);
     if (lit || !shade)
         return lit;

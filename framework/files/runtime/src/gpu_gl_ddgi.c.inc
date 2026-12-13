@@ -3057,17 +3057,8 @@ static void ddgi_update(float cy) {
         }
         /* The picture was drawn turned about the eye by the smooth turn's part of a step: the rows that read it are too. */
         psx_ddgi_turn_rows(now->rows, shot->turn);
-#ifdef PSX_HAVE_VULKAN
-        if (s_ddgi_vk_active && s_ddgi_vk_pitch_sin != 0.0f) {
-            for (int k=0;k<4;++k) {
-                const float y=now->rows[1][k],z=now->rows[2][k];
-                now->rows[1][k]=s_ddgi_vk_pitch_cos*y+s_ddgi_vk_pitch_sin*z;
-                now->rows[2][k]=s_ddgi_vk_pitch_cos*z-s_ddgi_vk_pitch_sin*y;
-            }
-        }
-#endif
         for (int a = 0; a < 3; ++a) now->offset[a] = (float)cam.offset[a];
-        now->centre_y = s_ddgi_vk_active ? 120.0f : (float)cam.centre_y16 / 65536.0f;
+        now->centre_y = (float)cam.centre_y16 / 65536.0f;
         now->focal = (float)cam.focal;
         psx_ddgi_camera_back(now->rows, now->offset, now->back, now->eye);
         static int no_grid = -1;

@@ -22,7 +22,7 @@ float surf(vec2 uv){
 float flat_surf(vec2 uv){
   float mark = texelFetch(u_tex, clamp(ivec2(uv*vec2(textureSize(u_tex, 0))), ivec2(0), textureSize(u_tex, 0) - 1), 0).a;
   return ((mark > 0.2 && mark < 0.6) || (mark > 0.7 && mark < 0.8)) ? 0.0 : cam(uv); }
-vec3 at(vec2 uv, float d){ return camera_ray(uv/u_texel-u_proj.zw,u_proj.xy,vec3(0.,1.,lens.z))*d; }
+vec3 at(vec2 uv, float d){ return camera_ray(uv/u_texel-u_proj.zw,u_proj.xy,lens.xyz)*d; }
 vec2 neighbors(vec2 step){ return vec2(flat_surf(v_uv - step), flat_surf(v_uv + step)); }
 vec3 edge(vec2 step, vec3 p, float d, vec2 depths){
   float a = depths.x, b = depths.y;

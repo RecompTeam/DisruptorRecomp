@@ -359,6 +359,17 @@ void reused_scene_indices() {
 } // namespace
 
 int main() {
+    auto flash = triangle();
+    flash.sprite = 1;
+    flash.effect_cell = 15;
+    flash.effect_next = 20;
+    auto overlap = triangle(2.f);
+    overlap.sprite = 1;
+    expect(!gpu_temporal_sprite_replaced(&overlap, 1, &flash), "unrelated sprite keeps the departing flash");
+    overlap.effect_cell = 20;
+    expect(gpu_temporal_sprite_replaced(&overlap, 1, &flash), "next animation cell replaces a departing flash");
+    overlap.sprite = 42;
+    expect(!gpu_temporal_sprite_replaced(&overlap, 1, &flash), "another actor may use the same animation cell");
     source_pairs_are_not_replaced_by_screen_lookalikes();
     textured_material();
     interpolation();
