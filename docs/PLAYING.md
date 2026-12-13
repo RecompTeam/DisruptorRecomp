@@ -547,8 +547,9 @@ sharp. Filtering can make seams between some floor polygons more visible.
 - **Master volume** sets the loudness of everything the game plays.
 - **Music volume** and **Sound volume** adjust music and sound effects
   separately. Both start at 5 on a scale from 0 to 7.
-- **Bass** sets how much deep bass all of the game's sound keeps: effects,
-  music, voices and movies. Original plays it as the game does. Reduced,
+- The game brings out detail in music and effects and softens loud peaks.
+- **Bass** adjusts the low end of effects, music, voices and movies.
+  Original keeps the most bass and reduces rumble below 30 Hz. Reduced,
   the setting at first, softens the deepest rumble, under 80 Hz. TV speaker
   plays it as a television's own speakers did, with little under 160 Hz. The
   psionics and explosions carry most of their sound down there, and headphones

@@ -500,6 +500,8 @@ int psx_game_blank_display(void) {
            psx_mod_read_byte(menu_screen) == 0x10u && psx_mod_read_byte(demo_cancel) != 0u;
 }
 
+int psx_game_enhanced_audio(void) { return 1; }
+
 void psx_game_audio_output(int16_t *stereo, int frames, int rate) {
     disruptor::audio::shape_output(stereo, frames, rate);
     disruptor_achievements_audio(stereo, frames, rate);

@@ -1,8 +1,12 @@
-diff --git a/runtime/src/spu.c b/runtime/src/spu.c
-index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a50ff1776 100644
---- a/runtime/src/spu.c
-+++ b/runtime/src/spu.c
-@@ -22,6 +22,9 @@
+diff --git a/runtime\src\spu.c b/runtime\src\spu.c
+index 90c53597490cf1f1af51e13dff15f31c758b01ce..72a1ed428786a96606e91fc16d07af2047c7da0f 100644
+--- a/runtime\src\spu.c
++++ b/runtime\src\spu.c
+@@ -19,9 +19,13 @@
+ #include "spu.h"
+ #include "spu_gauss.h"
+ #include "spu_shadow.h"
++#include "audio_peak.h"
  #include "audio_trace.h"
  #include "crc32.h"
  #include "psx_cycles.h"
@@ -12,7 +16,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -157,6 +160,7 @@
+@@ -157,6 +161,7 @@
  #define ADSR_DECAY    1
  #define ADSR_SUSTAIN  2
  #define ADSR_RELEASE  3
@@ -20,7 +24,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
  
  typedef struct {
      int active;
-@@ -170,6 +174,7 @@
+@@ -170,6 +175,7 @@
      int16_t hist1;
      int16_t hist2;
      uint8_t flags;
@@ -28,7 +32,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
  
      /* ADSR envelope state. Stepped once per output sample (44.1 kHz). */
      uint16_t env_level;     /* 0..0x7FFF — applied to raw decoded sample */
-@@ -350,6 +355,45 @@
+@@ -350,6 +356,45 @@
          private_regs[voice-SPU_VOICE_COUNT][reg];
  }
  
@@ -74,7 +78,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
  /* Register shorthand: current live value of a named SPU register. */
  #define RREG(a) (spu_regs[reg_index(a)])
  #define RVOL(a) ((int16_t)RREG(a))
-@@ -594,12 +638,12 @@
+@@ -594,12 +639,12 @@
          }
      }
  
@@ -92,7 +96,52 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
          if (v_idx >= 0 && v_idx < SPU_VOICE_COUNT)
              spu_regs[(uint32_t)v_idx * 8u + 7u] = (uint16_t)(addr >> 3);
      }
-@@ -1014,6 +1058,19 @@
+@@ -903,12 +948,27 @@
+         ((voice_reg(idx, 2) & 0x3FFFu) || v->sample_idx >= SPU_BLOCK_SAMPLES));
+ }
+ 
+-static int16_t voice_next_sample(int idx) {
++/* The dry host mix can use a sharper reconstruction. The guest capture buffers and reverb always get Gaussian samples. */
++static float spu_dry_detail(const SpuVoice *voice, int gaussian) {
++    const int index = voice->sample_idx;
++    const float prior = index >= 3 ? voice->samples[index - 3] : voice->previous_samples[index];
++    const float left = index >= 2 ? voice->samples[index - 2] : voice->previous_samples[index + 1];
++    const float right = index >= 1 ? voice->samples[index - 1] : voice->previous_samples[2];
++    const float next = voice->samples[index];
++    const float phase = (float)(voice->phase & 0xFFFu) * (1.0f / 4096.0f);
++    const float slope = right - prior;
++    const float square = 2.0f * prior - 5.0f * left + 4.0f * right - next;
++    const float cube = 3.0f * (left - right) + next - prior;
++    const float cubic = left + 0.5f * phase * (slope + phase * (square + phase * cube));
++    return (cubic - (float)gaussian) * ((float)voice->env_level / 32768.0f);
++}
++
++static int16_t voice_next_sample(int idx, float *detail) {
+     SpuVoice *v = &voices[idx];
+     if (!voice_needs_clock(idx)) return 0;
+     const int audible = v->active;
+ 
+-    if (v->sample_idx >= SPU_BLOCK_SAMPLES) {
++    if ((unsigned)v->sample_idx >= SPU_BLOCK_SAMPLES) {
+         if (v->flags & 0x01u) {
+             /* END flag: the decode pointer jumps to the latched repeat
+              * address in BOTH the loop and stop cases — Beetle spu.cpp:333
+@@ -958,6 +1018,14 @@
+                                          v->samples,
+                                          v->sample_idx,
+                                          v->phase);
++        /* Keep the native smoothing when downsampling a high-pitched voice. */
++        if (detail && v->env_level) {
++            const unsigned pitch = voice_reg(idx, 2) & 0x3FFFu;
++            if (pitch < 0x1200u) {
++                const float weight = pitch <= 0x1000u ? 1.0f : (float)(0x1200u - pitch) / 512.0f;
++                *detail = weight * spu_dry_detail(v, raw_s);
++            }
++        }
+     }
+     /* Apply envelope (0..0x7FFF as a 15-bit gain). */
+     int32_t shaped = ((int32_t)raw_s * (int32_t)v->env_level) >> 15;
+@@ -1014,6 +1082,19 @@
  }
  
  static void key_on(uint32_t mask) {
@@ -112,7 +161,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
      for (int i = 0; i < SPU_VOICE_COUNT; i++) {
          if (!(mask & (1u << i))) continue;
          SpuVoice *v = &voices[i];
-@@ -1021,6 +1078,7 @@
+@@ -1021,6 +1102,7 @@
          memset(v, 0, sizeof(*v));
          v->sample_bank=bank;
          v->active = 1;
@@ -120,7 +169,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
          /* Address registers count 8-byte units but hardware ignores bit0
           * — block fetches are 16-byte aligned (DuckStation Voice::KeyOn
           * `adpcm_start_address & ~1u`; Beetle aligns identically). */
-@@ -1034,8 +1092,16 @@
+@@ -1034,8 +1116,16 @@
          v->adsr_phase = ADSR_ATTACK;
          key_on_count++;
          endx_latch &= ~(1u << i);  /* KEYON clears ENDX bit on real hw */
@@ -137,7 +186,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
  }
  
  /* KEYOFF triggers Release phase, NOT immediate silence. The voice
-@@ -1134,11 +1200,60 @@
+@@ -1134,11 +1224,84 @@
      s_clock_valid = 0;
      s_clock_carry = 0;
      spu_output_flush();
@@ -165,10 +214,11 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
 +#else
 +static inline __attribute__((always_inline))
 +#endif
-+SpuVoiceMix mix_voice_frame(int f, int mix_voices, uint32_t eon, uint32_t group_mask, int group_gain) {
++SpuVoiceMix mix_voice_frame(int f, int mix_voices, uint32_t eon, uint32_t group_mask, int group_gain, float clarity) {
 +    SpuVoiceMix mix = {0};
 +    for (int v = 0; v < mix_voices; v++) {
-+        int16_t s = voice_next_sample(v);
++        float detail = 0.0f;
++        int16_t s = voice_next_sample(v, clarity ? &detail : NULL);
 +        if (v == 1) mix.capture_one = s;
 +        if (v == 3) mix.capture_three = s;
 +        int16_t vl = chan_volume(voice_reg(v, 0), &sweep_voice_env[v][0]);
@@ -184,6 +234,11 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
 +            t->vol_l = (int16_t)(vl >> 1);
 +            t->vol_r = (int16_t)(vr >> 1);
 +        }
++        if (detail != 0.0f) {
++            const float delta = detail * clarity / 32768.0f;
++            mix.left += (int32_t)(delta * vl);
++            mix.right += (int32_t)(delta * vr);
++        }
 +        if (!s) continue;
 +        int32_t cl = ((int32_t)s * vl) >> 15;
 +        int32_t cr = ((int32_t)s * vr) >> 15;
@@ -195,10 +250,52 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
 +        }
 +    }
 +    return mix;
++}
++
++/* Output-only ramp at 44.1 kHz, independent of the guest clock and save format. */
++enum { SPU_AUDIO_RAMP = 882 };
++static int s_enhance_mix;
++
++static inline float spu_enhance_step(int enhance) {
++    if (enhance && s_enhance_mix < SPU_AUDIO_RAMP) ++s_enhance_mix;
++    if (!enhance && s_enhance_mix) --s_enhance_mix;
++    return (float)s_enhance_mix / SPU_AUDIO_RAMP;
++}
++
++static inline void spu_soft_peak(int32_t *left, int32_t *right, float share) {
++    const double dry = 1.0 - share;
++    if (abs32(*left) > 28000)
++        *left = (int32_t)(clamp16(*left) * dry + audio_soft_peak(*left, 28000.0, 3000.0) * share);
++    if (abs32(*right) > 28000)
++        *right = (int32_t)(clamp16(*right) * dry + audio_soft_peak(*right, 28000.0, 3000.0) * share);
  }
  
  static void spu_render_block(int16_t* out_stereo, int frames) {
-@@ -1283,6 +1398,11 @@
+@@ -1171,6 +1334,14 @@
+         int cap = frames < SPU_SHADOW_TAP_FRAMES ? frames : SPU_SHADOW_TAP_FRAMES;
+         memset(s_shadow_tap, 0, (size_t)cap * sizeof(s_shadow_tap[0]));
+     }
++
++    if (s_shadow_tap_on) {
++        s_enhance_mix = 0;  /* The shadow verifier requires the unmodified Gaussian reference. */
++    }
++    int enhance = 0;
++#ifdef PSX_HAS_GAME_HOST
++    enhance = psx_game_enhanced_audio() && !s_shadow_tap_on;
++#endif
+ 
+     /* MotK intro FMV (and other XA-only scenes): active_mask stays 0 while
+      * CD/XA plays. Keep capture / noise / reverb / main sweeps (issue #103
+@@ -1256,6 +1427,8 @@
+                 mix_r += wet_r;
+             }
+ 
++            const float share = spu_enhance_step(enhance);
++            if (share > 0.0f) spu_soft_peak(&mix_l, &mix_r, share);
+             mix_l = clamp16(mix_l);
+             mix_r = clamp16(mix_r);
+             mix_l = ((int32_t)mix_l * main_l) >> 15;
+@@ -1283,6 +1456,11 @@
      static int16_t s_voice_sum[2048 * 2];
      int voice_sum_cap = frames < 2048 ? frames : 2048;
      int voice_sum_pos = 0;
@@ -210,9 +307,11 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
  
      for (int f = 0; f < frames; f++) {
          int32_t mix_l = 0;
-@@ -1294,12 +1414,7 @@
+@@ -1293,13 +1471,10 @@
+         int16_t main_l = chan_volume(spu_regs[reg_index(0x1F801D80u)], &sweep_main_env[0]);
          int16_t main_r = chan_volume(spu_regs[reg_index(0x1F801D82u)], &sweep_main_env[1]);
  
++        const float share = spu_enhance_step(enhance);
          if (enabled) {
 -            int32_t voice_l = 0;
 -            int32_t voice_r = 0;
@@ -220,11 +319,12 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
 -            int32_t rev_send_r = 0;
 -            int16_t v1_out = 0;   /* voice 1 post-envelope output (capture) */
 -            int16_t v3_out = 0;   /* voice 3 post-envelope output (capture) */
++            const float clarity = share * 0.3f;
 +            SpuVoiceMix voice_mix = {0};
  
              /* Volume sweeps step once per 44100 Hz sample on the same rate
               * machinery as ADSR; no-ops for direct-mode registers. Voice
-@@ -1314,32 +1429,25 @@
+@@ -1314,32 +1489,25 @@
              }
  
              if (any_voice) {
@@ -243,7 +343,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
 +                if (group_mask) {
 +                    /* Retain about 47% of the normalized pickup level, whose dominant tone is 44 Hz. */
 +                    const int gain = spu_group_gain_step(group_target) * 15 / 32;
-+                    voice_mix = mix_voice_frame(f, mix_voices, eon, group_mask, gain);
++                    voice_mix = mix_voice_frame(f, mix_voices, eon, group_mask, gain, clarity);
 +                    if (voice_mix.ended_group) {
 +                        s_group_voices &= ~voice_mix.ended_group;
 +                        group_mask = s_group_voices;
@@ -266,7 +366,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
 -            }
 +                } else
 +#endif
-+                    voice_mix = mix_voice_frame(f, mix_voices, eon, 0, 0);
++                    voice_mix = mix_voice_frame(f, mix_voices, eon, 0, 0, clarity);
 +            }
 +            const int32_t voice_l = voice_mix.left;
 +            const int32_t voice_r = voice_mix.right;
@@ -275,7 +375,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
              mix_l = voice_l;
              mix_r = voice_r;
              if (voice_sum_pos < voice_sum_cap) {
-@@ -1380,8 +1488,8 @@
+@@ -1380,8 +1548,8 @@
               * input-bus reading was chosen. Candidate for oracle check. */
              capture_write(0x0000u, cd_l);
              capture_write(0x0400u, cd_r);
@@ -286,7 +386,28 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
              capture_pos = (capture_pos + 2u) & 0x3FFu;
  
              /* Noise LFSR clock: free-running at the SPUCNT bits 8-13 rate,
-@@ -1689,6 +1797,8 @@
+@@ -1422,6 +1590,7 @@
+                 mix_r += wet_r;
+             }
+ 
++            if (s_enhance_mix) spu_soft_peak(&mix_l, &mix_r, share);
+             /* The 16-bit mix bus saturates BEFORE the main volume applies
+              * (documented mixer order: sum -> saturate -> main volume). */
+             mix_l = clamp16(mix_l);
+@@ -1544,7 +1713,11 @@
+     s_out_count -= frames;
+ }
+ 
+-void spu_output_flush(void) { s_out_head = 0; s_out_count = 0; }
++void spu_output_flush(void) {
++    s_out_head = 0;
++    s_out_count = 0;
++    s_enhance_mix = 0;
++}
+ uint64_t spu_output_overflow_drops(void) { return s_out_drops; }
+ 
+ void spu_debug_info(SpuDebugInfo* out) {
+@@ -1689,6 +1862,8 @@
                  /* bit0 ignored (16-byte alignment) — same masking as KEYON. */
                  voices[v].repeat_addr =
                      ((uint32_t)((uint16_t)value & ~1u) << 3) & (SPU_RAM_SIZE - 1u);
@@ -295,7 +416,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
              }
  
              /* Volume registers feed the sweep envelopes: a direct write
-@@ -1939,6 +2049,7 @@
+@@ -1939,6 +2114,7 @@
  }
  static int spu_r_voice(PstR *r, int idx) {
      SpuVoice *v = &voices[idx];
@@ -303,7 +424,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
      int32_t active = 0, sample_idx = 0;
      if (!pst_r_i32(r, &active) || !pst_r_u32(r, &v->cur_addr) ||
          !pst_r_u32(r, &v->repeat_addr) || !pst_r_u32(r,&v->sample_bank) ||
-@@ -1970,21 +2081,93 @@
+@@ -1970,21 +2146,93 @@
      (20u + 1u + 2u + 4u + 4u + 1u + 4u + 4u + 4u + 4u + 4u + 2u * (2u + 4u))
  #define SPU_SNAPSHOT_BASE_BYTES ((SPU_REG_COUNT*2u)+(SPU_VOICE_COUNT*SPU_VOICE_WIRE_BYTES)+SPU_SNAPSHOT_TAIL_BYTES)
  #define SPU_PRIVATE_WIRE_BYTES (SPU_PRIVATE_VOICES*(16u+1u+SPU_VOICE_WIRE_BYTES))
@@ -402,7 +523,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
      PstW w;
      uint32_t n = spu_snapshot_bytes();
      pst_w_init(&w, p, n);
-@@ -2016,11 +2199,35 @@
+@@ -2016,11 +2264,35 @@
          pst_w_u8(&w,private_modes[slot]);spu_w_voice(&w,SPU_VOICE_COUNT+(int)slot);
      }
      pst_w_u32(&w, (uint32_t)(psx_get_cycle_count() - s_clock));
@@ -439,7 +560,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
      private_enabled = len >= SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES;
      if(!private_enabled) {
          memset(voices+SPU_VOICE_COUNT,0,sizeof(SpuVoice)*SPU_PRIVATE_VOICES);
-@@ -2054,7 +2261,7 @@
+@@ -2054,7 +2326,7 @@
             !spu_r_voice(&r,SPU_VOICE_COUNT+(int)slot))return 0;
      }
      uint32_t phase = 0;
@@ -448,7 +569,7 @@ index 90c53597490cf1f1af51e13dff15f31c758b01ce..d11edf26102ed5feaf5347b2d779aa8a
      /* Anchor the SPU's sample phase to the restored clock NOW. boot_state
       * writes CLOCK before SPU, so the clock is already restored here. It used
       * to be applied lazily at the next catch-up -- after the guest had run on,
-@@ -2070,8 +2277,24 @@
+@@ -2070,8 +2342,24 @@
          s_clock_valid = 1;
      }
      spu_output_flush();

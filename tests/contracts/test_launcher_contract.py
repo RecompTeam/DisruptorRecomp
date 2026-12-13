@@ -102,6 +102,7 @@ require(
     initial["disruptor.analog_movement"] == 1 and initial["disruptor.vibration"] == 0,
     "the launcher must show analog movement on and controller vibration off by default",
 )
+require("disruptor.enhanced_audio" not in initial, "audio enhancement is built in")
 require(initial["disruptor.movie_fill"] == 1, "movie fill starts on")
 require(initial["disruptor.hd_movies"] == 0, "the optional HD pack starts off")
 require(initial["disruptor.enhanced_skyboxes"] == 1, "the enhanced skyboxes stay on for existing and new profiles")

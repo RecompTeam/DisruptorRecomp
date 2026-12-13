@@ -188,7 +188,7 @@ def check(launcher: Path, folder: Path) -> None:
     written = (folder / "data" / "keybinds.ini").read_text(encoding="utf-8")
     require(re.search(r"^up\s*=\s*K$", written, re.MULTILINE) is not None, "the key taken is written for Move forward")
 
-    # Audio's stops: three volume sliders, Bass's three parts, two switches, then Reset.
+    # Three volumes, three Bass choices, two mute switches and Reset.
     reset_stop = 9
     reset = drive(launcher, folder, "reset", "Tab " * reset_stop + "Space Escape", page=4)
     require(reset[reset_stop].popup != "-", "Space on the page's Reset link opens its question")

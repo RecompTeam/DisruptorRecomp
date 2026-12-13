@@ -17,6 +17,8 @@ void audio_trace_pcm(int tap, const int16_t *pcm, int frames) { (void)tap; (void
 void audio_trace_event(uint16_t kind, uint32_t a, uint32_t b) { (void)kind; (void)a; (void)b; }
 void psx_irq_raise(uint32_t bit, uint32_t detail) { (void)bit; (void)detail; }
 uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t bytes) { (void)data; (void)bytes; return crc; }
+static int enhanced_audio;
+int psx_game_enhanced_audio(void) { return enhanced_audio; }
 static bool shadow_enabled;
 bool spu_shadow_enabled(void) { return shadow_enabled; }
 void spu_shadow_reset(void) {}
@@ -457,7 +459,89 @@ static void slow_attack_and_a_new_start_do_not_reopen_the_first_block(void) {
     CHECK(voices[music_voice].repeat_addr == PICKUP_ADDRESS);
 }
 
+static void play_reverb(int16_t *output) {
+    prepare();
+    looping_sample(EFFECT_ADDRESS, 0x71);
+    voice(1, 26, EFFECT_ADDRESS, 0x2000, 0x1000);
+    spu_write(0x1F801DAAu, 0x8080u);
+    spu_write(0x1F801D98u, 2u);
+    spu_write(SPU_R_MBASE, 0x8000u);
+    spu_write(SPU_R_MLSAME, 0x80u);
+    spu_write(SPU_R_VLIN, 0x4000u);
+    spu_write(SPU_R_VIIR, 0x4000u);
+    key_on(2);
+    spu_render_block(output, 1024);
+}
+
+static void enhanced_capture_and_reverb_are_native(void) {
+    int16_t original[2048], enhanced[2048];
+    static uint8_t ram[SPU_RAM_SIZE];
+    play_reverb(original);
+    memcpy(ram, spu_ram, sizeof ram);
+    int captured = 0, wet = 0;
+    for (int index = 0x800; index < 0xC00; ++index) captured |= ram[index];
+    for (int index = 0x40000; index < SPU_RAM_SIZE; ++index) wet |= ram[index];
+    CHECK(captured && wet);
+    enhanced_audio = 1;
+    play_reverb(enhanced);
+    CHECK(memcmp(enhanced, original, sizeof original) != 0);
+    CHECK(memcmp(ram, spu_ram, sizeof ram) == 0);
+    shadow_enabled = true;
+    spu_render_block(enhanced, 1);
+    CHECK(s_enhance_mix == 0);
+    enhanced_audio = 0;
+}
+
+static void enhanced_sound_preserves_guest_audio(void) {
+    int16_t original[2048], enhanced[2048];
+    play_eight(33, original);
+    const uint32_t size = spu_snapshot_bytes();
+    uint8_t *baseline = malloc(size), *current = malloc(size);
+    CHECK(baseline && current);
+    spu_snapshot_write(baseline);
+    enhanced_audio = 1;
+    play_eight(33, enhanced);
+    spu_snapshot_write(current);
+    CHECK(memcmp(baseline, current, size) == 0);
+    CHECK(original[2000] >= 32760 && enhanced[2000] > 28000 && enhanced[2000] <= 31000);
+    CHECK(enhanced[2001] > 0 && abs(enhanced[2001] - original[2001]) < 64);
+    enhanced_audio = 0;
+    spu_render_block(enhanced, 1024);
+    CHECK(s_enhance_mix == 0 && enhanced[2000] == original[2000]);
+    free(baseline);
+    free(current);
+
+    prepare();
+    spu_write(0x1F801DAAu, 0x8001u);
+    spu_write(0x1F801DB0u, 0x7FFFu);
+    int16_t loud_cd[2] = {32767, 0};
+    spu_cd_audio_push(loud_cd, 1);
+    s_enhance_mix = 1;
+    spu_render_block(enhanced, 1);
+    CHECK(s_enhance_mix == 0 && enhanced[0] > 32000);
+
+    spu_write(0x1F801DAAu, 0);
+    s_enhance_mix = SPU_AUDIO_RAMP;
+    spu_render_block(enhanced, 1024);
+    CHECK(s_enhance_mix == 0);
+    spu_write(0x1F801DAAu, 0x8001u);
+    spu_cd_audio_push(loud_cd, 1);
+    spu_render_block(original, 1);
+    CHECK(original[0] > 32000);
+
+    SpuVoice boundary = {0};
+    boundary.env_level = 32767;
+    boundary.previous_samples[0] = 100;
+    boundary.previous_samples[1] = 200;
+    boundary.previous_samples[2] = 300;
+    boundary.samples[0] = 400;
+    boundary.phase = 2048;
+    CHECK(spu_dry_detail(&boundary, 250) == 0.0f);
+}
+
 int main(void) {
+    enhanced_capture_and_reverb_are_native();
+    enhanced_sound_preserves_guest_audio();
     classification_and_single_pickup();
     overlap_preserves_other_voices_and_state();
     gain_changes_smoothly_and_releases_reused_voices();

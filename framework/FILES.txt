@@ -12,6 +12,7 @@ recompiler/tests/test_reachable_discovery_codegen.py
 runtime/CMakeLists.txt
 runtime/chd_dependency.cmake
 +runtime/include/atomic_output_stream.h
++runtime/include/audio_peak.h
 runtime/include/cdrom.h
 runtime/include/crash_trace.h
 runtime/include/dirty_ram_interp.h

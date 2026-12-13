@@ -122,6 +122,75 @@ void a_change_of_cut_does_not_click() {
            "a loud 40 Hz tone switched between every cut moves no faster than twice the tone itself: no click");
 }
 
+void enhanced_audio_only_lifts_the_minimum_cut() {
+    BassFilter filter;
+    auto deep = tone(20.0, 44100, 44100, 10000.0);
+    filter.run(deep.data(), 44100, BassCut::original, 44100, true);
+    expect(level_db(deep, 0, 22050, 10000.0) < -7.0, "enhanced output softens 20 Hz");
+    for (const auto cut : {BassCut::reduced, BassCut::tv_speaker}) {
+        auto regular = tone(90.0, 44100, 44100, 10000.0);
+        auto enhanced = regular;
+        BassFilter normal, improved;
+        normal.run(regular.data(), 44100, cut, 44100);
+        improved.run(enhanced.data(), 44100, cut, 44100, true);
+        expect(regular == enhanced, "the selected bass filter is never applied twice");
+    }
+}
+
+void enhanced_edges_and_fast_switches() {
+    BassFilter filter;
+    std::vector<int16_t> constant(44100, -28000);
+    filter.run(constant.data(), 22050, BassCut::original, 44100, true);
+    int16_t switch_pair[] = {-28000, -28000, -28000, -28000};
+    filter.run(switch_pair, 1, BassCut::original, 44100, false);
+    filter.run(switch_pair + 2, 1, BassCut::original, 44100, true);
+    expect(std::abs(switch_pair[2] - switch_pair[0]) < 40, "reversing a fade keeps both filter histories");
+    int16_t edge[] = {28000, 0};
+    filter.run(edge, 1, BassCut::original, 44100, true);
+    expect(edge[0] > 30000 && edge[0] <= 32000 && std::abs(edge[1] - 28000) < 200,
+           "the loud channel is bounded without a sudden gain step in the other channel");
+}
+
+void independent_peaks() {
+    auto signal = tone(1000.0, 44100, 44100, 10000.0);
+    auto reference = signal;
+    for (int frame = 0; frame < 44100; ++frame) {
+        const double left = frame % 4410 < 441 ? 56000.0 : -56000.0;
+        signal[2 * frame] = static_cast<int16_t>(audio_soft_peak(left, 28000.0, 3000.0));
+    }
+    BassFilter filter, control;
+    filter.run(signal.data(), 44100, BassCut::original, 44100, true);
+    control.run(reference.data(), 44100, BassCut::original, 44100, true);
+    for (int frame = 882; frame < 44100; ++frame) {
+        expect(signal[2 * frame + 1] == reference[2 * frame + 1], "the clean channel remains identical");
+        expect(std::abs(signal[2 * frame]) <= 32000, "filter overshoot stays inside the output range");
+    }
+}
+
+void switching_mid_batch() {
+    using namespace disruptor::audio;
+    BassFilter filter;
+    std::vector<int16_t> constant(44100, -28000);
+    filter.run(constant.data(), 22050, BassCut::original, 44100, true);
+    std::vector<int16_t> transition(4000, -28000);
+    filter.run(transition.data(), 1, BassCut::original, 44100, false);
+    filter.run(transition.data() + 2, 1999, BassCut::reduced, 44100, false);
+    for (size_t i = 2; i < transition.size(); i += 2)
+        expect(std::abs(transition[i] - transition[i - 2]) < 100, "a third cutoff waits for the current fade");
+}
+
+void switching_is_independent_of_buffer_size() {
+    BassFilter whole, split;
+    std::vector<int16_t> one(6000, 28000);
+    auto two = one;
+    whole.run(one.data(), 200, BassCut::original, 44100, true);
+    split.run(two.data(), 200, BassCut::original, 44100, true);
+    whole.run(one.data() + 400, 2800, BassCut::reduced, 44100, false);
+    split.run(two.data() + 400, 201, BassCut::reduced, 44100, false);
+    split.run(two.data() + 802, 2599, BassCut::reduced, 44100, false);
+    expect(one == two, "a partial fade continues across audio batches");
+}
+
 void the_cut_is_shared_and_kept_in_range() {
     disruptor_bass_cut_set(2);
     expect(disruptor_bass_cut() == 2, "the chosen cut is kept");
@@ -132,7 +201,10 @@ void the_cut_is_shared_and_kept_in_range() {
     std::vector<int16_t> stereo = tone(40.0, 44100, 4410, 10000.0);
     const std::vector<int16_t> before = stereo;
     disruptor::audio::shape_output(stereo.data(), 4410, 44100);
-    expect(stereo == before, "with Original chosen the output is untouched");
+    BassFilter reference;
+    auto expected = before;
+    reference.run(expected.data(), 4410, BassCut::original, 44100, true);
+    expect(stereo == expected && stereo != before, "the host always applies the enhanced mix");
     disruptor_bass_cut_set(1);
     disruptor::audio::shape_output(stereo.data(), 4410, 44100);
     expect(stereo != before, "with a cut chosen the output is shaped");
@@ -141,12 +213,17 @@ void the_cut_is_shared_and_kept_in_range() {
 }  // namespace
 
 int main() {
+    enhanced_edges_and_fast_switches();
+    enhanced_audio_only_lifts_the_minimum_cut();
     original_leaves_the_sound_alone();
     each_cut_takes_the_low_end_and_keeps_the_rest();
     the_channels_are_filtered_apart();
     a_full_scale_edge_does_not_wrap();
     a_change_of_cut_or_rate_takes_effect_in_20_ms();
     a_change_of_cut_does_not_click();
+    independent_peaks();
+    switching_is_independent_of_buffer_size();
+    switching_mid_batch();
     the_cut_is_shared_and_kept_in_range();
     if (g_failures) return 1;
     std::cout << "bass cut: PASS\n";

@@ -95,6 +95,7 @@ void psx_game_after_input(void);
 int psx_game_blank_display(void);
 /* Nonzero when recent gameplay frames already arrive once per VBlank. */
 int psx_game_native_frame_cadence(void);
+int psx_game_enhanced_audio(void);
 /* The SPU's stereo output at `rate`, on the main thread, before any fade, gain or resampling: to change in place. */
 void psx_game_audio_output(int16_t *stereo, int frames, int rate);
 /* Hardware voice belongs to the title's shared-volume sound group, queried at KEYON and after loading a state. */
