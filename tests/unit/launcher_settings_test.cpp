@@ -444,12 +444,22 @@ void placements() {
             "Camera sway follows Draw distance");
     require(movies == std::vector<std::string_view>{"disruptor.movie_filter", "disruptor.movie_fill", "disruptor.hd_movies"},
             "Movies holds the filter, screen filling and optional HD pack controls");
-    require(experimental == std::vector<std::string_view>{"disruptor.field_of_view", "disruptor.shot_lights",
-                                                           "disruptor.dynamic_shadows", "disruptor.selection_wheels"},
-            "Experimental shows the player controls with Weapon and psionic wheels last");
+    std::vector<std::string_view> expected_experimental{"disruptor.field_of_view", "disruptor.shot_lights",
+                                                        "disruptor.dynamic_shadows", "disruptor.selection_wheels"};
+    require((find_option("video.renderer") != nullptr) == static_cast<bool>(DISRUPTOR_TEST_VULKAN),
+            "only builds with the hardware renderer offer Vulkan");
+    if (DISRUPTOR_TEST_VULKAN) expected_experimental.insert(expected_experimental.begin(), "video.renderer");
+    require(experimental == expected_experimental, "Experimental offers the compiled renderer before game controls");
 }
 
 void absent(const fs::path& folder) {
+    if (const auto* renderer = find_option("video.renderer")) {
+        const auto path = folder / "vulkan.toml";
+        SettingsFile profile(path);
+        require(profile.load() && profile.shown(*renderer) == 1, "new profiles start in OpenGL");
+        require(profile.set(*renderer, 2) && profile.load() && profile.shown(*renderer) == 2 &&
+                    has(path, "\"vulkan\""), "the experimental choice persists as the runtime renderer");
+    }
     SettingsFile settings(folder / "none" / "settings.toml");
     require(settings.load() && settings.readable(), "a missing file must read as defaults");
     require(settings.shown(option("disruptor.crosshair_size")) == 70 && Settings{}.crosshair_size == 70,

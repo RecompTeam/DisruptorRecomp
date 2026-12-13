@@ -19,7 +19,6 @@ NOT_OFFERED = {
     "video.frame_generation",
     "video.present_thread",
     "video.render_thread",
-    "video.renderer",
     "video.window_width",
     "video.auto_skip_fmv",
     "video.fast_boot",
@@ -93,7 +92,7 @@ rows = re.findall(ROW, options)
 keys = [key for _, key, _, _ in rows]
 constants = dict(re.findall(r"inline constexpr int (\w+) = (-?\d+);", read("src/game/settings/game_user_settings.h")))
 initial = {key: int(constants[value.split("::")[1]] if "::" in value else value) for _, key, _, value in rows}
-require(len(rows) == 95 and len(set(keys)) == 95, "the shared table must hold its 95 options, each key once")
+require(len(rows) == 96 and len(set(keys)) == 96, "the shared table must hold its 96 options, each key once")
 require(
     initial["disruptor.music_volume"] == initial["disruptor.sound_volume"] == 5,
     "the volumes start at their retail defaults",
@@ -204,7 +203,7 @@ automatic_settings = {
     "disruptor.smooth_fade",
     "disruptor.camera_projection",
 }
-launcher_only = {"disruptor.hd_movies"}
+launcher_only = {"disruptor.hd_movies", "video.renderer"}
 editable_keys = set(keys) - fixed_light_amounts - automatic_settings - launcher_only
 require(
     drawn == editable_keys,

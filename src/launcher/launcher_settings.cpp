@@ -27,6 +27,9 @@ constexpr const char* automatic_parent(std::string_view key) {
 }
 
 constexpr Placement placed[] = {
+#ifdef PSX_HAVE_VULKAN
+    {"video.renderer", Page::experimental, "Graphics"},
+#endif
     {"video.fullscreen", Page::display},
     {"video.vsync", Page::display},
     {"disruptor.resolution", Page::display},

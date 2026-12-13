@@ -3524,16 +3524,18 @@ void View::setting_row(const Option& option, float control, int depth) {
         break;
     }
     case Kind::choice: {
-        int index = value;
-        const int count = std::min(static_cast<int>(option.choices.size()), highest + 1);
-        const std::span<const char* const> shown(option.choices.data(), static_cast<std::size_t>(count));
+        // Preserve the software selection on profiles that explicitly chose it.
+        const int first = std::string_view(option.key) == "video.renderer" && value > 0 ? 1 : 0;
+        int index = value - first;
+        const int count = std::min(static_cast<int>(option.choices.size()), highest + 1) - first;
+        const std::span<const char* const> shown(option.choices.data() + first, static_cast<std::size_t>(count));
         float wanted = 0.0f;
         for (const char* choice : shown) wanted = std::max(wanted, ImGui::CalcTextSize(choice).x + ImGui::GetFontSize() * 1.4f);
         if (count <= 3 && wanted * static_cast<float>(count) <= control) {
-            if (segmented("##value", &index, shown, control)) session_.set(option, index);
+            if (segmented("##value", &index, shown, control)) session_.set(option, first + index);
         } else {
             ImGui::SetNextItemWidth(control);
-            if (ImGui::Combo("##value", &index, option.choices.data(), count)) session_.set(option, index);
+            if (ImGui::Combo("##value", &index, shown.data(), count)) session_.set(option, first + index);
         }
         break;
     }

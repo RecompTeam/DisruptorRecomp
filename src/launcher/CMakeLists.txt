@@ -88,6 +88,9 @@ add_library(disruptor-launcher-model STATIC
     "${PROJECT_SOURCE_DIR}/src/game/settings/options.cpp"
     "${PROJECT_SOURCE_DIR}/src/game/settings/user_folder.cpp"
     "${PROJECT_SOURCE_DIR}/src/game/settings/game_mark.cpp")
+if(PSX_ENABLE_VULKAN)
+    target_compile_definitions(disruptor-launcher-model PRIVATE PSX_HAVE_VULKAN=1)
+endif()
 target_include_directories(disruptor-launcher-model PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(disruptor-launcher-model PUBLIC
     disruptor-disc-import disruptor-launcher-config disruptor-achievements-launcher
@@ -303,6 +306,7 @@ if(BUILD_TESTING)
     add_executable(disruptor-launcher-settings-test "${PROJECT_SOURCE_DIR}/tests/unit/launcher_settings_test.cpp")
     target_include_directories(disruptor-launcher-settings-test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
     target_link_libraries(disruptor-launcher-settings-test PRIVATE disruptor-launcher-model)
+    target_compile_definitions(disruptor-launcher-settings-test PRIVATE DISRUPTOR_TEST_VULKAN=$<BOOL:${PSX_ENABLE_VULKAN}>)
     target_compile_definitions(disruptor-launcher-settings-test PRIVATE "DISRUPTOR_SOURCE_DIR=LR\"(${PROJECT_SOURCE_DIR})\"")
     add_test(NAME disruptor_launcher_settings COMMAND disruptor-launcher-settings-test)
 

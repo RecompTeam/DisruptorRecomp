@@ -32,6 +32,12 @@ repository instead. `build.sh` and `run.sh` read it too. Set
 `DISRUPTOR_COMPILER_LAUNCHER` to a compiler cache such as `ccache` and `build.sh`
 compiles through it.
 
+## Experimental Vulkan renderer
+
+After generating the game sources, configure a separate build directory with `cmake -S . -B build-vulkan -DPSX_ENABLE_VULKAN=ON`. Build it with `cmake --build build-vulkan --config Release`. You need `glslc` on PATH or in the Vulkan SDK. CMake can also use the Vulkan headers included with the fetched SDL3 sources. The runtime loads the graphics driver through SDL.
+
+In that build, choose **Experimental > Graphics > Renderer > Vulkan** in the launcher, or pass `--renderer vulkan` directly to the game. Vulkan draws game frames, movies and the settings overlay. It supports free look, multisampling, ambient occlusion, probe lighting and in-between frames. Extra live presentations use spare time before the next game tick when the surface supports nonblocking presentation.
+
 ## CI builds
 
 The `build` workflow uses the GCC toolchain on the Windows 2025 runner and a cached Ubuntu 24.04 image with SDL's build dependencies. To compare the two setups on GitHub, dispatch `build` twice on the same revision and select `baseline` for one run. Wait for the first run to finish before starting the second because both use the same concurrency group. A first run with a new Dockerfile or dependency list builds the image. Compare warm runs after each toolchain has populated its compiler cache. Both setups compile and run the same tests without the retail disc.
