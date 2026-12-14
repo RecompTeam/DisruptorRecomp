@@ -27,9 +27,7 @@ constexpr const char* automatic_parent(std::string_view key) {
 }
 
 constexpr Placement placed[] = {
-#ifdef PSX_HAVE_VULKAN
     {"video.renderer", Page::experimental, "Graphics"},
-#endif
     {"video.fullscreen", Page::display},
     {"video.vsync", Page::display},
     {"disruptor.resolution", Page::display},
@@ -294,6 +292,7 @@ template <typename Change> bool SettingsFile::change(Change&& alter) {
 }
 
 bool SettingsFile::set(const Option& option, int value) {
+    if (std::string_view(option.key) == "video.renderer" && (value < 0 || value > option.highest)) return false;
     if (settings::always_enabled(option.key) || settings::fixed_player_value(option.key) || automatic_parent(option.key)) return false;
     if (std::string_view(option.key) == rate_key && !disruptor_present_rate_accepted(value)) return false;
     return change([&](Settings& settings) { option.set(settings, value); });

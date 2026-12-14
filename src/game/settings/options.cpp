@@ -121,8 +121,11 @@ template <auto Has, auto Value> void set_thousandths(Settings& settings, int val
     settings.*Value = value / 1000.0;
 }
 
-#ifdef PSX_HAVE_VULKAN
 constexpr const char* renderers[] = {"Software", "OpenGL", "Vulkan"};
+#ifdef PSX_HAVE_VULKAN
+constexpr int renderers_offered = 3;
+#else
+constexpr int renderers_offered = 2;
 #endif
 constexpr const char* display_modes[] = {"Windowed", "Borderless fullscreen", "Exclusive fullscreen"};
 constexpr const char* aspects[] = {"4:3", "16:9", "21:9", "32:9", "Match window (up to 32:9)"};
@@ -238,11 +241,10 @@ constexpr Option slider(const char* key, const char* label, int initial, const c
 }
 
 constexpr Option option_list[] = {
-#ifdef PSX_HAVE_VULKAN
-    choice("video.renderer", "Renderer", 1,
-           "Applies on next launch",
-           renderers, saved<&Settings::has_renderer>, read<&Settings::renderer>, write<&Settings::has_renderer, &Settings::renderer>),
-#endif
+    choice("video.renderer", "Renderer", 1, "Applies on next launch",
+           renderers, saved<&Settings::has_renderer>, read<&Settings::renderer>,
+           write<&Settings::has_renderer, &Settings::renderer>, {}, renderers_offered,
+           renderers_offered == 3 ? nullptr : "Vulkan is unavailable in this version"),
     choice("video.fullscreen", "Display mode", 0,
            "Windowed: a resizable game window\n"
            "Borderless fullscreen: fills the desktop without borders\n"

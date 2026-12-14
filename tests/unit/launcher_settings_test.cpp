@@ -78,8 +78,8 @@ void table() {
             require(!one.choices.empty() && one.initial >= 0 && one.initial < static_cast<int>(one.choices.size()) &&
                     one.initial <= one.highest && one.highest < static_cast<int>(one.choices.size()), "a choice starts outside its list");
         if (one.kind == Kind::choice && one.highest < static_cast<int>(one.choices.size()) - 1)
-            require(std::string_view(one.key) == "disruptor.draw_distance",
-                    "only draw distance offers fewer choices than it names");
+            require(std::string_view(one.key) == "disruptor.draw_distance" || std::string_view(one.key) == "video.renderer",
+                    "only draw distance and the renderer can limit their choices");
         require(!one.notice || std::string_view(one.key) == "disruptor.multisampling" ||
                     (one.kind == Kind::choice && one.highest < static_cast<int>(one.choices.size()) - 1) ||
                     (one.kind == Kind::toggle && one.highest == 0),
@@ -446,9 +446,7 @@ void placements() {
             "Movies holds the filter, screen filling and optional HD pack controls");
     std::vector<std::string_view> expected_experimental{"disruptor.field_of_view", "disruptor.shot_lights",
                                                         "disruptor.dynamic_shadows", "disruptor.selection_wheels"};
-    require((find_option("video.renderer") != nullptr) == static_cast<bool>(DISRUPTOR_TEST_VULKAN),
-            "only builds with the hardware renderer offer Vulkan");
-    if (DISRUPTOR_TEST_VULKAN) expected_experimental.insert(expected_experimental.begin(), "video.renderer");
+    expected_experimental.insert(expected_experimental.begin(), "video.renderer");
     require(experimental == expected_experimental, "Experimental offers the compiled renderer before game controls");
 }
 
@@ -457,8 +455,17 @@ void absent(const fs::path& folder) {
         const auto path = folder / "vulkan.toml";
         SettingsFile profile(path);
         require(profile.load() && profile.shown(*renderer) == 1, "new profiles start in OpenGL");
-        require(profile.set(*renderer, 2) && profile.load() && profile.shown(*renderer) == 2 &&
-                    has(path, "\"vulkan\""), "the experimental choice persists as the runtime renderer");
+        require(renderer->choices.size() == 3 && std::string_view(renderer->choices[2]) == "Vulkan",
+                "Vulkan remains visible when unavailable");
+        if (DISRUPTOR_TEST_VULKAN) {
+            require(profile.set(*renderer, 2) && profile.load() && profile.shown(*renderer) == 2 &&
+                        has(path, "\"vulkan\""), "the development build can still select Vulkan");
+        } else {
+            write(path, "[video]\nrenderer = \"vulkan\"\n");
+            require(profile.load() && profile.shown(*renderer) == 1 && !profile.set(*renderer, 2) &&
+                        has(path, "\"vulkan\""), "a saved Vulkan choice falls back to OpenGL without rewriting the profile");
+            require(profile.set(*renderer, 1) && has(path, "\"opengl\""), "OpenGL remains available");
+        }
     }
     SettingsFile settings(folder / "none" / "settings.toml");
     require(settings.load() && settings.readable(), "a missing file must read as defaults");
@@ -562,6 +569,10 @@ void round_trip(const fs::path& folder) {
         require(settings.load(), "the file must load");
         if ((one.kind == Kind::choice && one.highest < static_cast<int>(one.choices.size()) - 1) ||
             (one.kind == Kind::toggle && one.highest == 0)) {
+            if (std::string_view(one.key) == "video.renderer") {
+                require(!settings.set(one, 2) && settings.shown(one) == 1, "an unavailable renderer cannot be selected");
+                continue;
+            }
             require(settings.set(one, one.highest + 1) && settings.shown(one) == one.initial,
                     "a value past the offered ones, written by an older build, shows as the first");
             fs::remove(file);

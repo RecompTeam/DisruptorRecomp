@@ -142,6 +142,10 @@ include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/game/settings")
 add_compile_definitions(PSX_HAS_GAME_USER_SETTINGS=1)
 option(PSX_ENABLE_VULKAN "Build the experimental Disruptor Vulkan renderer" OFF)
+if(DEFINED PSX_GAME_VERSION AND NOT PSX_GAME_VERSION STREQUAL "")
+    # A release must not inherit the developer build's cached Vulkan opt-in.
+    set(PSX_ENABLE_VULKAN OFF)
+endif()
 set(PSX_VULKAN_GAME_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render")
 include("${PSXRECOMP_ROOT}/runtime/runtime.cmake")
 # The depfile names the hash header by a relative path and its rule by an absolute one, so a new key was missed.

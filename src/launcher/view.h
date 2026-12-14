@@ -172,7 +172,7 @@ private:
     void page_title(const char* text);
     void group_heading(const char* name, bool first);
     bool toggle(const char* id, bool* value);
-    bool segmented(const char* id, int* index, std::span<const char* const> choices, float width);
+    bool segmented(const char* id, int* index, std::span<const char* const> choices, float width, bool lock_last = false);
     // A value on its way to `target` over `seconds`, eased out: while it moves the window draws again. At once without animations.
     float eased(unsigned id, float target, float seconds);
     // A modal's opacity: it fades in, and leaves at once.

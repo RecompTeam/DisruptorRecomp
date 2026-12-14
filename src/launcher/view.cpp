@@ -848,7 +848,7 @@ void View::sidebar(const UpdateView& update) {
     rule();
     for (const Page page : sidebar_pages) {
         const int index = static_cast<int>(page);
-        if (page == Page::experimental || page == Page::troubleshooting) rule();
+        if (page == Page::experimental || page == Page::achievements || page == Page::troubleshooting) rule();
         const std::string text = text_of(page_labels()[index]);
         ImGui::PushID(index);
         if (item(page_icons[index], text.c_str(), screen_ == Screen::settings && page_ == index, nullptr, true)) {
@@ -1209,7 +1209,12 @@ void View::steam_popup() {
         else {
             wrapped("Exit Steam before saving. On Steam Deck, use Desktop Mode");
             ImGui::Checkbox("Skip launcher when starting from Steam", &steam_direct_);
-            if (profile.installed) muted("Update to use this copy of the game");
+            if (steam_direct_) {
+                muted("To change this later, open the launcher outside Steam");
+            } else if (profile.installed) {
+                muted(profile.direct ? "Choose Update shortcut to show the launcher again"
+                                     : "Update to use this copy of the game");
+            }
             ImGui::Spacing();
             const bool update = ImGui::Button(profile.installed ? "Update shortcut" : "Add to Steam");
             ImGui::SameLine();
@@ -2918,7 +2923,7 @@ bool View::toggle(const char* id, bool* value) {
     return pressed;
 }
 
-bool View::segmented(const char* id, int* index, std::span<const char* const> choices, float width) {
+bool View::segmented(const char* id, int* index, std::span<const char* const> choices, float width, bool lock_last) {
     ImGui::PushID(id);
     bool changed = false;
     const float part = width / static_cast<float>(choices.size());
@@ -2933,6 +2938,7 @@ bool View::segmented(const char* id, int* index, std::span<const char* const> ch
     ImGuiID focused = 0;
     ImVec2 focused_at;
     for (std::size_t choice = 0; choice < choices.size(); ++choice) {
+        if (lock_last && choice + 1 == choices.size()) continue;
         ImGui::PushID(static_cast<int>(choice));
         ImGui::SetCursorScreenPos(at + ImVec2(part * static_cast<float>(choice), 0.0f));
         if (control("##part", ImVec2(part, height)) && *index != static_cast<int>(choice)) {
@@ -2962,8 +2968,10 @@ bool View::segmented(const char* id, int* index, std::span<const char* const> ch
         const bool chosen = *index == static_cast<int>(choice);
         ImFont* font = chosen ? bold_ : body_;
         const ImVec2 size = font->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, choices[choice]);
+        const bool disabled = lock_last && choice + 1 == choices.size();
+        const float opacity = disabled ? alpha * ImGui::GetStyle().DisabledAlpha : alpha;
         draw->AddText(font, ImGui::GetFontSize(), left + ImVec2((part - size.x) * 0.5f, (height - size.y) * 0.5f),
-                      colour(chosen ? 0xffffff : kMuted, alpha), choices[choice]);
+                      colour(chosen ? 0xffffff : kMuted, opacity), choices[choice]);
     }
     focus_ring(focused, focused_at, focused_at + ImVec2(part, height), ImGui::GetStyle().FrameRounding);
     segment_focused_ = focused != 0;
@@ -3476,7 +3484,7 @@ void View::setting_row(const Option& option, float control, int depth) {
     ImGui::PushFont(nullptr, kSmallSize);
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(kHint));
     if (explained && summary != std::end(summaries)) ImGui::TextUnformatted(summary->second);
-    if (described && !explained) hint_lines(option.hint, text_width);
+    if (described && !explained && !(key == "video.renderer" && option.notice)) hint_lines(option.hint, text_width);
     if (option.notice && !explained) {
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(kAmber));
         ImGui::TextUnformatted(option.notice);
@@ -3514,14 +3522,26 @@ void View::setting_row(const Option& option, float control, int depth) {
     }
     case Kind::choice: {
         // Preserve the software selection on profiles that explicitly chose it.
-        const int first = std::string_view(option.key) == "video.renderer" && value > 0 ? 1 : 0;
+        const bool renderer = key == "video.renderer";
+        const int first = renderer && value > 0 ? 1 : 0;
+        const bool locked = renderer && highest < 2;
         int index = value - first;
-        const int count = std::min(static_cast<int>(option.choices.size()), highest + 1) - first;
+        const int total = static_cast<int>(option.choices.size());
+        const int count = (locked ? total : std::min(total, highest + 1)) - first;
         const std::span<const char* const> shown(option.choices.data() + first, static_cast<std::size_t>(count));
         float wanted = 0.0f;
         for (const char* choice : shown) wanted = std::max(wanted, ImGui::CalcTextSize(choice).x + ImGui::GetFontSize() * 1.4f);
         if (count <= 3 && wanted * static_cast<float>(count) <= control) {
-            if (segmented("##value", &index, shown, control)) session_.set(option, first + index);
+            if (segmented("##value", &index, shown, control, locked)) session_.set(option, first + index);
+        } else if (locked) {
+            ImGui::SetNextItemWidth(control);
+            if (ImGui::BeginCombo("##value", index >= 0 ? shown[index] : nullptr)) {
+                for (int i = 0; i < count; ++i) {
+                    if (ImGui::Selectable(shown[i], i == index, i + first > highest ? ImGuiSelectableFlags_Disabled : 0))
+                        session_.set(option, first + i);
+                }
+                ImGui::EndCombo();
+            }
         } else {
             ImGui::SetNextItemWidth(control);
             if (ImGui::Combo("##value", &index, shown.data(), count)) session_.set(option, first + index);
