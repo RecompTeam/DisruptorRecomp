@@ -187,20 +187,51 @@ def published_names(channel: str, players: list[str], packed: tuple[str, ...], s
 INSTALL = f'<a id="{INSTALL_ANCHOR}"></a>\n## Install\n\nYour own Disruptor (USA, SLUS-00224) disc image is needed\n'
 
 
-def download_badges(body: str, version: str, digests: dict[str, str], root: Path = ROOT) -> str:
+def valid_score(value: object) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(r"(0|[1-9]\d*)/[1-9]\d*", value):
+        return False
+    flagged, total = map(int, value.split("/"))
+    return flagged <= total
+
+
+def download_badges(
+    body: str, version: str, digests: dict[str, str], root: Path = ROOT, *, scores: dict[str, str] | None = None
+) -> str:
     """Add hash-specific reports to the handwritten Download table."""
     table = re.search(
-        r"^## Download\n+(?:### Windows[^\n]*\n+)?((?:\|[^\n]*\|\n?)+)"
+        r"^ {0,3}##[ \t]+Download[ \t]*\n+(?:### Windows[^\n]*\n+)?((?:\|[^\n]*\|\n?)+)"
         r"(?:\n+### Linux[^\n]*\n+((?:\|[^\n]*\|\n?)+))?",
         body,
         re.MULTILINE,
     )
+    names = [name for platform in PLATFORMS.values() for name in platform.player_files]
+    if not table and set(names) <= digests.keys():
+        if re.search(r"^ {0,3}##[ \t]+Download\b", body, re.MULTILINE | re.IGNORECASE):
+            raise SystemExit("Expected a Download table for the four release files")
+        labels = ("Installer", "Portable ZIP", "AppImage", "Portable tar.gz")
+        rows = [
+            f"| {label} | [{label}]({REPOSITORY}/releases/download/{version}/{name}) |"
+            for name, label in zip(names, labels, strict=True)
+        ]
+        body = "## Download\n\n| System | File |\n| --- | --- |\n" + "\n".join(rows) + "\n\n" + body
+        return download_badges(body, version, digests, root, scores=scores)
     if not table:
         return body
+    if table.end() < len(body) and body[table.end()] != "\n":
+        raise SystemExit("Separate the Download table from the next paragraph with a blank line")
     snapshot = root / "release" / "notes" / f"{version}.virustotal.json"
-    scores = json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.is_file() else {}
-    rows = [line for group in table.groups() if group for line in group.splitlines()[2:]]
-    names = [name for platform in PLATFORMS.values() for name in platform.player_files]
+    if scores is None:
+        scores = json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.is_file() else {}
+    rows = []
+    for group in table.groups():
+        if not group:
+            continue
+        lines = group.splitlines()
+        if len(lines) < 3 or not re.fullmatch(r"\|(?:[ \t]*:?-+:?[ \t]*\|){2,4}", lines[1]):
+            raise SystemExit("Invalid Download table separator")
+        if any(r"\|" in line or line.count("|") != lines[1].count("|") for line in lines):
+            raise SystemExit("Inconsistent Download table columns")
+        rows.extend(lines[2:])
     if len(rows) != len(names):
         raise SystemExit("Expected four rows in the release Download table")
     result = ["## Download"]
@@ -215,20 +246,19 @@ def download_badges(body: str, version: str, digests: dict[str, str], root: Path
         if len(cells) < 2:
             raise SystemExit(f"Missing download column for {name}")
         download = cells[0] if table[2] else cells[1]
-        if f"]({REPOSITORY}/releases/download/{version}/{name})" not in download:
+        link = re.match(r"\s*\[([^\[\]`]+)\]\(([^)]+)\)", download)
+        if not link or not link[1].strip() or link[2] != f"{REPOSITORY}/releases/download/{version}/{name}":
             raise SystemExit(f"Expected a download link to {version}/{name}")
         digest = digests.get(name, "")
         if not re.fullmatch(r"[a-f0-9]{64}", digest):
             raise SystemExit(f"Missing SHA-256 for {name}")
-        score = scores.get(digest, "Report")
+        score = "Report"
         color = "blue"
-        if score != "Report":
-            if not isinstance(score, str) or not re.fullmatch(r"(0|[1-9]\d*)/[1-9]\d*", score):
+        if digest in scores:
+            score = scores[digest]
+            if not valid_score(score):
                 raise SystemExit(f"Invalid VirusTotal score for {name}")
-            flagged, total = map(int, score.split("/"))
-            if flagged > total:
-                raise SystemExit(f"Invalid VirusTotal score for {name}")
-            color = "orange" if flagged else "brightgreen"
+            color = "brightgreen" if score.startswith("0/") else "orange"
         badge = f"https://img.shields.io/badge/-{score.replace('/', '%2F')}-{color}"
         report = f"https://www.virustotal.com/gui/file/{digest}/detection"
         result.append(
@@ -908,6 +938,45 @@ def write_linux_archive(destination: Path, payload: dict[str, bytes]) -> None:
             raise SystemExit("Unexpected files after the Linux archive payload")
 
 
+def collect_reports(work: Path, repository: str, version: str, commit: str, digests: dict[str, str]) -> dict[str, str]:
+    """Run the release workflow and keep its hash-keyed results for previews."""
+    downloads = {name: digests[name] for system in PLATFORMS.values() for name in system.player_files}
+    snapshot = ROOT / "release" / "notes" / f"{version}.virustotal.json"
+    head = subprocess.check_output(["gh", "api", f"repos/{repository}/commits/main", "--jq", ".sha"], text=True)
+    if head.strip() != commit:
+        raise SystemExit("The release draft and main must point to the same commit before scanning")
+    dispatch = {
+        "ref": "main",
+        "return_run_details": True,
+        "inputs": {"version": version, "digests": json.dumps(downloads)},
+    }
+    endpoint = f"repos/{repository}/actions/workflows/virustotal.yml/dispatches"
+    response = subprocess.check_output(
+        ["gh", "api", endpoint, "--method", "POST", "--input", "-"], input=json.dumps(dispatch), encoding="utf-8"
+    )
+    run = str(int(json.loads(response)["workflow_run_id"]))
+    print(f"VirusTotal reports: https://github.com/{repository}/actions/runs/{run}", flush=True)
+    subprocess.run(["gh", "run", "watch", run, "--repo", repository, "--exit-status", "--interval", "15"], check=True)
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        subprocess.run(
+            ["gh", "run", "download", run, "--repo", repository, "--name", "virustotal", "--dir", folder],
+            check=True,
+        )
+        scores = json.loads((Path(folder) / "virustotal.json").read_text(encoding="utf-8"))
+    if (
+        not isinstance(scores, dict)
+        or set(scores) != set(downloads.values())
+        or not all(map(valid_score, scores.values()))
+    ):
+        raise SystemExit("Expected a valid VirusTotal result for every release hash")
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=snapshot.parent) as folder:
+        candidate = Path(folder) / snapshot.name
+        candidate.write_text(json.dumps(scores, indent=2) + "\n", encoding="utf-8")
+        candidate.replace(snapshot)
+    return scores
+
+
 def add_to_release(
     work: Path,
     repository: str,
@@ -932,9 +1001,9 @@ def add_to_release(
         raise SystemExit(f"{version} was made from {release['targetCommitish']}, this build from {commit}")
     expected = verify_windows_draft(work, repository, version, commit, release["assets"]) | linux_digests
     body = with_install(release["body"].replace("\r\n", "\n"), platform)
-    body = download_badges(body, version, expected)
-    (work / "body.md").write_text(body, encoding="utf-8", newline="\n")
+    scores = None
     if release["isDraft"]:
+        download_badges(body, version, expected, scores={})
         remote = {asset["name"]: asset.get("digest") for asset in release["assets"]}
         if any(name not in expected or digest != f"sha256:{expected[name]}" for name, digest in remote.items()):
             raise SystemExit("The draft contains a different Linux asset. Check the original signed packing.")
@@ -942,6 +1011,13 @@ def add_to_release(
         if missing:
             verify_draft_assets(repository, version, commit, {name: expected[name] for name in remote})
             subprocess.run(["gh", "release", "upload", version, "--repo", repository, *missing], check=True)
+        if all(name in expected for system in PLATFORMS.values() for name in system.player_files):
+            if remote_tag_commit(version) not in (None, commit):
+                raise SystemExit("The release tag points to another commit")
+            verify_draft_assets(repository, version, commit, expected)
+            scores = collect_reports(work, repository, version, commit, expected)
+    body = download_badges(body, version, expected, scores=scores)
+    (work / "body.md").write_text(body, encoding="utf-8", newline="\n")
     verify_draft_assets(repository, version, commit, expected, draft=release["isDraft"])
     tag_commit = remote_tag_commit(version)
     if tag_commit != commit and (tag_commit is not None or not release["isDraft"]):

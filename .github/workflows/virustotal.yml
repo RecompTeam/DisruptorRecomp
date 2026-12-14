@@ -1,0 +1,57 @@
+name: Release VirusTotal reports
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Draft release tag (leave both fields blank for a read-only API check)
+        required: false
+        type: string
+      digests:
+        description: Verified SHA-256 values from the release packager
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: virustotal-release
+  cancel-in-progress: false
+
+jobs:
+  reports:
+    if: github.repository == 'RecompTeam/DisruptorRecomp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      # GitHub requires push access to list unpublished releases.
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_DIGESTS: ${{ inputs.digests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the four downloads
+        if: inputs.version != '' || inputs.digests != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_virustotal.py fetch
+      - name: Get reports and submit missing files
+        if: inputs.version != '' || inputs.digests != ''
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: python3 tools/release_virustotal.py scan
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.version != '' || inputs.digests != ''
+        with:
+          name: virustotal
+          path: ${{ runner.temp }}/virustotal.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check API access using the published 0.22.0 installer
+        if: inputs.version == '' && inputs.digests == ''
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: python3 tools/release_virustotal.py check

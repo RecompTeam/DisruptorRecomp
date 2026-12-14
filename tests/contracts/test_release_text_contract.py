@@ -3,6 +3,7 @@
 
 import ast
 import base64
+import hashlib
 import importlib
 import json
 import subprocess
@@ -45,6 +46,39 @@ require(
     "a time base must distinguish every native frame",
 )
 package_release = importlib.import_module("package_release")
+release_virustotal = importlib.import_module("release_virustotal")
+
+with tempfile.TemporaryDirectory() as folder:
+    directory = Path(folder)
+    downloads = release_virustotal.DOWNLOADS
+    expected = {}
+    for name in downloads:
+        (directory / name).write_bytes(name.encode())
+        expected[name] = hashlib.sha256(name.encode()).hexdigest()
+    stats = {"malicious": 1, "suspicious": 0, "harmless": 0, "undetected": 65, "timeout": 3, "failure": 1}
+    client = release_virustotal.VirusTotal("test")
+    known = [
+        {"data": {"attributes": {"sha256": expected[name], "last_analysis_stats": stats}}} for name in downloads[1:]
+    ]
+    complete = {
+        "meta": {"file_info": {"sha256": expected[downloads[0]]}},
+        "data": {"attributes": {"status": "completed", "stats": stats}},
+    }
+    responses = [{}, {"data": {"id": "test"}}, *known, {"data": {"attributes": {"status": "queued"}}}, complete]
+    with patch.object(client, "request", side_effect=responses) as requests:
+        scores = client.scan(directory, expected)
+        require(scores == dict.fromkeys(expected.values(), "1/66"), "only engines returning verdicts count")
+        uploads = [call.args[1] for call in requests.call_args_list if len(call.args) == 2]
+        require(uploads == [directory / downloads[0]], "only the unknown download goes to VirusTotal")
+    (directory / downloads[-1]).write_bytes(b"changed")
+    with patch.object(client, "request") as requests:
+        try:
+            client.scan(directory, expected)
+        except ValueError as error:
+            require("SHA-256 mismatch" in str(error), "unexpected verification failure")
+        else:
+            raise AssertionError("an altered download was accepted")
+        requests.assert_not_called()
 
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
@@ -59,6 +93,15 @@ with tempfile.TemporaryDirectory() as folder:
     snapshot = notes / f"{version}.virustotal.json"
     snapshot.write_text(json.dumps({digests[files[0]]: "1/66", digests[files[1]]: "0/60"}), encoding="utf-8")
     rendered = package_release.download_badges(table, version, digests, root)
+    inline_code = table.replace("[File]", "`[File]").replace(".exe)", ".exe)`")
+    invalid_separator = "  " + table.replace("| --- | --- |", "| x | y |")
+    extra_row = table + "Extra | [Download](https://example.com/file)\n"
+    escaped = table.replace("System | File", r"System \| File")
+    for malformed in (inline_code, invalid_separator, extra_row, escaped, "  ## Download\n\nBroken table\n"):
+        require(
+            refused(lambda page=malformed: package_release.download_badges(page, version, digests, root)),
+            "malformed download links and tables must stop before dispatch",
+        )
     require(
         rendered.count("| ⬇️ Download | 🛡️ VirusTotal |") == 2
         and rendered.index("### Windows")

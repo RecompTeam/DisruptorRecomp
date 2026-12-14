@@ -81,10 +81,20 @@ python tools/package_release.py --version v0.3.1 --build build --zstd-license <z
   run `python tools/package_release.py --version v0.23.0 --preview-notes`
   to check `build/releases/v0.23.0/preview.md` before signing. For another
   release, use its tag throughout.
-- Record checked VirusTotal results in `release/notes/v0.23.0.virustotal.json`
-  as a JSON object mapping each lowercase SHA-256 to a string such as `"1/66"`.
-  A missing result gives a clickable `Report` badge. Each link opens the
-  current report for the exact download. The counts in the notes are a snapshot.
+- Set the GitHub Actions secret `VT_API_KEY` once. The publisher needs access
+  to dispatch and read Actions runs. Run the workflow with both fields empty
+  to check the key against the published v0.22.0 Setup report without uploading files.
+  When Linux finishes a draft with a Download
+  table, the packager starts `virustotal.yml` on main at the release commit.
+  The workflow checks the four player downloads against the verified hashes.
+  It reads existing reports and submits unknown files to public VirusTotal
+  before publication. Only use this for files ready for public distribution.
+- The publisher waits for the reports and stores the snapshot in
+  `release/notes/v0.23.0.virustotal.json`, keyed by SHA-256. A preview with no
+  score shows a clickable `Report` badge. A nonzero score is displayed.
+  If the workflow fails, fix the reported error and repeat the Linux publish
+  command with the same signed files while main still points to the release commit.
+  It resumes the draft without replacing assets and queries VirusTotal again.
 - The .NET SDK runs the pinned Velopack packer, the version of the C library
   the launcher links.
 - Windows portable packaging uses PowerShell 7 (`pwsh`) and starts
