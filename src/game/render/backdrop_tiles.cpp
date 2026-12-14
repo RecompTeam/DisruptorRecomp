@@ -70,7 +70,7 @@ void tell_panorama(const CPUState *cpu) {
     const auto word = [cpu](uint32_t address) { return cpu->read_word(address); };
     // A turn in Training's green corridor queues a side opening that is gone two ticks later.
     const uint32_t sector = word(0x80077630u) & 255u;
-    const bool corridor = (sector >= 128u && sector <= 130u) || sector == 150u || sector == 151u;
+    const bool corridor = (sector >= 128u && sector <= 131u) || sector == 150u || sector == 151u;
     g_sky_lifetime = corridor && (word(0x80071354u) & 255u) == 1u && (word(0x80071518u) & 255u) == 1u
         ? 2u : kSkyVBlanks;
     const uint32_t descriptor = cpu->read_word(sky::kDescriptorPointer);

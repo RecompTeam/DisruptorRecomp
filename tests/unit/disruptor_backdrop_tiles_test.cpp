@@ -763,6 +763,12 @@ void test_sky_behind_the_world() {
     run_seam(cpu, kQueuedSeam, kQueuedWord);
     expect(disruptor_backdrop_tiles_sky_behind(1303u) == 1, "a fresh opening still shows sky in Training");
     expect(disruptor_backdrop_tiles_sky_behind(1304u) == 0, "the green corridor returns to solid fog after the turn");
+    seed_word(kVBlanks, 1400u);
+    seed_word(0x80077630u, 131u);
+    run_seam(cpu, kLeftSeam, kLeftWord);
+    run_seam(cpu, kQueuedSeam, kQueuedWord);
+    expect(disruptor_backdrop_tiles_sky_behind(1402u) == 1 && !disruptor_backdrop_tiles_sky_behind(1403u),
+           "the side opening in sector 131 must not leave the distant doorway transparent");
     *g_marks = PsxWsScreenTiles{};
 }
 
