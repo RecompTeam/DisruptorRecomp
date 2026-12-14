@@ -48,6 +48,38 @@ package_release = importlib.import_module("package_release")
 
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
+    notes = root / "release" / "notes"
+    notes.mkdir(parents=True)
+    version = "v0.23.0"
+    files = [name for platform in package_release.PLATFORMS.values() for name in platform.player_files]
+    digests = {name: f"{index:064x}" for index, name in enumerate(files)}
+    table = "## Download\n\n| System | File |\n| --- | --- |\n"
+    for name in files:
+        table += f"| OS | [File]({package_release.REPOSITORY}/releases/download/{version}/{name}) |\n"
+    snapshot = notes / f"{version}.virustotal.json"
+    snapshot.write_text(json.dumps({digests[files[0]]: "1/66", digests[files[1]]: "0/60"}), encoding="utf-8")
+    rendered = package_release.download_badges(table, version, digests, root)
+    require(
+        rendered.count("| ⬇️ Download | 🛡️ VirusTotal |") == 2
+        and rendered.index("### Windows")
+        < rendered.index(files[1])
+        < rendered.index("### Linux")
+        < rendered.index(files[2])
+        and "1%2F66-orange" in rendered
+        and "0%2F60-brightgreen" in rendered
+        and rendered.count("VirusTotal Report") == 2
+        and "img.shields.io/github/downloads/" not in rendered
+        and package_release.download_badges(rendered, version, digests, root) == rendered,
+        "release badges must preserve the scores, fallback and download links across retries",
+    )
+    digests[files[1]] = "a" * 64
+    refreshed = package_release.download_badges(rendered, version, digests, root)
+    require("0/60" not in refreshed and "a" * 64 in refreshed, "a rebuilt ZIP cannot inherit the prior score")
+    snapshot.write_text(json.dumps({digests[files[0]]: "7/0"}), encoding="utf-8")
+    require(refused(lambda: package_release.download_badges(table, version, digests, root)), "invalid score refused")
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
     (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
     newest = "v0.2.0-alpha.1"
     require(
@@ -201,11 +233,38 @@ with tempfile.TemporaryDirectory() as folder:
         patch.object(package_release, "verify_draft_assets"),
         patch.object(package_release, "remote_tag_commit", return_value=None),
     ):
-        package_release.add_to_release(work, "RecompTeam/DisruptorRecomp", newest, "abc123", linux, ["app"])
+        package_release.add_to_release(work, "RecompTeam/DisruptorRecomp", newest, "abc123", linux, ["app"], {})
     require(
         (work / "body.md").read_bytes() == package_release.with_install(original, linux).encode("utf-8"),
         "adding the Linux files retains Unicode release text and writes single LF line endings",
     )
+    with (
+        patch.object(package_release.subprocess, "run", wraps=release_command) as commands,
+        patch.object(package_release, "verify_windows_draft", return_value={}),
+        patch.object(package_release, "verify_draft_assets", side_effect=SystemExit("draft changed")),
+    ):
+        require(
+            refused(lambda: package_release.add_to_release(work, "repo", newest, "abc123", linux, ["app"], {}))
+            and len(commands.call_args_list) == 1,
+            "a publication detected during draft verification must stop before uploading",
+        )
+    reply = json.dumps({"body": original, "targetCommitish": "abc123", "isDraft": False, "assets": []}).encode()
+    with (
+        patch.object(package_release.subprocess, "run", wraps=release_command) as commands,
+        patch.object(package_release, "verify_windows_draft", return_value={}),
+        patch.object(package_release, "remote_tag_commit", return_value="abc123"),
+    ):
+        package_release.add_to_release(work, "repo", newest, "abc123", linux, [], {})
+        require(
+            [call.args[0][2] for call in commands.call_args_list] == ["view", "view", "edit"],
+            "a verified published release can only receive a text edit",
+        )
+        require(
+            refused(
+                lambda: package_release.add_to_release(work, "repo", newest, "abc123", linux, [], {"app": "a" * 64})
+            ),
+            "reject a published release with missing files",
+        )
 
 
 def payload_unpacks_bundled_mods() -> bool:
@@ -295,6 +354,34 @@ MANIFEST = json.dumps(
     }
 ).encode()
 ZIP_DIGEST = "a" * 64
+
+with tempfile.TemporaryDirectory() as folder:
+    portable = Path(folder) / package_release.WINDOWS_PORTABLE
+    payload = {
+        release_smoke.WINDOWS_PORTABLE_ENTRY: b"launcher",
+        "current/MANIFEST.json": MANIFEST,
+        "current/sq.version": b"velopack metadata",
+        "Update.exe": b"updater",
+        ".portable": b"",
+    }
+    with zipfile.ZipFile(portable, "w") as archive:
+        for name, data in payload.items():
+            archive.writestr(name, data)
+    incomplete = portable.read_bytes()
+    require(
+        refused(lambda: package_release.finalize_windows_portable(portable)) and portable.read_bytes() == incomplete,
+        "the packager rejects an unexpected Velopack layout before modifying it",
+    )
+    if sys.platform == "win32":
+        with zipfile.ZipFile(portable, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(release_smoke.WINDOWS_PORTABLE_STUB, b"execution stub")
+        powershell_version = package_release.finalize_windows_portable(portable)
+        with zipfile.ZipFile(portable) as archive:
+            require(
+                int(powershell_version.split(".", 1)[0]) >= 7
+                and [(entry.filename, archive.read(entry)) for entry in archive.infolist()] == list(payload.items()),
+                "the Windows portable ZIP retains its launcher, updater and metadata with the direct entry",
+            )
 
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
@@ -686,7 +773,8 @@ class Recorder:
                     )
                     (destination / name).write_bytes(self.asset_data[name])
         elif command[:3] == ["gh", "release", "upload"]:
-            self.upload([Path(name) for name in command[command.index("--clobber") + 1 :]])
+            require("--clobber" not in command, "a retry cannot overwrite published files")
+            self.upload([Path(name) for name in command[command.index("--repo") + 2 :]])
             if self.tamper_after_upload:
                 next(asset for asset in self.assets if asset["name"] == package_release.WINDOWS_PORTABLE)["digest"] = (
                     f"sha256:{ZIP_DIGEST}"
@@ -807,7 +895,13 @@ def publish_attempt(
                 appimage.write_bytes(b"Linux release")
                 finalized = not refused(
                     lambda: package_release.add_to_release(
-                        linux_work, "RecompTeam/DisruptorRecomp", "v0.10.2", "c0ffee", linux, [str(appimage)]
+                        linux_work,
+                        "RecompTeam/DisruptorRecomp",
+                        "v0.10.2",
+                        "c0ffee",
+                        linux,
+                        [str(appimage)],
+                        package_release.package_digests(linux_work),
                     )
                 )
                 stopped = stopped or not finalized

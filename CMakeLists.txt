@@ -3,6 +3,9 @@ project(DisruptorRecomp C CXX)
 
 if(WIN32)
     enable_language(RC)
+    if(MSVC AND PSX_GAME_VERSION)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
 endif()
 
 set(CMAKE_C_STANDARD 99)

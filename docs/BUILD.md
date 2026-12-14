@@ -76,16 +76,27 @@ python tools/package_release.py --version v0.3.1 --build build --zstd-license <z
   current release tag, in this order: Windows installer, Windows portable ZIP,
   Linux AppImage, then `DisruptorRecomp-linux-x64.tar.gz`. Label the last row
   **Linux x64, portable archive** so players can see both Linux options at the top.
+- Keep the source table to two columns. The packager groups downloads under
+  Windows and Linux headings and adds linked VirusTotal badges. After packing both systems,
+  run `python tools/package_release.py --version v0.23.0 --preview-notes`
+  to check `build/releases/v0.23.0/preview.md` before signing. For another
+  release, use its tag throughout.
+- Record checked VirusTotal results in `release/notes/v0.23.0.virustotal.json`
+  as a JSON object mapping each lowercase SHA-256 to a string such as `"1/66"`.
+  A missing result gives a clickable `Report` badge. Each link opens the
+  current report for the exact download. The counts in the notes are a snapshot.
 - The .NET SDK runs the pinned Velopack packer, the version of the C library
   the launcher links.
+- Windows portable packaging uses PowerShell 7 (`pwsh`) and starts
+  `current/DisruptorLauncher.exe` directly. The ZIP keeps Velopack's updater,
+  version metadata and portable data marker.
 - The previous release's package is fetched from GitHub when there is one,
   and the update then also gets a delta package. Without it, or with
   `--no-delta`, an update downloads the full package.
 - `build/releases/<version>/windows/packages` holds
   `DisruptorRecomp-win-Setup.exe` and `DisruptorRecomp-win-Portable.zip` for
   players and the packages the launcher updates from.
-  Setup installs the Visual C++ x64 Redistributable when it is missing, the ZIP
-  does not. `--publish` creates the
+  Windows release builds link the MSVC runtime statically. `--publish` creates the
   GitHub release with them as a draft, which players do not see yet. It
   stops when the version already has a release or a draft.
 - `--publish`, or `--sign` alone, signs the players' files with Sigstore
@@ -141,6 +152,11 @@ commit. It is built on Ubuntu 22.04, so that it runs on glibc 2.35 and newer:
 GCC 13 from the `ubuntu-toolchain-r/test` PPA, Kitware's CMake and Python 3.11,
 newer than the ones 22.04 ships. The C++ runtime and zlib are linked statically and OpenGL through
 `libGL.so.1`, so glibc and a GL driver are all it asks of a player's system.
+Packaging uses a private copy of Velopack with the pinned AppImage type 2 runtime.
+Before packing Linux, set `DISRUPTOR_APPIMAGE_RUNTIME` to a saved copy of
+[`runtime-x86_64`](https://github.com/AppImage/type2-runtime/releases/tag/continuous)
+matching `APPIMAGE_RUNTIME_SHA256` in the packager. Keep this copy when the upstream build changes.
+The packager verifies its SHA-256 and compares the standalone AppImage with the one in the full update package.
 From Windows, with that build reachable through WSL:
 
 ```powershell

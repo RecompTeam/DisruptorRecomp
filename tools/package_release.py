@@ -25,6 +25,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import shutil
 import struct
@@ -39,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from release_preflight import check_release_inputs
-from release_smoke import LINUX_ARCHIVE, MIN_SECONDS, REQUIRED_CHECKS
+from release_smoke import LINUX_ARCHIVE, MIN_SECONDS, REQUIRED_CHECKS, WINDOWS_PORTABLE_ENTRY, WINDOWS_PORTABLE_STUB
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/RecompTeam/DisruptorRecomp"
@@ -48,6 +49,7 @@ WINDOWS_PORTABLE = f"{PACKAGE_ID}-win-Portable.zip"
 WINDOWS_PAYLOAD_MANIFEST = f"{WINDOWS_PORTABLE}.manifest.json"
 # The packer must match the Velopack C library the launcher links (src/launcher/CMakeLists.txt).
 VPK = "vpk@1.2.161"
+APPIMAGE_RUNTIME_SHA256 = "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"
 
 
 @dataclass(frozen=True)
@@ -73,8 +75,8 @@ PLATFORMS = {
         "menu\n"
         "- Your files are kept in `%LocalAppData%\\DisruptorRecompData`\n"
         f"- Or, without installing, unpack **{PACKAGE_ID}-win-Portable.zip** into a folder of its own and run "
-        "`Disruptor Recompiled.exe`\n"
-        "- The portable copy needs the Microsoft Visual C++ x64 Redistributable\n"
+        f"`{WINDOWS_PORTABLE_ENTRY}`\n"
+        "- Both Windows downloads include the Visual C++ runtime\n"
         "- The portable copy keeps your files in its `data` folder\n"
         f"- The signed **{WINDOWS_PAYLOAD_MANIFEST}** lists every file in the portable ZIP with its SHA-256 and size\n",
     ),
@@ -183,6 +185,57 @@ def published_names(channel: str, players: list[str], packed: tuple[str, ...], s
 
 
 INSTALL = f'<a id="{INSTALL_ANCHOR}"></a>\n## Install\n\nYour own Disruptor (USA, SLUS-00224) disc image is needed\n'
+
+
+def download_badges(body: str, version: str, digests: dict[str, str], root: Path = ROOT) -> str:
+    """Add hash-specific reports to the handwritten Download table."""
+    table = re.search(
+        r"^## Download\n+(?:### Windows[^\n]*\n+)?((?:\|[^\n]*\|\n?)+)"
+        r"(?:\n+### Linux[^\n]*\n+((?:\|[^\n]*\|\n?)+))?",
+        body,
+        re.MULTILINE,
+    )
+    if not table:
+        return body
+    snapshot = root / "release" / "notes" / f"{version}.virustotal.json"
+    scores = json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.is_file() else {}
+    rows = [line for group in table.groups() if group for line in group.splitlines()[2:]]
+    names = [name for platform in PLATFORMS.values() for name in platform.player_files]
+    if len(rows) != len(names):
+        raise SystemExit("Expected four rows in the release Download table")
+    result = ["## Download"]
+    headings = {
+        PLATFORMS["windows"].player_files[0]: "### Windows 10 or 11 x64",
+        PLATFORMS["linux"].player_files[0]: "### Linux x64 (glibc 2.35 or newer)",
+    }
+    for row, name in zip(rows, names, strict=True):
+        if name in headings:
+            result.extend(["", headings[name], "", "| ⬇️ Download | 🛡️ VirusTotal |", "| --- | ---: |"])
+        cells = row[1:-1].split("|")
+        if len(cells) < 2:
+            raise SystemExit(f"Missing download column for {name}")
+        download = cells[0] if table[2] else cells[1]
+        if f"]({REPOSITORY}/releases/download/{version}/{name})" not in download:
+            raise SystemExit(f"Expected a download link to {version}/{name}")
+        digest = digests.get(name, "")
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise SystemExit(f"Missing SHA-256 for {name}")
+        score = scores.get(digest, "Report")
+        color = "blue"
+        if score != "Report":
+            if not isinstance(score, str) or not re.fullmatch(r"(0|[1-9]\d*)/[1-9]\d*", score):
+                raise SystemExit(f"Invalid VirusTotal score for {name}")
+            flagged, total = map(int, score.split("/"))
+            if flagged > total:
+                raise SystemExit(f"Invalid VirusTotal score for {name}")
+            color = "orange" if flagged else "brightgreen"
+        badge = f"https://img.shields.io/badge/-{score.replace('/', '%2F')}-{color}"
+        report = f"https://www.virustotal.com/gui/file/{digest}/detection"
+        result.append(
+            f"|{download}| [![VirusTotal {score}]"
+            f"({badge}?style=flat-square&logo=virustotal&logoColor=white)]({report}) |"
+        )
+    return body[: table.start()] + "\n".join(result) + "\n" + body[table.end() :]
 
 
 def release_body(text: str) -> str:
@@ -783,6 +836,56 @@ def payload_of(build: Path, version: str, zstd_license: Path, platform: Platform
     return payload
 
 
+def finalize_windows_portable(path: Path) -> str:
+    """Use the real launcher as the portable entry while retaining Velopack's layout."""
+    expected_root = {".portable", "Update.exe", WINDOWS_PORTABLE_STUB}
+    required = {"current/MANIFEST.json", "current/sq.version", WINDOWS_PORTABLE_ENTRY}
+    with zipfile.ZipFile(path) as archive:
+        members = archive.namelist()
+    root = [name for name in members if not name.startswith("current/")]
+    if sorted(root) != sorted(expected_root) or not required.issubset(members):
+        raise SystemExit(f"Unexpected Velopack layout in {path.name}")
+    powershell = shutil.which("pwsh")
+    if powershell is None:
+        raise SystemExit("Windows portable packaging requires PowerShell 7 (pwsh)")
+
+    # ZipArchive update mode keeps the other members' compressed data intact.
+    script = """
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Windows portable packaging requires PowerShell 7' }
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::Open($env:DISRUPTOR_PORTABLE_ZIP, [System.IO.Compression.ZipArchiveMode]::Update)
+try {
+    $zip.GetEntry($env:DISRUPTOR_PORTABLE_STUB).Delete()
+} finally {
+    $zip.Dispose()
+}
+$PSVersionTable.PSVersion.ToString()
+"""
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        candidate = Path(folder) / path.name
+        shutil.copyfile(path, candidate)
+        result = subprocess.run(
+            [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+            env=dict(
+                os.environ,
+                DISRUPTOR_PORTABLE_ZIP=str(candidate.resolve()),
+                DISRUPTOR_PORTABLE_STUB=WINDOWS_PORTABLE_STUB,
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            raise SystemExit(f"Cannot finalize {path.name}: {result.stderr[-2000:]}")
+        with zipfile.ZipFile(candidate) as archive:
+            if archive.namelist() != [name for name in members if name != WINDOWS_PORTABLE_STUB]:
+                raise SystemExit(f"Unexpected portable payload after finalizing {path.name}")
+        candidate.replace(path)
+    return result.stdout.strip()
+
+
 def write_linux_archive(destination: Path, payload: dict[str, bytes]) -> None:
     """Pack the standalone Linux programs with their runtime files and portable data marker."""
     entries = payload | {".portable": b""}
@@ -806,7 +909,13 @@ def write_linux_archive(destination: Path, payload: dict[str, bytes]) -> None:
 
 
 def add_to_release(
-    work: Path, repository: str, version: str, commit: str, platform: Platform, uploads: list[str]
+    work: Path,
+    repository: str,
+    version: str,
+    commit: str,
+    platform: Platform,
+    uploads: list[str],
+    linux_digests: dict[str, str],
 ) -> None:
     """Uploads `platform`'s files to the draft Windows made from the same commit, adds its install lines and
     publishes it."""
@@ -821,23 +930,58 @@ def add_to_release(
     release = json.loads(shown.stdout)
     if release["targetCommitish"] != commit:
         raise SystemExit(f"{version} was made from {release['targetCommitish']}, this build from {commit}")
-    windows_digests = (
-        verify_windows_draft(work, repository, version, commit, release["assets"]) if release["isDraft"] else None
-    )
+    expected = verify_windows_draft(work, repository, version, commit, release["assets"]) | linux_digests
     body = with_install(release["body"].replace("\r\n", "\n"), platform)
+    body = download_badges(body, version, expected)
     (work / "body.md").write_text(body, encoding="utf-8", newline="\n")
-    # A publish run again after a failure replaces what it uploaded and finishes the text.
-    subprocess.run(["gh", "release", "upload", version, "--repo", repository, "--clobber", *uploads], check=True)
-    if windows_digests is not None:
-        verify_draft_assets(repository, version, commit, windows_digests, allow_linux=True)
-        tag_commit = remote_tag_commit(version)
-        if tag_commit is not None and tag_commit != commit:
-            raise SystemExit(f"{version} already tags {tag_commit}, not the signed release commit {commit}")
+    if release["isDraft"]:
+        remote = {asset["name"]: asset.get("digest") for asset in release["assets"]}
+        if any(name not in expected or digest != f"sha256:{expected[name]}" for name, digest in remote.items()):
+            raise SystemExit("The draft contains a different Linux asset. Check the original signed packing.")
+        missing = [path for path in uploads if Path(path).name not in remote]
+        if missing:
+            verify_draft_assets(repository, version, commit, {name: expected[name] for name in remote})
+            subprocess.run(["gh", "release", "upload", version, "--repo", repository, *missing], check=True)
+    verify_draft_assets(repository, version, commit, expected, draft=release["isDraft"])
+    tag_commit = remote_tag_commit(version)
+    if tag_commit != commit and (tag_commit is not None or not release["isDraft"]):
+        raise SystemExit(f"{version} does not point to the verified release commit {commit}")
     subprocess.run(finish_command(version, repository, work / "body.md", release["isDraft"]), check=True)
 
 
 def vpk(work: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     """Runs the pinned Velopack packer through the .NET SDK's tool runner."""
+    if arguments[:2] == ("[linux]", "pack"):
+        with tempfile.TemporaryDirectory(dir=work) as folder:
+            tool = Path(folder)
+            subprocess.run(
+                [
+                    "dotnet",
+                    "tool",
+                    "install",
+                    "vpk",
+                    "--version",
+                    VPK.split("@")[1],
+                    "--tool-path",
+                    str(tool),
+                    "--configfile",
+                    str(work / "nuget.config"),
+                ],
+                cwd=work,
+                check=True,
+            )
+            (runtime,) = tool.rglob("appimagekit-runtime-x86_64")
+            local = os.environ.get("DISRUPTOR_APPIMAGE_RUNTIME")
+            if not local:
+                raise SystemExit("Set DISRUPTOR_APPIMAGE_RUNTIME to the pinned runtime-x86_64 file")
+            data = Path(local).read_bytes()
+            if hashlib.sha256(data).hexdigest() != APPIMAGE_RUNTIME_SHA256:
+                raise SystemExit("Unexpected AppImage runtime SHA-256. Supply the pinned DISRUPTOR_APPIMAGE_RUNTIME.")
+            runtime.unlink()
+            runtime.write_bytes(data)
+            runtime.chmod(0o755)
+            executable = tool / ("vpk.exe" if os.name == "nt" else "vpk")
+            return subprocess.run([executable, *arguments], cwd=work, capture_output=True, text=True, check=False)
     command = [
         "dotnet",
         "dnx",
@@ -873,29 +1017,35 @@ def linux_asset_names(version: str) -> set[str]:
     return content_asset_names(version, platform) | {*signed, f"{PACKAGE_ID}-linux.intoto.jsonl"}
 
 
-def windows_upload_snapshot(
-    directory: Path, uploads: list[str], players: list[Path], expected: dict[str, str], version: str, commit: str
+def upload_snapshot(
+    platform: Platform,
+    directory: Path,
+    uploads: list[str],
+    players: list[Path],
+    expected: dict[str, str],
+    version: str,
+    commit: str,
 ) -> tuple[list[str], dict[str, str]]:
     paths = [directory / Path(upload).name for upload in uploads]
     for upload, destination in zip(uploads, paths, strict=True):
         shutil.copyfile(upload, destination)
     digests = package_digests(directory)
     if any(digests.get(name) != digest for name, digest in expected.items()):
-        raise SystemExit("A Windows release file changed before upload")
+        raise SystemExit("A release file changed before upload")
     bundles = [directory / f"{player.name}.sigstore.json" for player in players]
     for player, bundle in zip(players, bundles, strict=True):
         verify_signed_file(directory / player.name, bundle, version, commit, player.name)
-    statements = directory / f"{PACKAGE_ID}-win.intoto.jsonl"
+    statements = directory / f"{PACKAGE_ID}-{platform.channel}.intoto.jsonl"
     if (
         statements.read_text(encoding="utf-8") != provenance_statements(bundles)
         or package_digests(directory) != digests
     ):
-        raise SystemExit("The Windows upload's provenance or bytes changed")
+        raise SystemExit("The upload's provenance or bytes changed")
     return [str(path) for path in paths], digests
 
 
 def verify_draft_assets(
-    repository: str, version: str, commit: str, digests: dict[str, str], *, allow_linux: bool = False
+    repository: str, version: str, commit: str, digests: dict[str, str], *, draft: bool = True
 ) -> None:
     response = subprocess.run(
         ["gh", "release", "view", version, "--repo", repository, "--json", "isDraft,targetCommitish,assets"],
@@ -906,16 +1056,14 @@ def verify_draft_assets(
     release = json.loads(response.stdout)
     remote = {asset["name"]: asset.get("digest") for asset in release["assets"]}
     extra = remote.keys() - digests.keys()
-    if allow_linux:
-        extra -= linux_asset_names(version)
     if (
-        release["isDraft"] is not True
+        release["isDraft"] is not draft
         or release.get("targetCommitish") != commit
         or len(remote) != len(release["assets"])
         or extra
         or any(remote.get(name) != f"sha256:{digest}" for name, digest in digests.items())
     ):
-        raise SystemExit("The uploaded Windows draft does not match the verified snapshot. Do not publish it.")
+        raise SystemExit("The uploaded release does not match the verified snapshot. Do not publish it.")
 
 
 def verify_windows_draft(work: Path, repository: str, version: str, commit: str, assets: list[dict]) -> dict[str, str]:
@@ -1031,14 +1179,29 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
         )
         players.extend(generated)
     generated_digests = {item.name: hashlib.sha256(item.read_bytes()).hexdigest() for item in generated}
-    signed = sign(work, players, version, commit, record["started"], platform.channel)
+    signed = [packages / f"{item.name}.sigstore.json" for item in players]
+    signed.append(packages / f"{PACKAGE_ID}-{platform.channel}.intoto.jsonl")
+    if platform.name == "linux" and all(item.is_file() for item in signed):
+        print("Reusing the Linux signatures for verification in the upload snapshot")
+    else:
+        if platform.name == "linux":
+            prior = subprocess.run(
+                ["gh", "release", "view", version, "--repo", repository, "--json", "isDraft,assets"],
+                capture_output=True,
+                encoding="utf-8",
+                check=True,
+            )
+            release = json.loads(prior.stdout)
+            if not release["isDraft"] or any(item["name"] in linux_asset_names(version) for item in release["assets"]):
+                raise SystemExit("Restore the original signed Linux packing before retrying this release.")
+        signed = sign(work, players, version, commit, record["started"], platform.channel)
     if generated:
         expected = {WINDOWS_PORTABLE: record["files"][WINDOWS_PORTABLE], **generated_digests}
         if any(
             hashlib.sha256((packages / name).read_bytes()).hexdigest() != digest for name, digest in expected.items()
         ):
             raise SystemExit("The Windows portable ZIP or its payload manifest changed while signing")
-    print(f"Signed {len(players)} files as {SIGNER}")
+    print(f"Prepared signatures for {len(players)} files as {SIGNER}")
     ours = published_names(
         platform.channel,
         [item.name for item in players],
@@ -1047,8 +1210,12 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
     )
     made_now = {item.name for item in [*generated, *signed]}
     uploads = [str(packages / name) for name in sorted(ours) if name in record["files"] or name in made_now]
+    expected = record["files"] | generated_digests
+    selected = {path.name: expected[path.name] for path in map(Path, uploads) if path.name in expected}
     if platform.name == "linux":
-        add_to_release(work, repository, version, commit, platform, uploads)
+        with tempfile.TemporaryDirectory(prefix=".linux-upload-", dir=work) as folder:
+            snapshot, digests = upload_snapshot(platform, Path(folder), uploads, players, selected, version, commit)
+            add_to_release(work, repository, version, commit, platform, snapshot, digests)
         return
     (work / "body.md").write_text(release_body(text), encoding="utf-8", newline="\n")
     if remote_tag_commit(version) is not None:
@@ -1061,10 +1228,8 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
             f"{version} has a release or a draft already: delete a draft left by a failed run with "
             f"`gh release delete {version} --repo {repository}`, then run again"
         )
-    expected = record["files"] | generated_digests
-    selected = {path.name: expected[path.name] for path in map(Path, uploads) if path.name in expected}
     with tempfile.TemporaryDirectory(prefix=".windows-upload-", dir=work) as folder:
-        snapshot, digests = windows_upload_snapshot(Path(folder), uploads, players, selected, version, commit)
+        snapshot, digests = upload_snapshot(platform, Path(folder), uploads, players, selected, version, commit)
         subprocess.run(create_command(version, repository, commit, work / "body.md", snapshot), check=True)
         verify_draft_assets(repository, version, commit, digests)
 
@@ -1102,7 +1267,8 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--build", type=Path, default=ROOT / "build")
     parser.add_argument("--output", type=Path, default=ROOT / "build/releases")
-    parser.add_argument("--zstd-license", type=Path, required=True)
+    parser.add_argument("--zstd-license", type=Path)
+    parser.add_argument("--preview-notes", action="store_true", help="render local notes from both packed releases")
     parser.add_argument("--platform", choices=sorted(PLATFORMS), default="windows", help="the system the build is for")
     parser.add_argument(
         "--no-delta", action="store_true", help="do not fetch the previous release to build a delta package"
@@ -1115,6 +1281,26 @@ def main() -> None:
     args = parser.parse_args()
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?", args.version):
         parser.error("version must be a release tag such as v0.3.1")
+    if args.preview_notes:
+        if args.publish or args.sign:
+            parser.error("preview requires a separate run from signing or publishing")
+        destination = args.output.resolve() / args.version
+        digests = {}
+        for system in PLATFORMS.values():
+            directory = destination / system.name
+            record = json.loads((directory / PACKED).read_text(encoding="utf-8"))
+            for name in system.player_files:
+                digest = hashlib.sha256((directory / "packages" / name).read_bytes()).hexdigest()
+                if record["version"] != args.version or record["files"].get(name) != digest:
+                    raise SystemExit(f"Unexpected version or SHA-256 for {name}")
+                digests[name] = digest
+        body = with_install(release_body(release_text(args.version)), PLATFORMS["linux"])
+        preview = destination / "preview.md"
+        preview.write_text(download_badges(body, args.version, digests), encoding="utf-8", newline="\n")
+        print(preview)
+        return
+    if not args.publish and args.zstd_license is None:
+        parser.error("--zstd-license is required to pack")
     platform = PLATFORMS[args.platform]
     work = (args.output / args.version).resolve() / platform.name
     stamp = smoke_stamp(args.output.resolve(), args.version, platform)
@@ -1208,7 +1394,11 @@ def build_packing(
         system += ["--categories", "Game"]
     else:
         system = ["--mainExe", "DisruptorLauncher.exe", "--icon", str(ROOT / "src/launcher/assets/app.ico")]
-        system += ["--framework", "vcredist143-x64"]
+        for name, binary in payload.items():
+            if name.lower().endswith((".exe", ".dll")) and re.search(
+                rb"(?:msvcp|vcruntime|concrt)140[\w]*\.dll\x00", binary, re.IGNORECASE
+            ):
+                raise SystemExit(f"{name} references the dynamic MSVC runtime. Check the release build settings.")
     packed = vpk(
         work,
         *directive,
@@ -1231,8 +1421,16 @@ def build_packing(
     )
     if packed.returncode != 0:
         raise SystemExit(f"vpk pack failed:\n{packed.stdout[-3000:]}\n{packed.stderr[-3000:]}")
+    portable_powershell = None
     if platform.name == "linux":
+        image = (packages / platform.player_files[0]).read_bytes()
+        with zipfile.ZipFile(packages / packed_names(args.version, platform)[0]) as bundle:
+            images = [item for item in bundle.infolist() if item.filename.endswith(".AppImage")]
+            if len(images) != 1 or bundle.read(images[0]) != image:
+                raise SystemExit("The AppImage in the update package differs from the standalone download")
         write_linux_archive(packages / LINUX_ARCHIVE, payload)
+    else:
+        portable_powershell = finalize_windows_portable(packages / WINDOWS_PORTABLE)
     players = [packages / name for name in platform.player_files]
     digests = {}
     for player_file in players:
@@ -1248,7 +1446,9 @@ def build_packing(
     record = {"version": args.version, "platform": platform.name, "commit": commit, "clean": clean}
     record |= {"started": started, "files": package_digests(packages)}
     if platform.name == "windows":
-        record["tool_versions"] = windows_tool_versions(build, work, cache_entries)
+        record["tool_versions"] = windows_tool_versions(build, work, cache_entries) | {
+            "powershell": portable_powershell
+        }
         record["source_tool_pins"] = {
             "velopack": VPK.removeprefix("vpk@"),
             "sigstore": SIGSTORE.removeprefix("sigstore@"),

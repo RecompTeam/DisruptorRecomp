@@ -3,8 +3,8 @@
 
 The package is copied first and only the copy is tested and named by its digest. It is unpacked into a folder of its
 own and the player's files go into another, as an installed or portable copy keeps them. Every file its MANIFEST.json
-names must be there unchanged, the game's own package among them. The package's own entry, the portable stub or the
-AppImage's AppRun, must start the launcher and have it report this version. The game then starts muted and hidden
+names must be there unchanged, the game's own package among them. The package's own entry must start the launcher
+and have it report this version. The game then starts muted and hidden
 from power-on with the disc and detailed logging: it must draw its first frame, show new pictures from the game in
 every pulse after the first and in two at least, and still run at the end. Without its package it stops with a
 message. On Windows the game also replays a capsule recorded on this build and must stay in step, which
@@ -37,6 +37,8 @@ GAME_PACKAGE = "mods/bundled/disruptor.game"
 MISSING_PACKAGE = "The game's own package is missing"
 REQUIRED_CHECKS = {"windows": ("files", "launcher", "start", "capsule"), "linux": ("files", "launcher", "start")}
 LINUX_ARCHIVE = "DisruptorRecomp-linux-x64.tar.gz"
+WINDOWS_PORTABLE_ENTRY = "current/DisruptorLauncher.exe"
+WINDOWS_PORTABLE_STUB = "Disruptor Recompiled.exe"
 LAUNCHER_SECONDS = 60
 MIN_SECONDS = 25.0
 PULSES_NEEDED = 2
@@ -217,9 +219,16 @@ class Smoke:
         status = self.work / "launcher-status.txt"
         data = self.work / "launcher-data"
         environment = dict(os.environ, PSX_USER_DIR=str(data), XDG_DATA_HOME=str(data), APPIMAGE_EXTRACT_AND_RUN="1")
-        entry = self.work / "portable/Disruptor Recompiled.exe" if self.platform == "windows" else self.snapshot
-        ack = self.work / "status-read"
+        environment.pop("DISRUPTOR_SMOKE_STATUS_ACK", None)
+        entry = self.snapshot
+        uses_stub = False
         if self.platform == "windows":
+            root = self.work / "portable"
+            stub = root / WINDOWS_PORTABLE_STUB
+            uses_stub = stub.is_file()
+            entry = stub if uses_stub else root / WINDOWS_PORTABLE_ENTRY
+        ack = self.work / "status-read"
+        if uses_stub:
             environment["DISRUPTOR_SMOKE_STATUS_ACK"] = str(ack)
         process = subprocess.Popen(
             [str(entry), "--status", str(status)],
@@ -230,12 +239,10 @@ class Smoke:
         )
         deadline = time.monotonic() + LAUNCHER_SECONDS
         try:
-            child_code = (
-                wait_for_windows_launcher(process, status, ack, deadline) if self.platform == "windows" else None
-            )
+            child_code = wait_for_windows_launcher(process, status, ack, deadline) if uses_stub else None
             entry_code = process.wait(max(0.0, deadline - time.monotonic()))
         finally:
-            if self.platform == "windows":
+            if uses_stub:
                 ack.touch()
             if process.poll() is None:
                 process.kill()
@@ -247,6 +254,7 @@ class Smoke:
             and child_code in (None, 0)
             and fields.get("installed") == version.removeprefix("v")
             and fields.get("build") == version
+            and (self.platform != "windows" or fields.get("portable") == "1")
         )
         self.checks.append(
             Check(

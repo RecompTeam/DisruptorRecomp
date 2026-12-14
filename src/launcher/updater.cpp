@@ -137,7 +137,7 @@ void Updater::download() {
             view.state = UpdateState::ready;
             view.progress = 100;
         });
-        activity_.add("Downloaded, and each package matched its SHA256\nPress Restart and update to install it");
+        activity_.add("Update ready\nPress Restart and update to install it");
     });
 }
 

@@ -29,7 +29,7 @@
 
 1. Download from [Releases](https://github.com/RecompTeam/DisruptorRecomp/releases):
     - **Windows:** run [**DisruptorRecomp-win-Setup.exe**](https://github.com/RecompTeam/DisruptorRecomp/releases/latest/download/DisruptorRecomp-win-Setup.exe)
-    - **Windows, without installing:** unpack [**DisruptorRecomp-win-Portable.zip**](https://github.com/RecompTeam/DisruptorRecomp/releases/latest/download/DisruptorRecomp-win-Portable.zip) and run `Disruptor Recompiled.exe`
+    - **Windows, without installing:** unpack [**DisruptorRecomp-win-Portable.zip**](https://github.com/RecompTeam/DisruptorRecomp/releases/latest/download/DisruptorRecomp-win-Portable.zip) and run `current/DisruptorLauncher.exe`
     - **Linux x64, AppImage:** download [**DisruptorRecomp.AppImage**](https://github.com/RecompTeam/DisruptorRecomp/releases/latest/download/DisruptorRecomp.AppImage), then run `chmod +x DisruptorRecomp.AppImage` and open it
     - **Linux x64, portable archive:** unpack [**DisruptorRecomp-linux-x64.tar.gz**](https://github.com/RecompTeam/DisruptorRecomp/releases/latest/download/DisruptorRecomp-linux-x64.tar.gz) and run `DisruptorRecomp/DisruptorLauncher`
 2. Drop your **Disruptor (USA, SLUS-00224)** disc image on the launcher it opens

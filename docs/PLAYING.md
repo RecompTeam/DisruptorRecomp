@@ -16,19 +16,15 @@ project and share feedback.
 
 1. Download **DisruptorRecomp-win-Setup.exe** from the
    [GitHub releases](https://github.com/RecompTeam/DisruptorRecomp/releases).
-2. Run it. Windows may warn of an unknown publisher: press **More info**, then
-   **Run anyway**.
+2. Verify the download against the release's published signature, then run it.
 3. Setup installs the game for your Windows user, puts shortcuts on the desktop
-   and in the Start menu, and opens the launcher. It installs the Microsoft
-   Visual C++ x64 Redistributable too when it is missing.
+   and in the Start menu, and opens the launcher.
 
 To play without installing:
 
 - Download **DisruptorRecomp-win-Portable.zip** instead.
-- Unpack it into a folder of its own and run `Disruptor Recompiled.exe`.
+- Unpack it into a folder of its own and run `current/DisruptorLauncher.exe`.
 - Your saves and settings stay in its `data` folder.
-- It needs the
-  [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe).
 
 Windows 10 or 11 x64 and a graphics driver with OpenGL 3.3 are needed.
 
@@ -835,7 +831,7 @@ describe the replay tool and its limits.
 
 - **Missing MSVCP140 or VCRUNTIME140 DLL:** install the latest
   [x64 Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe),
-  then start again. Setup installs it, a copy from an older ZIP does not. See
+  then start again. Older builds may need it. See
   Microsoft's
   [runtime download guidance](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/).
 - **Disc not found:** open the launcher and choose your original image again.

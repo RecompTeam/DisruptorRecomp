@@ -2,6 +2,14 @@
 
 What changed in each release. The launcher shows the section of its own version on its home page.
 
+## v0.23.0
+
+### Downloads
+
+- Windows builds include the Visual C++ runtime. Extract the portable ZIP and run `current/DisruptorLauncher.exe`
+- Linux AppImage downloads and updates use the same refreshed AppImage runtime
+- The GitHub download table links each file to its VirusTotal report
+
 ## v0.22.0
 
 ### Dynamic lighting and shadows
