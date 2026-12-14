@@ -114,20 +114,44 @@ bool luminous_surfaces() {
 }
 
 bool exit_pad() {
-    float pieces[24 * 12]{};
-    for (int i = 0; i < 24; ++i) {
-        auto *source = pieces + i * 12;
-        source[0] = i % 2 ? -8200.0f : -8800.0f;
-        source[1] = -3776.0f;
-        source[2] = 42784.0f;
-        source[7] = DDGI_PAD;
+    std::array<GpuDdgiTriangle, DDGI_PAD_TRIANGLES> faces{};
+    float emission[DDGI_PAD_TRIANGLES][3]{};
+    for (int i = 0; i < 12; ++i) {
+        const double angle = i * 3.141592653589793 / 6.0;
+        const double next = (i+1) * 3.141592653589793 / 6.0;
+        for (int ring = 0; ring < 2; ++ring) {
+            const int first = 2 * (i + 12 * ring);
+            const float radii[4] = {ring ? 512.f : 420.f, ring ? 512.f : 0.f, 420.f, 420.f};
+            const double angles[4] = {angle,next,angle,next};
+            const int indices[2][3] = {{0,1,2},{2,1,3}};
+            for (int half = 0; half < 2; ++half) {
+                auto& face = faces[first+half];
+                face.flags = 1;
+                emission[first+half][2] = .25f;
+                for (int corner = 0; corner < 3; ++corner) {
+                    const int index = indices[half][corner];
+                    face.world[corner][0] = -8500.f + radii[index]*std::cos(angles[index]);
+                    face.world[corner][1] = -3776.f;
+                    face.world[corner][2] = 42784.f + radii[index]*std::sin(angles[index]);
+                }
+            }
+        }
     }
-    if (psx_ddgi_portal(pieces, 23) != 23) return false;
-    pieces[1] += 128.0f;
-    if (psx_ddgi_portal(pieces, 24) != 24) return false;
-    pieces[1] -= 128.0f;
-    return psx_ddgi_portal(pieces, 24) == 1 && pieces[7] == DDGI_PORTAL && pieces[0] == -8500.0f &&
-           pieces[1] == -4160.0f && pieces[2] == 42784.0f;
+    float light[12]{};
+    const auto detect = [&](int count){ return psx_ddgi_portal(light,faces.data(),emission,count); };
+    if (detect(46) || !detect(48) || light[7] != DDGI_PORTAL || light[0] != -8500.f ||
+        light[1] != -3776.f || light[2] != 42784.f || light[8] != 0.f || light[10] != 1.f) return false;
+    faces[2].world[0][1] += 128.f;
+    if (detect(48)) return false;
+    faces[2].world[0][1] -= 128.f;
+    if (!detect(48)) return false;
+    faces[24].world[0][0] += 1.f;
+    if (detect(48)) return false;
+    faces[24].world[0][0] -= 1.f;
+    if (!detect(48)) return false;
+    faces[2] = faces[0];
+    faces[3] = faces[1];
+    return !detect(48);
 }
 
 bool grid_matches(const std::vector<float> &packed, const DdgiFit &fit, const std::array<float, 3> &point) {

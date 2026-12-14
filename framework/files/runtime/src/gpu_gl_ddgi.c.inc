@@ -773,6 +773,69 @@ static const char *DDGI_LAMP_FS =
     "  return u_level.x > 0.5 && (!require_current_level || u_level.y>0.5) &&\n"
     "    level_hit(o, d, 2.0, best, hu, hv, true, true) >= 0; }\n"
     "int emitter_index(int base, int offset){ return int(fitted_at(base+offset/4)[offset&3]); }\n"
+    "uniform vec4 u_portal;  /* centre and colour texel in the displayed level's lamp bank */\n"
+    "float pad_pulse(){ return 1.0+0.12*sin(u_size.w*8.0); }\n"
+    "/* Intersect the eye-to-surface segment with a finite cylinder in units of one pad radius. */\n"
+    "vec3 pad_glow(vec3 p){\n"
+    "  vec3 start=(u_eye.xyz-u_portal.xyz)*vec3(1.,-1.,1.)/512.;\n"
+    "  vec3 ray=(p-u_eye.xyz)*vec3(1.,-1.,1.)/512.;\n"
+    "  float len=length(ray);\n"
+    "  if(len<0.001) return vec3(0.);\n"
+    "  ray/=len;\n"
+    "  float plane=dot(ray.xz,ray.xz), mid=-dot(start.xz,ray.xz)/max(plane,1e-8);\n"
+    "  vec2 nearest=start.xz+mid*ray.xz;\n"
+    "  float chord=1.-dot(nearest,nearest);\n"
+    "  if(chord<=0.) return vec3(0.);\n"
+    "  float extent=sqrt(chord/max(plane,1e-8));\n"
+    "  float lo=max(0.,mid-extent), hi=min(len,mid+extent);\n"
+    "  const float top=1.0;\n"
+    "  if(abs(ray.y)>1e-5){\n"
+    "    vec2 ends=(vec2(0.,top)-start.y)/ray.y;\n"
+    "    lo=max(lo,min(ends.x,ends.y)); hi=min(hi,max(ends.x,ends.y));\n"
+    "  } else if(start.y<0. || start.y>top) return vec3(0.);\n"
+    "  if(hi<=lo) return vec3(0.);\n"
+    "  vec3 q=start+ray*(0.5*(lo+hi));\n"
+    "  float span=hi-lo;\n"
+    "  vec4 tint=fitted_at(int(u_portal.w));\n"
+    "  float phase=tint.w*.52359878;\n"
+    "  vec2 axis=vec2(cos(phase),sin(phase));\n"
+    "  float rays=0., halo=0.;\n"
+    "  /* Each axis covers two opposite rim segments, including at a grazing angle. */\n"
+    "  vec2 side=mat2(.9659258,.2588190,-.2588190,.9659258)*axis;\n"
+    "  float rimDistance2=1.;\n"
+    "  for(int i=0;i<6;++i){\n"
+    "    vec2 gap=dot(q.xz,side)+vec2(-.85,.85);\n"
+    "    float slope=dot(ray.xz,side), elevation=q.y-.03;\n"
+    "    vec2 alongLine=-(gap*slope+elevation*ray.y);\n"
+    "    vec2 t=clamp(alongLine/max(slope*slope+ray.y*ray.y,1.e-12),-.5*span,.5*span);\n"
+    "    vec2 tangent=vec2(-side.y,side.x);\n"
+    "    float u=dot(q.xz,tangent), du=dot(ray.xz,tangent);\n"
+    "    const float halfEdge=.227757;\n"
+    "    /* When the line projection misses a finite side, project its nearer endpoint onto the ray. */\n"
+    "    vec2 atEdge=u+t*du;\n"
+    "    vec2 corner=clamp(atEdge,-halfEdge,halfEdge);\n"
+    "    vec2 atCorner=clamp(alongLine+(corner-u)*du,-.5*span,.5*span);\n"
+    "    t=mix(t,atCorner,greaterThan(abs(atEdge),vec2(halfEdge)));\n"
+    "    vec2 radial=gap+t*slope, vertical=elevation+t*ray.y;\n"
+    "    vec2 beyond=max(abs(u+t*du)-halfEdge,vec2(0.));\n"
+    "    vec2 d2=radial*radial+vertical*vertical+beyond*beyond;\n"
+    "    rimDistance2=min(rimDistance2,min(d2.x,d2.y));\n"
+    "    side=mat2(.8660254,.5,-.5,.8660254)*side;\n"
+    "    vec2 offset=q.xz-axis*.88;\n"
+    "    float along=clamp(-dot(offset,ray.xz)/max(plane,.0001),-.5*span,.5*span);\n"
+    "    vec2 v=offset+ray.xz*along;\n"
+    "    float y=q.y+ray.y*along;\n"
+    "    float fade=1.-smoothstep(.0,top,y);\n"
+    "    float dist=dot(v,v);\n"
+    "    rays+=exp2(-dist*3200.)*fade*fade;\n"
+    "    halo+=exp2(-dist*490.)*fade*fade;\n"
+    "    axis=mat2(.5,.8660254,-.8660254,.5)*axis;\n"
+    "  }\n"
+    "  float glow=exp2(-rimDistance2*1950.);\n"
+    "  float distanceFade=1.-smoothstep(12.,16.,length(start));\n"
+    "  vec3 light=(tint.rgb+vec3(.26))*(rays*.46+glow*.58)+tint.rgb*.055*halo;\n"
+    "  return light*pad_pulse()*min(span*10.,1.)*distanceFade*smoothstep(.55,1.3,length(start.xz));\n"
+    "}\n"
     "vec3 spill_light(vec3 p, vec3 n, bool sprite, float reflectance){\n"
     "  int base = int(u_size.z); vec4 origin = fitted_at(base), layout_info = fitted_at(base+1);\n"
     "  vec3 cell = floor(p/" DDGI_STR(DDGI_EMITTER_CELL) ".0)-origin.xyz;\n"
@@ -786,6 +849,16 @@ static const char *DDGI_LAMP_FS =
     "    float fall=1.0-d2/(source.w*source.w); if (fall<=0.0) continue;\n"
     "    vec4 face=fitted_at(at+1); bool core=face.w==" DDGI_STR(DDGI_PORTAL) ".0;\n"
     "    bool bounce=face.w==" DDGI_STR(DDGI_BOUNCE) ".0;\n"
+    "    float ring=1.;\n"
+    "    if(core){\n"
+    "      vec2 side=-delta.xz*inversesqrt(max(1.,dot(delta.xz,delta.xz)));\n"
+    "      source.xyz+=vec3(side.x*404.,-224.,side.y*404.);\n"
+    "      delta=source.xyz-p;\n"
+    "      d2=dot(delta,delta);\n"
+    "      vec2 twice=vec2(side.x*side.x-side.y*side.y,2.*side.x*side.y);\n"
+    "      float sector=twice.x*twice.x-twice.y*twice.y;\n"
+    "      ring=1.0+0.28*exp2(-d2/150000.)+.09*sector*sin(u_size.w*5.);\n"
+    "    }\n"
     "    float front=core ? sqrt(d2) : -dot(face.xyz,delta);\n"
     "    if (front <= (bounce ? -8.0 : 8.0)) continue;\n"
     "    float inverse=inversesqrt(max(d2,1.0)); float facing=sprite ? 0.6 : max(0.0,dot(n,delta)*inverse);\n"
@@ -804,7 +877,7 @@ static const char *DDGI_LAMP_FS =
     "      vec3 q=mix(p,source.xyz,0.5); float time=u_size.w;\n"
     "      float ripple=0.24*sin(dot(q,vec3(0.004,0.001,0.003))+time*7.0)+0.14*sin(dot(q,vec3(-0.002,0.003,0.006))-time*11.0);\n"
     "      weight*=1.0+(face.w==" DDGI_STR(DDGI_LAVA) ".0 ? ripple : 0.55*ripple);\n"
-    "    } else if (core) weight*=1.0+0.18*sin(u_size.w*8.0);\n"
+    "    } else if (core) weight*=ring*pad_pulse();\n"
     "    light+=flux.rgb*weight; }\n"
     "  return light/(1.0+light); }\n"
     "uniform sampler2D u_air, u_airshot;\n"
@@ -984,6 +1057,7 @@ static const char *DDGI_LAMP_FS =
     "    if (!sprite && mesh_receiver(u_eye.xyz, p, 200.0, 100.0, material)) albedo = material;\n"
     "    added *= pow(albedo, vec3(2.2)); }\n"
     "  added+=atmosphere+scattering;\n"
+    "  if(u_portal.w>0. && !flat_picture(mark)) added+=pad_glow(p);\n"
     "  float headroom=1.0-max(surface.r,max(surface.g,surface.b));\n"
     "  if (u_size.z>0.0 && !emissive && headroom>0.06) {\n"
     "    vec3 spill=spill_light(p,n,sprite,smoothstep(.02,.16,1.0-headroom));\n"
@@ -1006,7 +1080,7 @@ typedef struct {
 typedef struct {
     GLint nodes, tris, vram, rect, size, eye, count, shadow, caster, lamp, level_nodes, level_tris, sun, sun_colour, level, fog,
         cast, mask, sunmap, sunrow0, sunrow1, sunrow2, sunlook, skymap, skyrow, air, airshot, airbox, airlook, airtint, airmode,
-        caster_grid, sky_fill;
+        caster_grid, sky_fill, portal;
 } DdgiLampUniforms;
 /* A camera, the BVH drawn under it and its casters and lights: what one context shows. */
 typedef struct DdgiFrame {
@@ -1434,6 +1508,7 @@ static uint64_t s_ddgi_level_retry_at;  /* under the staging mutex, a failed sna
 static uint64_t s_ddgi_row_versions[DDGI_LEVEL_ROWS], s_ddgi_uploaded_rows[2], s_ddgi_uploaded_nodes[2];
 static float s_ddgi_lamp_staging[DDGI_LAMP_GRID_ROWS * 1024 * 4];
 static int s_ddgi_emitter_base, s_ddgi_emitter_bank[2], s_ddgi_incoming_mission;
+static float s_ddgi_pad[2][4];
 static DdgiBouncePath s_ddgi_paths[2][DDGI_BOUNCE_LIMIT];
 static int s_ddgi_path_count[2];
 static int s_ddgi_lamp_texels, s_ddgi_lamp_count[2];
@@ -1839,6 +1914,18 @@ static void ddgi_level_update(void) {
         s_ddgi_uploaded_lamps[target] = s_ddgi_lamp_version;
         s_ddgi_lamp_count[target] = (int)s_ddgi_lamp_staging[1];
         s_ddgi_emitter_bank[target] = s_ddgi_emitter_base;
+        memset(s_ddgi_pad[target],0,sizeof s_ddgi_pad[target]);
+        if (s_ddgi_emitter_base) {
+            const int sources = (int)s_ddgi_lamp_staging[4*s_ddgi_emitter_base+3];
+            for (int i = 0; i < sources; ++i) {
+                const int texel = s_ddgi_emitter_base + 2 + i*DDGI_EMITTER_STRIDE;
+                const float *source = s_ddgi_lamp_staging + 4*texel;
+                if (source[7] != DDGI_PORTAL) continue;
+                memcpy(s_ddgi_pad[target],source,3*sizeof(float));
+                s_ddgi_pad[target][3] = (float)(texel+2);
+                break;
+            }
+        }
         s_ddgi_path_count[target] = psx_ddgi_bounce_paths(s_ddgi_paths[target],
             s_ddgi_emitter_base ? s_ddgi_lamp_staging + 4*s_ddgi_emitter_base : NULL);
     }
@@ -3244,7 +3331,8 @@ static DdgiContext *ddgi_context(int thread) {
                                  ddgi_uniform(l, "u_sunrow2"), ddgi_uniform(l, "u_sunlook"), ddgi_uniform(l, "u_skymap"),
                                  ddgi_uniform(l, "u_skyrow"), ddgi_uniform(l, "u_air"), ddgi_uniform(l, "u_airshot"),
                                  ddgi_uniform(l, "u_airbox"), ddgi_uniform(l, "u_airlook"), ddgi_uniform(l, "u_airtint"),
-                                 ddgi_uniform(l, "u_airmode"), ddgi_uniform(l, "u_caster_grid"), ddgi_uniform(l, "u_sky_fill")};
+                                 ddgi_uniform(l, "u_airmode"), ddgi_uniform(l, "u_caster_grid"), ddgi_uniform(l, "u_sky_fill"),
+                                 ddgi_uniform(l, "u_portal")};
     ctx->built = 1;
     return ctx;
 }
@@ -3553,6 +3641,13 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     p_glUniform4f(ctx->la.fog, s_fade_start, fog_length, s_fade_side, s_fade_rows > 1 && fog_length > 0.0f ? 1.0f : 0.0f);
     p_glUniform4f(ctx->la.rect, u0, v0, u1, v1);
     p_glUniform4f(ctx->la.size, (float)lw, (float)lh, (float)emitters, f->emitter_phase);
+    const float *pad = emitters ? s_ddgi_pad[level] : NULL;
+    if (pad && pad[3]) {
+        const float delta[3] = {pad[0]-f->eye[0],pad[1]-f->eye[1],pad[2]-f->eye[2]};
+        if (psx_ddgi_dot3(delta,delta) >= 8192.f*8192.f) pad = NULL;
+    }
+    if (pad) p_glUniform4fv(ctx->la.portal, 1, pad);
+    else p_glUniform4f(ctx->la.portal, 0, 0, 0, 0);
     p_glUniform4f(ctx->la.count, (float)caster_count, (float)lamp_count, (float)fitted, f->ambient * s_ddgi_shadow_fill);
     p_glUniform4f(ctx->la.caster_grid, (float)f->grid.origin[0], (float)f->grid.origin[1], (float)f->grid.origin[2],
                    f->grid.active ? 1.0f : 0.0f);

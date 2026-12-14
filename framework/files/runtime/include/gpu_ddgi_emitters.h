@@ -13,7 +13,6 @@
 #define DDGI_LAVA 1
 #define DDGI_RIVER 2
 #define DDGI_PORTAL 3
-#define DDGI_PAD 4
 #define DDGI_BOUNCE 5
 #define DDGI_BOUNCE_LIMIT 4096
 
@@ -34,10 +33,6 @@ static inline int psx_ddgi_emitter_kind(const GpuDdgiTriangle *face, int mission
     if ((mission == 9 && face->clut == 204 * 64 + 20 && psx_io_lava_atlas_index(page, u, v) >= 0) ||
         (mission == 12 && face->clut == 228 * 64 + 20 && psx_dream_lava_atlas_index(page, u, v) >= 0))
         return DDGI_LAVA;
-    /* The red strips above the entryway use the same picture at a different height. */
-    if (mission == 1 && face->clut == 0x3c14 && page == 0x9c && u == 0 && (v == 64 || v == 160) &&
-        face->world[0][1] == -3776.0f && face->world[1][1] == -3776.0f && face->world[2][1] == -3776.0f)
-        return DDGI_PAD;
     return DDGI_PANEL;
 }
 
@@ -109,34 +104,71 @@ static inline int psx_ddgi_emitter(float *out, const GpuDdgiTriangle *pair, cons
     return 1;
 }
 
-/* Training's exit has two concentric twelve-piece rings. A single light above the pad reaches the surrounding floor. */
-static inline int psx_ddgi_portal(float *sources, int count) {
-    float centre[3] = {0.0f, 0.0f, 0.0f};
-    int pieces = 0;
-    for (int i = 0; i < count; ++i) {
-        const float *source = sources + i * DDGI_EMITTER_STRIDE * 4;
-        if (source[7] != DDGI_PAD) continue;
-        for (int axis = 0; axis < 3; ++axis) centre[axis] += source[axis];
-        ++pieces;
+/* Exit pads have a twelve-sector fan and a concentric rim. Different missions reorder the corners. */
+#define DDGI_PAD_TRIANGLES 48
+static inline int psx_ddgi_portal(float out[12], const GpuDdgiTriangle *faces,
+                                  const float (*emission)[3], int remaining) {
+    if (remaining < DDGI_PAD_TRIANGLES || faces->flags != 1) return 0;
+    const float *corners[] = {faces[0].world[0],faces[0].world[1],faces[0].world[2],faces[1].world[2]};
+    if (corners[0][1] != corners[1][1] || corners[0][1] != corners[2][1] ||
+        corners[0][1] != corners[3][1]) return 0;
+    const float *centre = NULL;
+    for (int i = 0; i < 4; ++i) {
+        const float *point = corners[i];
+        if (memcmp(point,faces[2].world[0],sizeof(float)*3) &&
+            memcmp(point,faces[2].world[1],sizeof(float)*3) &&
+            memcmp(point,faces[2].world[2],sizeof(float)*3) &&
+            memcmp(point,faces[3].world[2],sizeof(float)*3)) continue;
+        int inner = 0;
+        for (int j = 0; j < 4; ++j) {
+            const float dx = corners[j][0]-point[0], dz = corners[j][2]-point[2];
+            const float r2 = dx*dx+dz*dz;
+            inner += r2 >= 390.f*390.f && r2 <= 450.f*450.f;
+        }
+        if (inner == 3) { centre = point; break; }
     }
-    if (pieces != 24) return count;
-    for (int axis = 0; axis < 3; ++axis) centre[axis] /= (float)pieces;
-    for (int i = 0; i < count; ++i) {
-        const float *source = sources + i * DDGI_EMITTER_STRIDE * 4;
-        if (source[7] != DDGI_PAD) continue;
-        const float dx = source[0] - centre[0], dz = source[2] - centre[2];
-        if (source[1] != centre[1] || dx*dx + dz*dz > 512.0f*512.0f) return count;
+    if (!centre) return 0;
+    /* Each sector must join the next, with exactly the same vertices on the fan and rim. */
+    const float *vertices[2][12] = {{0}};
+    float colour[3] = {0}, phase = 0.f;
+    unsigned sectors[2] = {0};
+    for (int i = 0; i < DDGI_PAD_TRIANGLES; i += 2) {
+        const GpuDdgiTriangle *pair = faces + i;
+        if (pair[0].flags != 1 || pair[1].flags != 1 ||
+            memcmp(pair[0].world[2],pair[1].world[0],sizeof pair[0].world[2]) ||
+            memcmp(pair[0].world[1],pair[1].world[1],sizeof pair[0].world[1])) return 0;
+        unsigned edges[2] = {0};
+        int hub = 0;
+        for (int j = 0; j < 4; ++j) {
+            const float *point = j < 3 ? pair[0].world[j] : pair[1].world[2];
+            if (point[1] != centre[1]) return 0;
+            const float dx = point[0]-centre[0], dz = point[2]-centre[2], r2 = dx*dx+dz*dz;
+            if (r2 == 0.f) { ++hub; continue; }
+            const int rim = r2 >= 480.f*480.f && r2 <= 544.f*544.f;
+            if (!rim && !(r2 >= 390.f*390.f && r2 <= 450.f*450.f)) return 0;
+            const float angle = atan2f(dz,dx) * 1.9098593171f;  /* twelve sectors per turn */
+            if (!i && !edges[0] && !edges[1]) phase = angle;
+            const unsigned slot = (unsigned)floorf(12.5f+angle-phase) % 12u;
+            if (vertices[rim][slot] && memcmp(vertices[rim][slot],point,3*sizeof(float))) return 0;
+            vertices[rim][slot] = point;
+            edges[rim] |= 1u << slot;
+        }
+        if (hub > 1 || (hub ? edges[1] != 0 : edges[1] != edges[0])) return 0;
+        /* Consecutive slots form one edge, including the wrap from 11 to 0. */
+        const unsigned edge = edges[0];
+        const unsigned first = edge & (0u - edge);
+        if (!edge || (edge != 0x801u && edge != 3u*first)) return 0;
+        sectors[hub] |= edge == 0x801u ? 0x800u : first;
+        for (int channel = 0; channel < 3; ++channel)
+            colour[channel] += emission[i][channel] + emission[i+1][channel];
     }
-    int kept = 0;
-    for (int i = 0; i < count; ++i) {
-        float *source = sources + i * DDGI_EMITTER_STRIDE * 4;
-        if (source[7] == DDGI_PAD) continue;
-        if (kept != i) memcpy(sources + kept * DDGI_EMITTER_STRIDE * 4, source, DDGI_EMITTER_STRIDE * 4 * sizeof(float));
-        ++kept;
-    }
-    const float core[12] = {centre[0], centre[1] - 384.0f, centre[2], 1560.0f, 0, 0, 0, DDGI_PORTAL, 0.85f, 0.012f, 0.006f, 0};
-    memcpy(sources + kept * DDGI_EMITTER_STRIDE * 4, core, sizeof core);
-    return kept + 1;
+    if (sectors[0] != 0xfffu || sectors[1] != 0xfffu) return 0;
+    const float peak = fmaxf(colour[0],fmaxf(colour[1],colour[2]));
+    if (!(peak > 0.001f) || !isfinite(colour[0]+colour[1]+colour[2])) return 0;
+    const float pad[12] = {centre[0],centre[1],centre[2],1920.f,0,0,0,DDGI_PORTAL,
+                           colour[0]/peak,colour[1]/peak,colour[2]/peak,phase};
+    memcpy(out,pad,sizeof pad);
+    return 1;
 }
 
 /* One diffuse return from a stationary face. A moving or translucent first hit cannot be a stable reflector. */
@@ -290,12 +322,13 @@ static inline int psx_ddgi_pack_emitters(float *packed, int capacity, const GpuD
     int sources = 0;
     for (int i = 0; i + 1 < count; i += 2) {
         float source[DDGI_EMITTER_STRIDE * 4];
-        if (!psx_ddgi_emitter(source, tris + i, emission + i, mission)) continue;
+        if (psx_ddgi_portal(source, tris + i, emission + i, count - i))
+            i += DDGI_PAD_TRIANGLES - 2;
+        else if (!psx_ddgi_emitter(source, tris + i, emission + i, mission)) continue;
         if (2 + (sources + 1) * DDGI_EMITTER_STRIDE > capacity) return 0;
         memcpy(packed + 8 + sources++ * DDGI_EMITTER_STRIDE * 4, source, sizeof source);
     }
     if (!sources) return 0;
-    if (mission == 1) sources = psx_ddgi_portal(packed + 8, sources);
     if (nodes && order) {
         const int combined = psx_ddgi_reflectors(packed + 8, sources, (capacity - 2) / DDGI_EMITTER_STRIDE, nodes, order, tris);
         if (combined > sources) {
