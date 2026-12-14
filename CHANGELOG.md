@@ -2,6 +2,49 @@
 
 What changed in each release. The launcher shows the section of its own version on its home page.
 
+## v0.22.0
+
+### Dynamic lighting and shadows
+
+- More detailed shadows follow enemies as they move past lights
+- Lamps, panels and glowing liquids cast their colour onto nearby surfaces
+- Exit teleporters pulse gently as beams of light rise from the rim
+- Each mission has its own balance of light from the sky and the lights indoors
+
+### Performance and responsiveness
+
+- Steadier motion in busy areas and quicker response to the mouse and sticks
+- The main menu and pause screen follow your In-between frames target
+- Water and lava keep moving smoothly when you stand still
+
+### Weapons and psionic powers
+
+- Updated effects for every weapon, including enemy fire
+- Extra animation frames make impacts and explosions look smoother
+- Cleaner Shock bolts and smoother enemy movement
+- Turn off Auto-switch to new weapons under Controls → Keybindings to keep your current weapon on pickup
+
+### Sound
+
+- Clearer music and less distortion when loud effects overlap
+- Less rumble when collecting several Drain orbs in a row
+- Restored pause menu sounds and added cues for Save States and Options
+
+### Steam Deck and controllers
+
+- Choose Add to Steam beside Play to start the game directly from your library
+- Press confirm to play or choose Exit below About to close the launcher
+- Set Mouse cursor to Always hidden to keep the pointer out of menus and Save States
+
+### Camera
+
+- Nearby walls look straighter and distant enemies stay visible when you turn towards them
+
+### Vulkan
+
+- We're working on the Vulkan renderer
+- Vulkan is greyed out under Experimental → Renderer in 0.22.0 and OpenGL remains the default
+
 ## v0.21.0
 
 ### Camera and enhanced skies
