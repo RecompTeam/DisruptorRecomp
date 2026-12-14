@@ -495,6 +495,19 @@ void lights_the_flying_robot_bolt() {
     expect(gain(bolt, kRecord) == 1.0f, "the bolt keeps the normal light when it hits a surface");
 }
 
+void lights_the_gold_helmet_soldier_bolt() {
+    constexpr uint32_t description[] = {
+        0x801AB614u, 0x8FD13C30u, 0u, 25u, 35u, 12u, 28u, 28u,
+        0x0020FF1Fu, 0x30010001u, 0xFFFFFFFFu, 0x22140600u, 0x28282820u, 0x28282820u,
+    };
+    Memory bolt = shot(2u, description);
+    expect(gain(bolt, kRecord) == 20.0f, "the yellow bolt lights the road from the first frame of flight");
+    bolt.bytes[kRecord + kStageByte] = 1u;
+    expect(gain(bolt, kRecord) == 0.0f, "a direct hit does not light the camera");
+    bolt.bytes[kRecord + kStageByte] = 2u;
+    expect(gain(bolt, kRecord) == 1.0f, "the explosion retains its own brightness");
+}
+
 void mutes_direct_player_impact_lights() {
     for (const uint32_t kind : {0u, 4u, 11u}) {
         Memory impact = shot(kind);
@@ -589,6 +602,7 @@ int main() {
     finds_the_robots_bolt();
     brightens_the_green_bolt_in_flight();
     lights_the_flying_robot_bolt();
+    lights_the_gold_helmet_soldier_bolt();
     mutes_direct_player_impact_lights();
     leaves_other_shots();
     light_record_identity();

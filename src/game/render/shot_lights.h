@@ -104,6 +104,7 @@ inline constexpr Light kLights[] = {
     {0x746B8DC4u, 10.0f, 4.0f}, /* the robot's bolt: kind 4 on mission 9 (capsule 1792805320) and at level byte 4 (1792808933) */
     {0x2CCAD423u, 8.0f, 1.0f}, /* the green enemy bolt in capsule 1795906032 */
     {0x3A4EBF69u, 4.0f, 1.0f}, /* the flying robot's bolt in capsule 1796054349 */
+    {0x148B7129u, 20.0f, 1.0f}, /* the gold-helmet soldiers' yellow bolt in capsule 1797210556 */
     {kShockKey, 0.18f, 0.22f}, /* Five bolts share the same discharge. */
 };
 
