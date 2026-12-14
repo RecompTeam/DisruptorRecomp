@@ -43,8 +43,10 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 
 - Open **Disc & language** to change the game disc or add a language
 - **Disc details** shows the installed copy
-- Use the arrow beside **Play** to change the close-on-start option or open the activity log
-- The Windows and AppImage launchers can install updates while keeping saves and settings
+- Use the arrow beside **Play** to add the game to Steam, change the close-on-start option or open the activity log
+- With a controller, start from **Play** and close the launcher with **Exit** below **About**
+- Both Windows downloads and the Linux AppImage include the updater
+- To [update the Linux tar.gz manually](docs/PLAYING.md#install), unpack the new archive and move your `data/` folder across
 - Sign in to [RetroAchievements](docs/PLAYING.md#retroachievements) and the game counts its 52 achievements
 
 <table>
@@ -74,9 +76,9 @@ Bring your own disc image, with French, German and Japanese discs supported unde
   </tr>
   <tr>
     <td valign="top">
-      <a href="docs/images/achievements.png"><img src="docs/images/achievements.png" alt="The Achievements page" width="400"></a><br>
-      <b>Achievements</b><br>
-      RetroAchievements sign-in and notifications
+      <a href="docs/images/movies.png"><img src="docs/images/movies.png" alt="The Movies page" width="400"></a><br>
+      <b>Movies</b><br>
+      Movie filter, screen size and HD movies
     </td>
     <td valign="top">
       <a href="docs/images/audio.png"><img src="docs/images/audio.png" alt="The Audio page" width="400"></a><br>
@@ -86,14 +88,14 @@ Bring your own disc image, with French, German and Japanese discs supported unde
   </tr>
   <tr>
     <td valign="top">
-      <a href="docs/images/movies.png"><img src="docs/images/movies.png" alt="The Movies page" width="400"></a><br>
-      <b>Movies</b><br>
-      Movie filtering, screen filling and optional HD movies
-    </td>
-    <td valign="top">
       <a href="docs/images/experimental.png"><img src="docs/images/experimental.png" alt="The Experimental page" width="400"></a><br>
       <b>Experimental</b><br>
-      Field of view, dynamic lighting and weapon wheels
+      Field of view, lighting and selection wheels
+    </td>
+    <td valign="top">
+      <a href="docs/images/achievements.png"><img src="docs/images/achievements.png" alt="The Achievements page" width="400"></a><br>
+      <b>Achievements</b><br>
+      RetroAchievements sign-in and notifications
     </td>
   </tr>
 </table>
@@ -107,7 +109,7 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | | Aspect ratio | 4:3 | 16:9, 21:9, 32:9 or the window's shape |
 | | Dynamic resolution | Off | Adjusts internal resolution to match the frame budget |
 | **Enhancements** | 60 FPS gameplay | On | Runs gameplay at up to 60 FPS |
-| | In-between frames | On (60 FPS) | Adds frames for smoother motion, up to 320 FPS |
+| | In-between frames | On (60 FPS) | Sets a target of up to 320 FPS for gameplay and menus |
 | | Draw distance | Original | 1.25x draws the world a quarter farther |
 | | Camera sway | Light | Choose Original, Light or Off for movement while walking |
 | | Anti-aliasing (MSAA / SSAA) | Off | Smoother edges |
@@ -117,7 +119,9 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | | Ambient occlusion | On | Shades corners and the floor beneath objects |
 | | Skip the logos and the title movie | Off | Skips the boot intro, also available from the arrow beside Play |
 | **Controls** | Control scheme | Modern | WASD and the mouse, or the original keys |
+| | Auto-switch to new weapons | On | Turn off to keep your current weapon when you find a new one |
 | | Mouse turning | On | Turns the view smoothly with the mouse |
+| | Mouse cursor | Automatic | Choose Always hidden to hide the pointer in the game and menus |
 | | Weapon and psionic keys | Off | Bind up to two keys per weapon or power |
 | | Psionic keys use the power | Off | Equips a power faster and uses it from the same key |
 | | Vertical mouse look | On | Looks up and down with the 3D camera |
@@ -133,9 +137,10 @@ Bring your own disc image, with French, German and Japanese discs supported unde
 | | Fill the screen | On | Fills the window, keeping movie proportions and cropping where needed |
 | | HD movies | Off | Optional 1080p movies and upgraded opening logos |
 | **Audio** | Music volume and Sound volume | 5 each | Adjusts music and sound effects separately |
-| **Experimental** | Field of view | 90° | Horizontal angle from 81° to 103°, measured at 4:3 |
-| | Dynamic shadows | Off | Casts shadows from level lights, including sunlight and moonlight where available |
-| | Light from shots and blasts | Off | Lights nearby surfaces and enemies during combat |
+| **Experimental** | Renderer | OpenGL | Vulkan is unavailable in this release |
+| | Field of view | 90° | Horizontal angle from 81° to 103°, measured at 4:3 |
+| | Light from shots and blasts | Off | Lights nearby surfaces and enemies, including reflected light |
+| | Dynamic shadows | Off | Adds shadows and light from lamps, panels and glowing liquids |
 | | Weapon and psionic wheels | Off | Selects weapons and powers on wheels |
 
 ---
