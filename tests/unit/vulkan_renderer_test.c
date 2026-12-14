@@ -229,8 +229,12 @@ static int read_display(const GpuRenderBackend *gpu, int width) {
     return gpu->render_wide_display(picture, width * scale * 4, 0, 0, 64) == width * 64 * scale * scale;
 }
 
+static size_t display_offset(int width, int x, int y) {
+    return ((size_t)y * width * scale + x) * scale;
+}
+
 static uint32_t display_pixel(int width, int x, int y) {
-    return picture[(size_t)y * width * scale * scale + x * scale] & 0x00ffffff;
+    return picture[display_offset(width, x, y)] & 0x00ffffff;
 }
 
 static int geometry(const GpuRenderBackend *gpu, int width) {
@@ -271,7 +275,7 @@ static int geometry(const GpuRenderBackend *gpu, int width) {
         !expect_pixel(gpu, 232, 26, 0x001f, "sprite keeps its GP0 rectangle"))
         return 0;
     if (scale == 4) {
-        const size_t edge = (size_t)26 * width * scale * scale + (238 + margin) * scale;
+        const size_t edge = display_offset(width, margin + 238, 26);
         if ((picture[edge] & 0xffffff) || !(picture[edge + 2] & 0xff0000)) {
             fprintf(stderr, "fractional sprite edge did not move between native pixels\n");
             return 0;
@@ -285,7 +289,7 @@ static int geometry(const GpuRenderBackend *gpu, int width) {
         gpu->vram_transfer_out(192, 39, 24, 1, native[filter]);
         if (!read_display(gpu, width))
             return 0;
-        const uint32_t *row = picture + (size_t)39 * width * scale * scale + (margin + 192) * scale;
+        const uint32_t *row = picture + display_offset(width, margin + 192, 39);
         const size_t row_bytes = (size_t)24 * scale * sizeof *row;
         if (filter == 0)
             memcpy(nearest, row, row_bytes);
