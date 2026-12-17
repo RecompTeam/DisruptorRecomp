@@ -138,7 +138,7 @@ struct Live {
 };
 
 Surface g_screens, g_pause;
-Button g_left, g_right, g_escape;
+Button g_left, g_right, g_escape, g_cancel;
 /* Set from the events' thread when Esc closed a menu of the host's. */
 std::atomic<bool> g_escape_taken{false};
 /* The mouse or a key was used: the game counts only its pad's buttons as someone there. */
@@ -154,7 +154,7 @@ screen::GameSaves g_drawn;
 bool g_load_shown = false;
 constexpr uint32_t kEmptyWord = 276u, kUnavailableWord = 264u; /* the menu text's offsets of EMPTY and UNAVAILABLE */
 
-bool holding() { return g_left.held != 0u || g_right.held != 0u || g_escape.held != 0u; }
+bool holding() { return g_left.held != 0u || g_right.held != 0u || g_escape.held != 0u || g_cancel.held != 0u; }
 
 /* The row is offered wherever the run plays alone: a replay steps through it as its recording did, but opens nothing. */
 bool states_offered() {
@@ -357,6 +357,10 @@ void draw_entry(CPUState *cpu, uint32_t) {
         g_load_shown = false;
         screen::note_load_left();
     }
+    // Practice checks s3 for confirm (including Circle) before Triangle immediately after its last draw.
+    constexpr int kPracticeButtons = 19;
+    if (returns == rows::kPracticeReturnDrawn && (cpu->gpr[kPracticeButtons] & states::kCancel))
+        cpu->gpr[kPracticeButtons] = kTriangle;
     if (!rows::draws_for(screen, returns)) return;
     keep_alive(g_screens, screen);
     if (screen == rows::kLoadGame && load_screen()) {
@@ -537,6 +541,14 @@ void pause_states(CPUState *cpu, bool pointer_changed) {
 /* The tick reads the pause menu's buttons and its lines are drawn after: a press's row or the one the pointer moved onto
  * is put under the cursor here, as the conditions stand now. */
 void tick_entry(CPUState *cpu, uint32_t) {
+    using namespace disruptor::menu;
+    if (paused() && pc_parent.load() == ReturnTo::pause) {
+        const Cue cue = pc_sound.exchange(Cue::silent);
+        if (cue != Cue::silent)
+            psx_mod_call_guest(cpu, kPlaySound, 0x800395B4u,
+                cue == Cue::move ? kMoveSound : cue == Cue::accept ? kAcceptSound : kBackSound, 0, 0, 0);
+        return;
+    }
     bool pointer_changed = false;
     if (!paused() || !pointing::allowed()) {
         g_pause.asked.reset();
@@ -609,14 +621,13 @@ uint16_t back_on(Surface &surface, uint32_t screen) {
 
 /* Esc chooses the back row of where it went down, as a click on it would. Its press ends where that place does: a
  * Cross held on into play would fire. */
-uint16_t hold_back(bool allowed, bool down) {
-    Button &key = g_escape;
-    if (g_escape_taken.exchange(false)) key.was_down = true;
+uint16_t hold_back(Button &key, bool allowed, bool down, bool can_pause) {
     if (!down || !allowed) {
         key.held = 0;
     } else if (!key.was_down) {
         key.place = place_now();
-        key.held = key.place == rows::kCredits && pointing::allowed() ? rows::kStart
+        const bool start = (can_pause && !paused()) || key.place == rows::kCredits;
+        key.held = start && pointing::allowed() ? rows::kStart
                    : pause_pointing() ? back_on(g_pause, rows::kPause)
                    : rows_pointing() ? back_on(g_screens, psx_mod_read_word(rows::kScreen))
                                      : uint16_t{0};
@@ -648,7 +659,18 @@ extern "C" uint16_t disruptor_menu_buttons(int left, int right) {
     return static_cast<uint16_t>(hold(g_left, left != 0, false) | hold(g_right, right != 0, true));
 }
 
-extern "C" uint16_t disruptor_menu_back(int allowed, int escape) { return hold_back(allowed != 0, escape != 0); }
+extern "C" uint16_t disruptor_menu_back(int allowed, int escape, int can_pause) {
+    if (g_escape_taken.exchange(false)) g_escape.was_down = true;
+    return hold_back(g_escape, allowed != 0, escape != 0, can_pause != 0);
+}
+
+extern "C" uint16_t disruptor_menu_cancel(int allowed, int down) {
+    // Password uses all four symbols and Practice handles cancel directly before its button check.
+    const uint32_t place = allowed ? place_now() : 0u;
+    const bool menu = allowed && place != rows::kPause && place != rows::kPassword && place != rows::kPractice &&
+                      (place == rows::kCredits || rows_pointing());
+    return hold_back(g_cancel, menu, down != 0, false);
+}
 
 extern "C" void disruptor_menu_back_taken(void) { g_escape_taken = true; }
 
@@ -664,6 +686,12 @@ extern "C" uint16_t disruptor_menu_delete(int backspace) {
 }
 
 extern "C" int disruptor_front_end_shown(void) { return g_screens.any_recent() || disruptor_main_menu_shown() ? 1 : 0; }
+
+extern "C" int disruptor_pc_paused(void) { return paused() ? 1 : 0; }
+
+void disruptor::menu::prepare_pc_font(bool title) {
+    publish_font(title ? kMenuClutX : kPlayClutX, title ? kMenuClutY : kPlayClutY);
+}
 
 extern "C" void disruptor_states_row_reset(void) {
     g_pause_states = false;

@@ -117,9 +117,9 @@ require(
     "        gpu_ws_set_hud_scale(hud_scale);\n"
     "        mark_hud_scale(hud_scale);"
     in menu
-    and 'slider("disruptor.hud_scale", "HUD size", 100,' in options
+    and 'slider("disruptor.hud_scale", "HUD Scale", 50,' in options
     and '"Health and ammo: shrink toward the screen edges\\nWeapon: keeps its size\\n"\n'
-    '           "Small HUD text: bolder, with a dark outline\\nAvailability: widescreen only", 50, 100,'
+    '           "Small HUD text: bolder, with a dark outline\\nAvailability: widescreen only\\nRecommended: 50%", 50, 100,'
     in options,
     "the settings menu must apply the size live and stage it for saving",
 )
@@ -131,7 +131,7 @@ require(
     "a changed size must reach settings.toml",
 )
 require(
-    "    if (settings.has_hud_scale) gpu_ws_set_hud_scale(settings.hud_scale);" in menu,
+    '    gpu_ws_set_hud_scale(stored(settings, *find_option("disruptor.hud_scale")));' in menu,
     "a saved size must be applied at start",
 )
 require(

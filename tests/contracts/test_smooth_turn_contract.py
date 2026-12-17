@@ -28,7 +28,7 @@ renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
 gpu = read("psxrecomp/runtime/src/gpu.c")
 mouse = read("src/game/input/mouse_aim.cpp")
 menu = menu_text(ROOT)
-launcher = read("src/launcher/launcher_settings.cpp")
+launcher = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 options = read("src/game/settings/options.cpp")
 STAGED = (
     "void mark(const char *key, int value) {\n"
@@ -189,8 +189,9 @@ require(
     "    disruptor_capsule_note_residual(yaw_units);\n    gpu_geometry_camera_yaw_residual_set(yaw_units);\n}\n"
     in mouse
     and mouse.count("gpu_geometry_camera_yaw_residual_set(") == 2
-    and "    if ((!g_mouse.enabled && !pad) || !sdl_window) {\n        forget_scroll();\n        set_residual(0.0);\n        return;\n    }\n"
-    in mouse,
+    and between(mouse, "    if ((!g_mouse.enabled && !pad) || !sdl_window) {", "\n    }").endswith(
+        "        forget_scroll();\n        set_residual(0.0);\n        return;"
+    ),
     "the renderer keeps the remainder of a frame ago during aiming or the selection lists, or with a turning stick, "
     "and a reset clears both",
 )
@@ -208,7 +209,7 @@ require(
     "smooth turning is automatic for active mouse or stick input, with recorded and environment settings supported",
 )
 
-row = between(options, '"disruptor.high_precision_camera", "Smooth turning", 1,', "),\n")
+row = between(options, '"disruptor.high_precision_camera", "Smooth Turning", 1,', "),\n")
 require(
     row.endswith("needs_aim_and_geometry")
     and "constexpr const char* needs_aim_and_geometry[] = {aim_key, geometry_key};\n" in options

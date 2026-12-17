@@ -1,6 +1,23 @@
 #include "game/ui/menu/menu.h"
 
 namespace disruptor::menu {
+void remember_held_triggers(state_browser::TriggerPresses &triggers, int deadzone) {
+    triggers.clear();
+#if defined(PSX_SDL3)
+    SDL_LockJoysticks();
+    int count = 0;
+    SDL_JoystickID *pads = SDL_GetGamepads(&count);
+    for (int index = 0; pads && index < count; ++index) {
+        if (SDL_Gamepad *pad = SDL_GetGamepadFromID(pads[index])) {
+            triggers.update(pads[index], state_browser::Trigger::left, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), deadzone);
+            triggers.update(pads[index], state_browser::Trigger::right, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), deadzone);
+        }
+    }
+    SDL_free(pads);
+    SDL_UnlockJoysticks();
+#endif
+}
+
 namespace {
 
 namespace screen = disruptor::state_screen;
@@ -71,25 +88,6 @@ browser::Model::Games games_of(const Ui &ui) {
     return games;
 }
 
-void remember_held_triggers(Ui &ui) {
-    ui.triggers.clear();
-#if defined(PSX_SDL3)
-    // A trigger that opened the screen must be released before it can choose a card.
-    const int deadzone = psx_input_deadzone();
-    SDL_LockJoysticks();
-    int count = 0;
-    SDL_JoystickID *pads = SDL_GetGamepads(&count);
-    for (int index = 0; pads && index < count; ++index) {
-        if (SDL_Gamepad *pad = SDL_GetGamepadFromID(pads[index])) {
-            ui.triggers.update(pads[index], browser::Trigger::left, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), deadzone);
-            ui.triggers.update(pads[index], browser::Trigger::right, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), deadzone);
-        }
-    }
-    SDL_free(pads);
-    SDL_UnlockJoysticks();
-#endif
-}
-
 void open(Ui &ui, browser::Place place, uint64_t generation = 0) {
     ui.model = {};
     ui.model.place = place;
@@ -110,7 +108,7 @@ void open(Ui &ui, browser::Place place, uint64_t generation = 0) {
     ui.read = false;
     ui.waiting = false;
     ui.held.clear();
-    remember_held_triggers(ui);
+    remember_held_triggers(ui.triggers, psx_input_deadzone());
     ui.pointed.reset();
     ui.opened = Clock::now();
     if (place == browser::Place::pause) screen::note_pause_open(generation);
@@ -930,7 +928,9 @@ bool state_browser_event(const SDL_Event *event, bool allow_actions) {
     if (ui.phase == Phase::closed) return false;
     switch (event->type) {
     case SDL_EVENT_KEY_DOWN:
+#if DISRUPTOR_DEV_TOOLS
         if (event->key.scancode == SDL_SCANCODE_GRAVE) return false;
+#endif
         ui.held.insert(static_cast<int>(event->key.scancode));
         /* A held key repeats: only a step goes on with it, the key that opened the screen chooses nothing in it. */
         if (const std::optional<browser::Key> key = key_of_scancode(event->key.scancode, event->key.mod, ui.model.place);

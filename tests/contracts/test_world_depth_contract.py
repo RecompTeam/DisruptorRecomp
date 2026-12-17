@@ -29,7 +29,7 @@ renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
 presenter = read("psxrecomp/runtime/src/gpu_gl_temporal.c.inc")
 coverage = read("psxrecomp/runtime/include/gpu_depth_coverage.h")
 menu = menu_text(ROOT)
-launcher = read("src/launcher/launcher_settings.cpp")
+launcher = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 options = read("src/game/settings/options.cpp")
 STAGED = (
     "void mark(const char *key, int value) {\n"
@@ -201,7 +201,7 @@ require(
 require(
     'option_toggle("disruptor.depth_sorted_world"' not in menu
     and 'key == "disruptor.depth_sorted_world"' in options
-    and "!settings::always_enabled(key)" in launcher
+    and "!always_enabled(key)" in launcher
     and '(!replay || settings.has_depth_sorted_world) && !env_override_present("PSX_GL_WORLD_DEPTH")' in menu
     and "gl_renderer_set_world_depth(!replay || settings.depth_sorted_world)" in menu,
     "the improvement is on in the ordinary game, with saved replay and explicit environment overrides supported",
@@ -223,13 +223,13 @@ require(
     "the settings file keeps the choice, which is off until made",
 )
 
-row = between(options, '"disruptor.depth_sorted_world", "Depth-sorted world", 1,', "),\n")
+row = between(options, '"disruptor.depth_sorted_world", "Depth-sorted World", 1,', "),\n")
 require(
     row.endswith("needs_geometry")
     and "constexpr const char* needs_geometry[] = {geometry_key};\n" in options
     and options.count('"disruptor.depth_sorted_world"') == 2
     and launcher.count('"disruptor.depth_sorted_world"') == 1
-    and '    {"disruptor.depth_sorted_world", Page::enhancements},\n' in launcher,
+    and '    {"disruptor.depth_sorted_world", Page::graphics},\n' in launcher,
     "the launcher offers it on the Enhancements page, on by default and only with geometry correction",
 )
 

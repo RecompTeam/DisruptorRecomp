@@ -351,9 +351,18 @@ void test_gameplay_guards() {
     seed_byte(kHeldWeapon, 1u);
     g_renderer_callback(&cpu, kRendererEntry);
     expect(disruptor_vertical_camera_active(), "empty hands with another weapon wanted are a switch before its load");
-    seed_byte(kWeaponLoad, 2u);
+    disruptor_field_of_view_set(125);
+    cpu.gte_ctrl[kGteProjectionDistance] = 160u;
+    for (const uint8_t kind : {2u, 3u}) {
+        seed_byte(kWeaponLoad, kind);
+        g_renderer_callback(&cpu, kRendererEntry);
+        expect(disruptor_vertical_camera_active() && cpu.gte_ctrl[kGteProjectionDistance] == 128u &&
+                   g_projection_focal_scale == 0.8,
+               "a psionic load during a pending switch preserves pitch and field of view");
+    }
+    seed_byte(kWeaponLoad, 4u);
     g_renderer_callback(&cpu, kRendererEntry);
-    expect(!disruptor_vertical_camera_active(), "not while another load runs");
+    expect(!disruptor_vertical_camera_active(), "unrelated loads keep the retail horizon");
     seed_byte(kWeaponLoad, 0u);
     seed_byte(kHeldWeapon, 3u);
     g_renderer_callback(&cpu, kRendererEntry);

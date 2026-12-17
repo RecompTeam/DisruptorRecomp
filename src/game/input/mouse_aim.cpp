@@ -158,6 +158,7 @@ struct MouseAimState {
     bool configured = false;
     bool captured = false;
     bool given_up = false;      // the player let the mouse go with Escape or a middle click: only a click takes it back
+    bool resume_capture = false;  // Esc releases the mouse until the pause menu takes over.
     bool swallow_left = false;  // the click that took the mouse is no shot: the left button waits for its release
     bool left_was_down = false;
     bool middle_was_down = false;
@@ -220,7 +221,7 @@ bool scroll_requested() {
            g_mouse.pending_weapon.scroll || g_mouse.pending_psionic.scroll;
 }
 /* Read by the frame's drawing on another thread: whether the main menu's arrow shows and the pixels of a point. */
-std::atomic<bool> g_menu_pointer_shown{false}, g_hide_mouse_cursor{false};
+std::atomic<bool> g_menu_pointer_shown{false}, g_hide_mouse_cursor{false}, g_pad_cursor_hidden{false};
 std::atomic<float> g_pixel_scale_x{1.0f}, g_pixel_scale_y{1.0f};
 
 std::string trim_copy(const std::string& value) {
@@ -445,8 +446,8 @@ void set_capture(bool captured, const char *reason) {
     std::printf("disruptor: mouse %s (%s)\n", captured ? "captured" : "released", reason);
     if (captured) {
         set_title(g_mouse.modern_controls_enabled
-            ? "CAPTURED - middle-click or Esc releases"
-            : "CAPTURED - move to aim; middle-click or Esc releases");
+            ? "CAPTURED - middle-click releases, Esc pauses"
+            : "CAPTURED - move to aim; middle-click releases, Esc pauses");
     } else if (std::string_view(reason) == "menu-pointer") {
         set_title("pointer in the menu");
     } else {
@@ -463,8 +464,7 @@ const SecondCodes &second_keys() {
 // A demo plays its own recording: the mouse and the number keys leave it alone, its pad buttons end it as before.
 bool demo_playing() { return psx_read_byte(kGameModeAddress) == kDemoMode; }
 
-// Where select_weapon may write: play, not netplay, live gameplay.
-bool weapon_pick_possible() {
+bool live_mission_input() {
     return !psx_netplay_active() && disruptor_vertical_camera_input_allowed() && psx_read_byte(kSceneModeAddress) == 0u &&
            !demo_playing();
 }
@@ -472,12 +472,12 @@ bool weapon_pick_possible() {
 bool wheel_pick_possible() {
     return g_mouse.wheel_switching && g_mouse.captured && g_mouse.gameplay_drawn && !g_mouse.replaying &&
            !g_mouse.wheel_open && sdl_window && (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0 &&
-           !psx_host_ui_game_input_captured() && !disruptor_front_end_shown() && weapon_pick_possible();
+           !psx_host_ui_game_input_captured() && !disruptor_front_end_shown() && live_mission_input();
 }
 
 // A key a weapon takes where it can be taken: elsewhere, in the pause and the game's lists, it stays what it was.
 bool weapon_key(int scancode) {
-    return g_mouse.number_keys_enabled && weapon_pick_possible() &&
+    return g_mouse.number_keys_enabled && live_mission_input() &&
            std::find(g_mouse.pick_keys.begin(), g_mouse.pick_keys.end(), scancode) != g_mouse.pick_keys.end();
 }
 
@@ -587,7 +587,7 @@ void apply_scroll_picks() {
 
 bool select_psionic(Pick pick) {
     const int power = pick.id;
-    if (power < 0 || power >= kPsionics || !weapon_pick_possible()) return false;
+    if (power < 0 || power >= kPsionics || !live_mission_input()) return false;
     const uint8_t current = psx_read_byte(kCurrentPsionicAddress);
     if ((current > kTeraBlast && current != kNoPsionic) || !psionic_available(power)) {
         if (pick.scroll) g_mouse.pending_psionic = {};
@@ -612,7 +612,7 @@ bool select_psionic(Pick pick) {
 // Returns whether it wrote.
 bool select_weapon(Pick pick) {
     const int weapon = pick.id;
-    if (weapon < 0 || weapon >= kWeapons || !weapon_pick_possible()) return false;
+    if (weapon < 0 || weapon >= kWeapons || !live_mission_input()) return false;
 
     /* The retail selector at 0x80039920 checks this same ownership word,
      * then stores only the selected ID. The normal weapon update notices
@@ -653,7 +653,7 @@ void apply_item_picks(const Uint8 *keys, bool focused) {
     const int row = sample_weapon_keys(keys, g_mouse.number_keys_enabled && keys ? pad_keys.data() : nullptr);
     // A waiting pick lives only while one could be made: focus, the setting, play.
     const bool scroll = scroll_ready();
-    const bool possible = focused && (g_mouse.number_keys_enabled || scroll) && weapon_pick_possible();
+    const bool possible = focused && (g_mouse.number_keys_enabled || scroll) && live_mission_input();
     if (!possible) {
         if (scroll) forget_scroll();
         forget_key_picks();
@@ -876,27 +876,36 @@ bool strafe_down(const Uint8 *keys, int key_total, int field) {
 }
 
 /* A menu of the front end takes the pointer: the mouse is let go and shown, and a press over a row holds its buttons. */
-bool menu_pointer_frame() {
+bool menu_pointer_frame(bool front_end) {
     const bool game_input = sdl_window && !psx_host_ui_game_input_captured();
     const bool pointing = game_input && disruptor_menu_pointing() != 0;
     const uint32_t buttons = get_mouse_buttons();
     if (pointing && g_mouse.captured) set_capture(false, "menu-pointer");
 #if defined(PSX_SDL3)
-    const bool hidden = disruptor_mouse_cursor_hidden();
+    const bool hidden = disruptor_mouse_cursor_suppressed();
     /* The game's own arrow stands in for the system's: one pointer, drawn as the menu's letters are. */
     static bool forced_hidden = false;
     if ((pointing && !g_menu_pointer_shown.load(std::memory_order_relaxed)) ||
         (hidden && !forced_hidden && sdl_window)) SDL_HideCursor();
-    if (!hidden && forced_hidden && !pointing && !g_mouse.captured) SDL_ShowCursor();
+    if (!hidden && forced_hidden && game_input && !pointing && !g_mouse.captured) SDL_ShowCursor();
     forced_hidden = hidden && sdl_window;
 #endif
     g_menu_pointer_shown.store(pointing, std::memory_order_relaxed);
     int key_total = 0;
     const Uint8 *keys = SDL_GetKeyboardState(&key_total);
-    /* Credits take Esc without menu rows for the pointer. */
+    const bool escape = key_down(keys, SDL_SCANCODE_ESCAPE);
+    const bool can_pause = game_input && escape && !pointing && !front_end && !g_mouse.replaying &&
+                           g_mouse.gameplay_drawn && live_mission_input() &&
+                           (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    const bool cancel = !(sio_get_pad_buttons_slot(0) & kPadCircle);
+    const bool can_cancel = game_input && cancel && !g_mouse.replaying && !disruptor_name_entry_taking_text();
     const uint16_t held = static_cast<uint16_t>(disruptor_menu_buttons(pointing && (buttons & SDL_BUTTON_LMASK) != 0,
                                                                        pointing && (buttons & SDL_BUTTON_RMASK) != 0) |
-                                                disruptor_menu_back(game_input, key_down(keys, SDL_SCANCODE_ESCAPE)));
+                                                disruptor_menu_back(game_input, escape, can_pause) |
+                                                disruptor_menu_cancel(can_cancel, cancel));
+    if (can_pause && (held & kPadStart) && !g_mouse.given_up) g_mouse.resume_capture = true;
+    if (g_mouse.resume_capture && pointing && !front_end) g_mouse.given_up = false;
+    if (pointing || front_end || (!escape && !g_mouse.given_up)) g_mouse.resume_capture = false;
     if (held != 0u) {
         /* A press chooses the row it was made on: a direction down with it would move the cursor first. */
         psx_game_pad_press(0, held);
@@ -950,7 +959,7 @@ void mouse_aim_frame() {
     }
     g_mouse.wheel_open = false;
     const bool front_end = disruptor_front_end_shown() != 0;
-    const bool pointing = menu_pointer_frame();
+    const bool pointing = menu_pointer_frame(front_end);
     /* Between two screens of the menus none points for a few frames: the mouse stays free there, or the next screen's pointer would jump. */
     const bool in_menus = pointing || front_end;
     // A network game's pads are the runtime's alone: there the map's stick sources press, as in Classic.
@@ -958,6 +967,10 @@ void mouse_aim_frame() {
     int16_t axes[4] = {};
     const bool pad = !netplay && !g_mouse.replaying && psx_input_pad_sticks(0, axes) != 0;
     if ((!g_mouse.enabled && !pad) || !sdl_window) {
+        const auto live_frames = disruptor_vertical_camera_live_frames();
+        if (front_end || !sdl_window) g_mouse.gameplay_drawn = false;
+        else if (live_frames != g_mouse.last_live_frames) g_mouse.gameplay_drawn = live_mission_input();
+        g_mouse.last_live_frames = live_frames;
         forget_scroll();
         set_residual(0.0);
         return;
@@ -1040,6 +1053,7 @@ void mouse_aim_frame() {
         g_mouse.given_up = true;
         set_capture(false, "escape-release");
     } else if (middle_down && !g_mouse.middle_was_down && (g_mouse.captured || can_capture)) {
+        g_mouse.resume_capture = false;
         g_mouse.given_up = !g_mouse.given_up;
         set_capture(!g_mouse.given_up && focused && can_capture, g_mouse.given_up ? "middle-release" : "middle-capture");
     } else if (left_down && !g_mouse.left_was_down && g_mouse.given_up && focused && can_capture) {
@@ -1235,8 +1249,17 @@ extern "C" void disruptor_mouse_cursor_set_hidden(int hidden) {
     g_hide_mouse_cursor.store(hidden != 0, std::memory_order_relaxed);
 }
 
+extern "C" void disruptor_mouse_cursor_set_pad(int active) {
+    g_pad_cursor_hidden.store(active != 0, std::memory_order_relaxed);
+}
+
+extern "C" int disruptor_mouse_cursor_suppressed(void) {
+    return disruptor_mouse_cursor_hidden() || g_pad_cursor_hidden.load(std::memory_order_relaxed);
+}
+
 extern "C" int disruptor_mouse_menu_pointer(double *x, double *y, int *width, int *height) {
 #if defined(PSX_SDL3)
+    if (g_pad_cursor_hidden.load(std::memory_order_relaxed)) return 0;
     if (!sdl_window || g_mouse.captured || (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) == 0) return 0;
     int window_w = 0, window_h = 0, pixels_w = 0, pixels_h = 0;
     SDL_GetWindowSize(sdl_window, &window_w, &window_h);
@@ -1263,7 +1286,7 @@ extern "C" int disruptor_mouse_menu_pointer(double *x, double *y, int *width, in
 
 extern "C" int disruptor_mouse_menu_pointer_drawn(float *x, float *y) {
 #if defined(PSX_SDL3)
-    if (disruptor_mouse_cursor_hidden() || !g_menu_pointer_shown.load(std::memory_order_relaxed)) return 0;
+    if (disruptor_mouse_cursor_suppressed() || !g_menu_pointer_shown.load(std::memory_order_relaxed)) return 0;
     float at_x = 0.0f, at_y = 0.0f;
     SDL_GetMouseState(&at_x, &at_y);
     *x = at_x * g_pixel_scale_x.load(std::memory_order_relaxed);

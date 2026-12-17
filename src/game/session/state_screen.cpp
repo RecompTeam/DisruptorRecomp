@@ -207,7 +207,7 @@ void pause_draw_entry(CPUState *cpu, uint32_t) {
     const bool paused = psx_mod_read_byte(menu_rows::kPauseState) == menu_rows::kPaused;
     if (!paused || psx_mod_read_word(menu_rows::kPauseAsks) != 0u)
         publish_pause_row({});
-    if (capsule::hide_pause(g_hiding.load() || (paused && pause_panel_hidden()))) psx_mod_finish_function(cpu);
+    if (menu::pc_parent.load() == menu::ReturnTo::pause || capsule::hide_pause(g_hiding.load() || (paused && pause_panel_hidden()))) psx_mod_finish_function(cpu);
 }
 
 PSX_MOD_CONSTRUCTOR(register_disruptor_state_screen) {

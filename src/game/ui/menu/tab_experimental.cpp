@@ -2,7 +2,6 @@
 
 namespace disruptor::menu {
 namespace {
-const ImVec4 kExperimental(1.0f, 0.73f, 0.25f, 1.0f);
 
 // Applied at once, saved as the renderer took it when the menu closes.
 void set_switch(void (*apply)(int), bool value) {
@@ -26,14 +25,12 @@ void draw_lighting() {
         gl_renderer_set_ddgi(enabled);
     }, lamps);
     if (!lamps_apply) ImGui::EndDisabled();
-    draw_status_badge("EXPERIMENTAL", kExperimental);
 
     bool shadows = gl_renderer_ddgi_shadows() != 0;
     const bool shadows_apply = applies("disruptor.dynamic_shadows");
     if (!shadows_apply) ImGui::BeginDisabled();
     if (option_toggle("disruptor.dynamic_shadows", &shadows)) set_switch(set_dynamic_shadows, shadows);
     if (!shadows_apply) ImGui::EndDisabled();
-    draw_status_badge("EXPERIMENTAL", kExperimental);
 
 #if DISRUPTOR_DEV_TOOLS
     float place[4];
@@ -63,7 +60,6 @@ void draw_lighting() {
         if (!air_applies) ImGui::BeginDisabled();
         if (option_toggle("disruptor.air_light", &air)) set_switch(gl_renderer_set_ddgi_air, air);
         if (!air_applies) ImGui::EndDisabled();
-        draw_status_badge("EXPERIMENTAL", kExperimental);
         ImGui::Indent();
         bool open_haze = gl_renderer_ddgi_air_open() != 0;
         const bool open_applies = applies("disruptor.air_open");

@@ -27,7 +27,7 @@ debug_tab = read("src/game/ui/menu/tab_debug.cpp")
 fields = read("src/game/settings/game_user_settings.h")
 options = read("src/game/settings/options.cpp")
 saved = read("src/game/settings/saved.cpp")
-pages = read("src/launcher/launcher_settings.cpp")
+pages = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 window = "".join(
     read(f"src/launcher/{name}") for name in ("main.cpp", "session.h", "session.cpp", "view.cpp", "game_process.cpp")
 )
@@ -38,7 +38,7 @@ playing = read("docs/PLAYING.md")
 require(
     "    bool has_detailed_logging = false; bool detailed_logging = false;\n" in fields
     and "    toggle<&Settings::has_detailed_logging, &Settings::detailed_logging>(\n"
-    '        "disruptor.detailed_logging", "Detailed logging", 0,\n'
+    '        "disruptor.detailed_logging", "Detailed Logging", 0,\n'
     in options
     and '        if (d.contains("detailed_logging")) try_get([&]{\n'
     '            s.detailed_logging = toml::find<bool>(d, "detailed_logging");\n'

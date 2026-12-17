@@ -32,7 +32,7 @@ menu = menu_text(ROOT)
 enhancements = read("src/game/ui/menu/tab_enhancements.cpp")
 options = read("src/game/settings/options.cpp")
 saved = read("src/game/settings/saved.cpp")
-launcher = read("src/launcher/launcher_settings.cpp")
+launcher = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 
 sign_image = factory.partition("const uint factory_sign_texels[390] = uint[390](")[2].partition(");")[0]
 sign_words = [int(word, 16) for word in re.findall(r"0x([0-9A-F]{8})u", sign_image)]
@@ -280,7 +280,7 @@ require(
 )
 require(
     "    toggle<&Settings::has_smooth_fade, &Settings::smooth_fade>(\n"
-    '        "disruptor.smooth_fade", "Smooth distance fade", 1,\n'
+    '        "disruptor.smooth_fade", "Smooth Distance Fade", 1,\n'
     in options
     and "The world's far edge dissolves instead of appearing in squares\", needs_geometry),\n" in options
     and '        if (d.contains("smooth_fade")) try_get([&]{\n            s.smooth_fade = toml::find<bool>(d, "smooth_fade");\n            s.has_smooth_fade = true;\n'
@@ -288,13 +288,13 @@ require(
     and '        if (s.has_smooth_fade)\n            f << "smooth_fade = " << (s.smooth_fade ? "true" : "false") << "\\n";\n'
     in saved
     and "s.has_occlusion_strength || s.has_smooth_fade ||" in saved
-    and '    {"disruptor.smooth_fade", Page::enhancements},\n' in launcher,
+    and '    {"disruptor.smooth_fade", Page::graphics},\n' in launcher,
     "older files and replay profiles still support the smooth fade key",
 )
 require(
     'option_toggle("disruptor.smooth_fade"' not in menu
     and "key == smooth_fade_key" in options
-    and "!settings::always_enabled(key)" in launcher
+    and "!always_enabled(key)" in launcher
     and "    if (!replay || !settings.has_smooth_fade) {\n"
     "        settings.has_smooth_fade = true;\n"
     "        settings.smooth_fade = true;\n"

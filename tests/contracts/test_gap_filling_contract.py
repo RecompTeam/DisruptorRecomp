@@ -27,7 +27,7 @@ def between(source: str, opening: str, closing: str) -> str:
 cmake = read("CMakeLists.txt")
 renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
 menu = menu_text(ROOT)
-launcher = read("src/launcher/launcher_settings.cpp")
+launcher = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 options = read("src/game/settings/options.cpp")
 STAGED = (
     "void mark(const char *key, int value) {\n"
@@ -184,7 +184,7 @@ require(
 require(
     'option_toggle("disruptor.gap_filling"' not in menu
     and 'key == "disruptor.gap_filling"' in options
-    and "!settings::always_enabled(key)" in launcher
+    and "!always_enabled(key)" in launcher
     and '(!replay || settings.has_gap_filling) && !env_override_present("PSX_GL_CRACK_FILL") && !env_override_present("PSX_GL_GROWN_UNDER")'
     in menu
     and "gl_renderer_set_gap_fill(!replay || settings.gap_filling)" in menu,
@@ -207,13 +207,13 @@ require(
     "the settings file keeps the choice, which is on until changed",
 )
 
-row = between(options, '"disruptor.gap_filling", "Gap filling", 1,', "),\n")
+row = between(options, '"disruptor.gap_filling", "Gap Filling", 1,', "),\n")
 require(
     row.endswith("needs_geometry")
     and "constexpr const char* needs_geometry[] = {geometry_key};\n" in options
     and options.count('"disruptor.gap_filling"') == 2
     and launcher.count('"disruptor.gap_filling"') == 1
-    and '    {"disruptor.gap_filling", Page::enhancements},\n' in launcher,
+    and '    {"disruptor.gap_filling", Page::graphics},\n' in launcher,
     "the hidden setting remains in the table for older profiles",
 )
 

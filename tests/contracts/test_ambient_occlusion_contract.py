@@ -25,7 +25,7 @@ def between(source: str, opening: str, closing: str) -> str:
 cmake = read("CMakeLists.txt")
 renderer = read("psxrecomp/runtime/src/gpu_gl_renderer.c")
 menu = menu_text(ROOT)
-launcher = read("src/launcher/launcher_settings.cpp")
+launcher = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 options = read("src/game/settings/options.cpp")
 STAGED = (
     "void mark(const char *key, int value) {\n"
@@ -146,7 +146,7 @@ require(
     and menu.count('option_toggle("disruptor.ambient_occlusion"') == 1
     and "occlusion" not in experimental
     and "    draw_lighting();\n" in experimental
-    and '            if (ImGui::BeginTabItem("Enhancements")) {\n                draw_enhancements_tab();\n' in menu,
+    and '            if (ImGui::BeginTabItem("Graphics")) {\n                draw_enhancements_tab();\n' in menu,
     "the Enhancements tab holds the occlusion: a switch greyed without geometry correction and two bounded sliders greyed without the switch, "
     "and lighting stays in the Experimental tab",
 )
@@ -211,9 +211,9 @@ require(
     "the switch defaults to on, while saved values and the reach and strength bounds are respected",
 )
 
-switch = between(options, '"disruptor.ambient_occlusion", "Ambient occlusion", 1,', "),\n")
-reach = between(options, 'slider("disruptor.occlusion_reach", "Occlusion reach", 100,', "),\n")
-strength = between(options, 'slider("disruptor.occlusion_strength", "Occlusion strength", 100,', "),\n")
+switch = between(options, '"disruptor.ambient_occlusion", "Ambient Occlusion", 1,', "),\n")
+reach = between(options, 'slider("disruptor.occlusion_reach", "AO Radius", 100,', "),\n")
+strength = between(options, 'slider("disruptor.occlusion_strength", "AO Strength", 100,', "),\n")
 require(
     switch.endswith("needs_geometry")
     and "50, 160, Unit::none," in reach
@@ -222,9 +222,9 @@ require(
     and strength.endswith("needs_occlusion")
     and "constexpr const char* needs_occlusion[] = {occlusion_key};\n" in options
     and 'constexpr const char* occlusion_key = "disruptor.ambient_occlusion";\n' in options
-    and '    {"disruptor.ambient_occlusion", Page::enhancements, "Shading"},\n'
-    '    {"disruptor.occlusion_reach", Page::enhancements, nullptr, 1},\n'
-    '    {"disruptor.occlusion_strength", Page::enhancements, nullptr, 1},\n'
+    and '    {"disruptor.ambient_occlusion", Page::graphics, "Lighting"},\n'
+    '    {"disruptor.occlusion_reach", Page::graphics, nullptr, 1},\n'
+    '    {"disruptor.occlusion_strength", Page::graphics, nullptr, 1},\n'
     in launcher,
     "Enhancements groups Ambient occlusion with its dependent sliders and their bounds",
 )

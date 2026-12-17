@@ -226,6 +226,25 @@ void test_registration() {
     expect(disruptor_menu_pointing() == 0, "no screen has drawn: nothing points");
 }
 
+void test_practice_cancel() {
+    const auto buttons = [](uint32_t pressed, uint32_t returns = 0x8001C37Cu) {
+        CPUState cpu{};
+        cpu.gpr[31] = returns;
+        cpu.gpr[19] = pressed;
+        cpu.gpr[4] = put(0, "RETURN");
+        hooks().at(kItemDraw)(&cpu, kItemDraw);
+        return cpu.gpr[19];
+    };
+    g_words[rows::kScreen] = rows::kPractice;
+    for (const uint32_t pressed : {0x20u, 0x60u, 0x4020u})
+        expect(buttons(pressed) == 0x10u, "Practice cancel takes priority over confirm and movement");
+    for (const uint32_t pressed : {0u, 0x40u, 0x10u, 0x4000u})
+        expect(buttons(pressed) == pressed, "Practice keeps ordinary confirmation, navigation and native back");
+    g_words[rows::kScreen] = rows::kPassword;
+    expect(buttons(0x20u, 0x8001E830u) == 0x20u, "Password still accepts Circle as a symbol");
+    g_words[rows::kScreen] = 0u;
+}
+
 void test_hover(bool replaying) {
     g_words[rows::kScreen] = rows::kOptions;
     g_words[rows::kCursor] = 3u;
@@ -663,6 +682,23 @@ void test_pause_row(bool replaying) {
     expect(g_runs.empty(), "while ABORT asks there is no row");
     expect(g_cues.empty(), "the guest handles its own abort dialog sound");
     g_words[rows::kPauseAsks] = 0u;
+    g_words[rows::kPauseCursor] = 0u;
+    g_words[kPadBefore] = 0u;
+    g_words[kPadNow] = kDown;
+    tick();
+    const int opens = g_pause_opens;
+    g_words[kPadBefore] = 0u;
+    g_words[kPadNow] = 0x20u;
+    tick();
+    expect(g_pause_opens == opens && g_words[kPadBefore] == 0u && g_words[rows::kPauseCursor] == 0u,
+           "cancel on SAVE STATES passes through to RESUME without reopening the browser");
+    g_words[rows::kPauseCursor] = 2u;
+    const int previous_opens = g_options_opens;
+    tick();
+    expect(g_options_opens == previous_opens && g_words[kPadBefore] == 0u && g_words[rows::kPauseCursor] == 0u,
+           "cancel on OPTIONS cannot reopen or edit it");
+    g_words[kPadNow] = 0u;
+    g_words[rows::kPauseAsks] = 0u;
     g_title_blocked = 1;
     g_finished = 0;
     const CPUState without_states = pause_line_at(rows::kSoundDrawn, 134u, "SOUND", 2);
@@ -721,26 +757,31 @@ void test_escape(bool replaying) {
     g_notes.clear();
     options_pass();
     options_pass();
-    expect(disruptor_menu_back(1, 1) == cross, "Esc on GENERAL OPTIONS holds Cross");
-    expect(disruptor_menu_back(1, 1) == cross, "and holds it while it is down");
+    disruptor_menu_cancel(0, 1);
+    expect(disruptor_menu_cancel(1, 1) == 0u, "holding jump across menu entry does not go back");
+    disruptor_menu_cancel(1, 0);
+    expect(disruptor_menu_cancel(1, 1) == cross, "a fresh cancel chooses the return row");
+    disruptor_menu_cancel(1, 0);
+    expect(disruptor_menu_back(1, 1, 0) == cross, "Esc on GENERAL OPTIONS holds Cross");
+    expect(disruptor_menu_back(1, 1, 0) == cross, "and holds it while it is down");
     options_pass();
     expect(cursor() == (replaying ? 0u : 3u) && g_notes[rows::kCursor] == (replaying ? 0 : 1),
            "its RETURN TO MAIN MENU takes the cursor at its draw, before the game reads Cross, noted");
     g_words[rows::kScreen] = 0u;
-    expect(disruptor_menu_back(1, 1) == 0u, "the screen left, Cross is let go though Esc is still down");
-    expect(disruptor_menu_back(1, 0) == 0u, "Esc up holds nothing");
-    expect(disruptor_menu_back(1, 1) == 0u, "on the main menu Esc chooses nothing");
-    disruptor_menu_back(1, 0);
+    expect(disruptor_menu_back(1, 1, 0) == 0u, "the screen left, Cross is let go though Esc is still down");
+    expect(disruptor_menu_back(1, 0, 0) == 0u, "Esc up holds nothing");
+    expect(disruptor_menu_back(1, 1, 0) == 0u, "on the main menu Esc chooses nothing");
+    disruptor_menu_back(1, 0, 0);
 
     g_words[rows::kScreen] = rows::kOptions;
     options_pass();
     options_pass();
-    expect(disruptor_menu_back(0, 1) == 0u, "Esc down while the menus may not be pointed at holds nothing");
-    expect(disruptor_menu_back(1, 1) == 0u, "nor once they may, while it stays down: it is no new press");
-    disruptor_menu_back(1, 0);
+    expect(disruptor_menu_back(0, 1, 0) == 0u, "Esc down while the menus may not be pointed at holds nothing");
+    expect(disruptor_menu_back(1, 1, 0) == 0u, "nor once they may, while it stays down: it is no new press");
+    disruptor_menu_back(1, 0, 0);
     disruptor_menu_back_taken();
-    expect(disruptor_menu_back(1, 1) == 0u, "Esc that closed a menu of the host's chooses nothing behind it");
-    disruptor_menu_back(1, 0);
+    expect(disruptor_menu_back(1, 1, 0) == 0u, "Esc that closed a menu of the host's chooses nothing behind it");
+    disruptor_menu_back(1, 0, 0);
 
     g_words[rows::kScreen] = rows::kDeath;
     g_words[rows::kCursor] = 0u;
@@ -751,8 +792,8 @@ void test_escape(bool replaying) {
     };
     death_pass();
     death_pass();
-    expect(disruptor_menu_back(1, 1) == cross, "on YOU DIED Esc holds Cross");
-    disruptor_menu_back(1, 0);
+    expect(disruptor_menu_back(1, 1, 0) == cross, "on YOU DIED Esc holds Cross");
+    disruptor_menu_back(1, 0, 0);
     death_pass();
     expect(cursor() == (replaying ? 0u : 3u), "for its RETURN TO MAIN MENU");
 
@@ -764,8 +805,8 @@ void test_escape(bool replaying) {
     };
     name_pass();
     name_pass();
-    expect(disruptor_menu_back(1, 1) == cross, "beside the name too");
-    disruptor_menu_back(1, 0);
+    expect(disruptor_menu_back(1, 1, 0) == cross, "beside the name too");
+    disruptor_menu_back(1, 0, 0);
     name_pass();
     expect(cursor() == (replaying ? 6u : 7u), "RETURN TO MAIN MENU there, never ACCEPT NAME");
 
@@ -779,19 +820,27 @@ void test_escape(bool replaying) {
     g_words[rows::kScreen] = rows::kPassword;
     draw(0x8001E830u, 0, 204, put(0, "RETURN"));
     draw(0x8001E830u, 0, 204, put(0, "RETURN"));
-    expect(disruptor_menu_back(1, 1) == (replaying ? 0u : rows::kStart), "Esc on PASSWORD confirms RETURN without typing Cross");
-    disruptor_menu_back(1, 0);
+    expect(disruptor_menu_cancel(1, 1) == 0u, "Circle remains a password symbol");
+    disruptor_menu_cancel(1, 0);
+    expect(disruptor_menu_back(1, 1, 0) == (replaying ? 0u : rows::kStart), "Esc on PASSWORD confirms RETURN without typing Cross");
+    disruptor_menu_back(1, 0, 0);
     expect(disruptor_menu_delete(1) == (replaying ? 0u : rows::kLeft) && disruptor_menu_delete(0) == 0u,
            "on PASSWORD Backspace is Left, which takes a symbol back");
     g_words[rows::kScreen] = rows::kOptions;
     expect(disruptor_menu_delete(1) == 0u, "on another screen Backspace is nothing");
     g_words[rows::kScreen] = rows::kCredits;
-    expect(disruptor_menu_back(0, 1) == 0u, "captured Esc does not dismiss the credits");
-    disruptor_menu_back(1, 0);
-    expect(disruptor_menu_back(1, 1) == (replaying ? 0u : rows::kStart), "Esc exits the credits without a RETURN row");
+    expect(disruptor_menu_cancel(1, 1) == (replaying ? 0u : rows::kStart), "mapped cancel exits credits without a row");
+    disruptor_menu_cancel(1, 0);
+    expect(disruptor_menu_back(0, 1, 0) == 0u, "captured Esc does not dismiss the credits");
+    disruptor_menu_back(1, 0, 0);
+    expect(disruptor_menu_back(1, 1, 0) == (replaying ? 0u : rows::kStart), "Esc exits the credits without a RETURN row");
     g_words[rows::kScreen] = 0u;
-    expect(disruptor_menu_back(1, 1) == 0u, "held Esc does not choose an item after leaving the credits");
-    disruptor_menu_back(1, 0);
+    expect(disruptor_menu_back(1, 1, 0) == 0u, "held Esc does not choose an item after leaving the credits");
+    disruptor_menu_back(1, 0, 0);
+    expect(disruptor_menu_back(1, 1, 1) == (replaying ? 0u : rows::kStart), "Esc pauses a live mission");
+    g_bytes[rows::kPauseState] = rows::kPaused;
+    expect(disruptor_menu_back(1, 1, 0) == 0u, "holding Esc into the pause never resumes it");
+    disruptor_menu_back(1, 0, 0);
 
     g_bytes[rows::kPauseState] = rows::kPaused;
     g_words[rows::kPauseAsks] = 0u;
@@ -806,12 +855,12 @@ void test_escape(bool replaying) {
     lines();
     g_words[rows::kScreen] = rows::kNewGame;
     expect(disruptor_menu_sides(1, 0) == 0u, "in the pause the strafe keys are left alone, a screen drawn a moment before or not");
-    expect(disruptor_menu_back(1, 1) == cross, "in the pause Esc holds Cross");
+    expect(disruptor_menu_back(1, 1, 0) == cross, "in the pause Esc holds Cross");
     tick();
     expect(g_words[rows::kPauseCursor] == (replaying ? 2u : 0u), "for RESUME MISSION, leaving OPTIONS when the real Escape is pressed");
     g_bytes[rows::kPauseState] = 0u;
-    expect(disruptor_menu_back(1, 1) == 0u, "back in play Cross is let go: it would fire");
-    disruptor_menu_back(1, 0);
+    expect(disruptor_menu_back(1, 1, 0) == 0u, "back in play Cross is let go: it would fire");
+    disruptor_menu_back(1, 0, 0);
 
     g_bytes[rows::kPauseState] = rows::kPaused;
     g_words[rows::kPauseAsks] = 1u;
@@ -824,10 +873,10 @@ void test_escape(bool replaying) {
     };
     question();
     question();
-    expect(disruptor_menu_back(1, 1) == cross, "while ABORT asks Esc holds Cross");
+    expect(disruptor_menu_back(1, 1, 0) == cross, "while ABORT asks Esc holds Cross");
     tick();
     expect(g_words[rows::kPauseCursor] == (replaying ? 0u : 1u), "for NO");
-    disruptor_menu_back(1, 0);
+    disruptor_menu_back(1, 0, 0);
     g_words[rows::kPauseAsks] = 0u;
     g_bytes[rows::kPauseState] = 0u;
 }
@@ -867,6 +916,7 @@ int main(int argc, char **argv) {
     const bool replaying = argc == 2 && std::strcmp(argv[1], "--replay") == 0;
     expect((std::getenv("PSX_DISRUPTOR_CAPSULE_REPLAY") != nullptr) == replaying, "ctest sets the replay variable for --replay only");
     test_registration();
+    test_practice_cancel();
     test_hover(replaying);
     test_presses(replaying);
     test_lost_press(replaying);

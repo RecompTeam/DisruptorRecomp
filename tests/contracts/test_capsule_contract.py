@@ -180,7 +180,7 @@ require(
     and "    return ctrl || recording ? Press::kRecord : Press::kLoad;\n" in capsule
     and "int key_held(const SDL_Event *event) {\n#if defined(PSX_SDL3)\n    return event->key.mod;\n#else\n    return event->key.keysym.mod;\n#endif\n}\n"
     in menu
-    and menu.count("KMOD_") == 4
+    and menu.count("KMOD_") == 5
     and "    case SDL_SCANCODE_KP_ENTER: return (held & KMOD_SHIFT) != 0 ? browser::Key::save : browser::Key::choose;\n"
     in menu
     and "    if (!g_menu.open && key_down(event, SDL_SCANCODE_F11) && (key_held(event) & KMOD_CTRL) != 0 &&\n"

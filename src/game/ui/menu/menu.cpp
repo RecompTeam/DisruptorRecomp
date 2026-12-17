@@ -139,6 +139,7 @@ void imgui_sdl_shutdown() {
 #endif
 }
 
+#if DISRUPTOR_DEV_TOOLS
 void imgui_sdl_new_frame() {
 #if defined(PSX_SDL3)
     ImGui_ImplSDL3_NewFrame();
@@ -146,6 +147,7 @@ void imgui_sdl_new_frame() {
     ImGui_ImplSDL2_NewFrame();
 #endif
 }
+#endif
 
 void imgui_sdl_process_event(const SDL_Event *event) {
 #if defined(PSX_SDL3)
@@ -236,8 +238,11 @@ bool initialize_imgui() {
     }
 
     g_menu.imgui_ready = true;
-    std::fprintf(stdout,
-                 "disruptor: in-game settings menu ready (press ` to open)\n");
+#if DISRUPTOR_DEV_TOOLS
+    std::fprintf(stdout, "disruptor: developer menu ready (press ` to open)\n");
+#else
+    std::fprintf(stdout, "disruptor: in-game options ready\n");
+#endif
     return true;
 }
 
@@ -266,11 +271,13 @@ void set_menu_open(bool open) {
             (void)disruptor_mouse_set_captured(0);
         g_menu.open = true;
     } else {
-        if (g_menu.options_hint) back_sound.store(hint_parent);
+        if (g_menu.options_hint) {
+            pc_close();
+            back_sound.store(hint_parent);
+        }
         capsule::note_options(false);
         g_menu.open = false;
         g_menu.options_hint = false;
-        g_menu.options_hint_button = -1;
         (void)flush_preferences();
         if (g_menu.record_shown) start_shown_recording();
         if (g_menu.restore_mouse_capture)
@@ -283,9 +290,9 @@ extern "C" void disruptor_options_hint_open(void) {
     gl_renderer_render_thread_sync("options hint");
     if (!g_menu.imgui_ready || g_menu.open) return;
     hint_parent = disruptor_main_menu_shown() ? ReturnTo::title : ReturnTo::pause;
+    pc_open(hint_parent);
     g_menu.options_hint = true;
     capsule::note_options(true);
-    g_menu.options_hint_button = -1;
     set_menu_open(true);
 }
 
@@ -322,9 +329,6 @@ ImGuiTabItemFlags asked_tab(const char *name) {
     g_asked_tab = nullptr;
     return ImGuiTabItemFlags_SetSelected;
 }
-#else
-ImGuiTabItemFlags asked_tab(const char *) { return 0; }
-#endif
 
 void draw_menu() {
     char picked[4096];
@@ -366,16 +370,13 @@ void draw_menu() {
                 draw_display_tab();
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Enhancements")) {
+            if (ImGui::BeginTabItem("Graphics")) {
                 draw_enhancements_tab();
+                draw_experimental_tab();
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Audio")) {
                 draw_audio_tab();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Experimental")) {
-                draw_experimental_tab();
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Language")) {
@@ -390,12 +391,10 @@ void draw_menu() {
                 draw_debug_tab();
                 ImGui::EndTabItem();
             }
-#if DISRUPTOR_DEV_TOOLS
             if (ImGui::BeginTabItem("Cheats")) {
                 draw_cheats_tab();
                 ImGui::EndTabItem();
             }
-#endif
             if (ImGui::BeginTabItem("Achievements", nullptr, asked_tab("Achievements"))) {
                 draw_achievements_tab();
                 ImGui::EndTabItem();
@@ -407,39 +406,7 @@ void draw_menu() {
     ImGui::End();
     if (!keep_open && g_menu.open) set_menu_open(false);
 }
-
-void open_settings_from_options_hint() {
-    capsule::note_options(false);
-    g_menu.options_hint = false;
-    g_menu.options_hint_button = -1;
-}
-
-void draw_options_hint() {
-    const ImVec2 room = ImGui::GetIO().DisplaySize;
-    const float scale = std::clamp(room.y / 720.0f, 1.0f, 3.0f);
-    const float wide = std::min(420.0f * scale, room.x - 24.0f * scale);
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), room, IM_COL32(0, 0, 0, 125));
-    ImGui::SetNextWindowPos(ImVec2(room.x * 0.5f, room.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(wide, 0), ImVec2(wide, room.y));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * scale, 14.0f * scale));
-    ImGui::Begin("OPTIONS", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
-                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::SetWindowFontScale(scale);
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted("Options are not ready yet");
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Press ` (below Esc) on your keyboard to open settings");
-    ImGui::Spacing();
-    ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f), "Gamepad navigation in Settings is not supported yet");
-    ImGui::PopTextWrapPos();
-    ImGui::Spacing();
-    if (ImGui::Button("Back")) set_menu_open(false);
-    ImGui::SetItemDefaultFocus();
-    ImGui::SameLine();
-    if (ImGui::Button("Open settings")) open_settings_from_options_hint();
-    ImGui::End();
-    ImGui::PopStyleVar();
-}
+#endif
 
 void on_runtime_ready(void *, SDL_Window *window, int backend) {
     disruptor_cheats_reset_session();
@@ -451,10 +418,15 @@ void on_runtime_ready(void *, SDL_Window *window, int backend) {
     gte_ws_set_far_threshold(900);
     gte_ws_set_backdrop_repair_enabled(0);
     g_menu.window = window;
+#if defined(PSX_SDL3)
+    g_menu.pad_in_use.start(settings::pad_shown(g_menu.pad_in_use));
+    disruptor_mouse_cursor_set_pad(g_menu.pad_in_use.hide_pointer());
+#endif
     g_menu.backend = backend;
     set_window_icon(window);
     load_preferences_for_session();
     (void)initialize_imgui();
+    if (g_menu.imgui_ready) pc_start_session();
     disruptor_selection_wheels_set_available(g_menu.imgui_ready);
 }
 
@@ -471,6 +443,8 @@ void on_runtime_shutdown(void *) {
     (void)flush_preferences();
     if (disruptor_mouse_captured())
         (void)disruptor_mouse_set_captured(0);
+    if (g_menu.options_hint) pc_close();
+    g_menu.options_hint = false;
     g_menu.open = false;
     g_menu.restore_mouse_capture = false;
     if (g_menu.imgui_ready) {
@@ -489,46 +463,28 @@ void on_runtime_shutdown(void *) {
         } else
 #endif
         ImGui_ImplOpenGL3_Shutdown();
+        pc_release_atlas();
         imgui_sdl_shutdown();
         ImGui::DestroyContext();
     }
+    disruptor_mouse_cursor_set_pad(0);
     g_menu = DevMenuState{};
 }
 
 int on_sdl_event(void *, const SDL_Event *event) {
 #if defined(PSX_SDL3)
     if (event) {
-        g_menu.pad_in_use.note(*event);
         const Uint32 type = event->type;
+        const bool was_hidden = g_menu.pad_in_use.hide_pointer();
+        g_menu.pad_in_use.note(*event);
+        if (was_hidden != g_menu.pad_in_use.hide_pointer())
+            disruptor_mouse_cursor_set_pad(g_menu.pad_in_use.hide_pointer());
         if (type == SDL_EVENT_MOUSE_MOTION || type == SDL_EVENT_MOUSE_BUTTON_DOWN || type == SDL_EVENT_MOUSE_WHEEL || type == SDL_EVENT_KEY_DOWN ||
             type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
             disruptor_menu_activity();
     }
 #endif
-    if (state_browser_event(event, !g_menu.open)) return 1;
-    if (event && g_menu.options_hint) {
-#if defined(PSX_SDL3)
-        const bool down = event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, up = event->type == SDL_EVENT_GAMEPAD_BUTTON_UP;
-        if (down || up) {
-            const int button = event->gbutton.button;
-            const int64_t controller = event->gbutton.which;
-            const bool back = button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_EAST || button == SDL_GAMEPAD_BUTTON_START;
-#else
-        const bool down = event->type == SDL_CONTROLLERBUTTONDOWN, up = event->type == SDL_CONTROLLERBUTTONUP;
-        if (down || up) {
-            const int button = event->cbutton.button;
-            const int64_t controller = event->cbutton.which;
-            const bool back = button == SDL_CONTROLLER_BUTTON_A || button == SDL_CONTROLLER_BUTTON_B || button == SDL_CONTROLLER_BUTTON_START;
-#endif
-            if (down && back) {
-                g_menu.options_hint_button = button;
-                g_menu.options_hint_controller = controller;
-            } else if (up && button == g_menu.options_hint_button && controller == g_menu.options_hint_controller) {
-                set_menu_open(false);
-            }
-            return 1;
-        }
-    }
+    // Keep the wheel's fallback axes current even when a menu consumes the event.
     if (event && event->type == SDL_CONTROLLERAXISMOTION) {
 #if defined(PSX_SDL3)
         disruptor_selection_wheel_controller_axis(event->gaxis.axis, event->gaxis.value);
@@ -537,23 +493,26 @@ int on_sdl_event(void *, const SDL_Event *event) {
 #endif
     }
     if (event && event->type == SDL_CONTROLLERDEVICEREMOVED) {
-        g_menu.options_hint_button = -1;
         disruptor_selection_wheel_cancel();
         disruptor_selection_wheel_controller_axis(0, 0);
         disruptor_selection_wheel_controller_axis(1, 0);
     }
-    const bool toggle = g_menu.imgui_ready && scancode_event(event, SDL_SCANCODE_GRAVE);
-    if (toggle && g_menu.options_hint) {
-        open_settings_from_options_hint();
+    if (event && g_menu.options_hint) {
+        (void)state_browser_event(event, false);
+        return pc_event(*event) ? 1 : 0;
+    }
+    if (state_browser_event(event, !g_menu.open)) return 1;
+#if DISRUPTOR_DEV_TOOLS
+    if (g_menu.imgui_ready && scancode_event(event, SDL_SCANCODE_GRAVE)) {
+        set_menu_open(!g_menu.open);
         return 1;
     }
-    const bool close =
-        g_menu.open && scancode_event(event, SDL_SCANCODE_ESCAPE);
-    if (toggle || close) {
-        if (close) disruptor_menu_back_taken();
-        set_menu_open(toggle ? !g_menu.open : false);
+    if (g_menu.open && scancode_event(event, SDL_SCANCODE_ESCAPE)) {
+        disruptor_menu_back_taken();
+        set_menu_open(false);
         return 1;
     }
+#endif
     if (disruptor_selection_wheel_open()) {
         if (scancode_event(event, SDL_SCANCODE_ESCAPE)) {
             disruptor_menu_back_taken();
@@ -584,7 +543,9 @@ std::uint32_t crosshair_apart();
 void take_crosshair();
 
 uint32_t current_flags(void *) {
-    if (capsule::replay_options()) return PSX_HOST_UI_VISIBLE;
+    // Opening either menu must keep the OpenGL presenter and its viewport active.
+    const uint32_t menu_layer = g_menu.backend == PSX_HOST_UI_BACKEND_OPENGL ? PSX_HOST_UI_LAYER : 0u;
+    if (capsule::replay_options()) return PSX_HOST_UI_VISIBLE | menu_layer;
     if (disruptor_selection_wheel_open())
         return PSX_HOST_UI_VISIBLE;
     if (!g_menu.open || !g_menu.imgui_ready) {
@@ -600,7 +561,7 @@ uint32_t current_flags(void *) {
     return PSX_HOST_UI_CAPTURE_KEYBOARD |
            PSX_HOST_UI_CAPTURE_MOUSE |
            PSX_HOST_UI_CAPTURE_GAMEPAD |
-           PSX_HOST_UI_VISIBLE;
+           PSX_HOST_UI_VISIBLE | menu_layer;
 }
 
 }  // namespace
@@ -675,7 +636,7 @@ int impact_colour() { return g_impact_style.colour; }
 int impact_opacity() { return g_impact_style.opacity; }
 
 void draw_arrow_at(float x, float y, int width, int height) {
-    if (disruptor_mouse_cursor_hidden()) return;
+    if (disruptor_mouse_cursor_suppressed()) return;
     namespace pointer = disruptor::menu_pointer;
     int numerator = 4, denominator = 3;
     psx_host_video_get_display_aspect(&numerator, &denominator);
@@ -818,26 +779,38 @@ void render_menu(void *, int width, int height) {
         return;
     }
     if (!g_menu.open && capsule::replay_options() && initialize_imgui()) {
+        if (!g_menu.replay_shown) pc_open(disruptor_pc_paused() ? ReturnTo::pause : ReturnTo::title, true);
+        g_menu.replay_shown = true;
         begin_plain_frame(width, height);
         draw_pause_row_behind_menu(width, height);
-        draw_options_hint();
+        pc_draw(width, height);
+        draw_achievements_overlay(width, height);
         end_frame();
         return;
     }
+    g_menu.replay_shown = false;
     if (!g_menu.open) {
         if (initialize_imgui()) render_notices(disruptor_capsule_notice(), width, height);
         return;
     }
     if (!g_menu.open || !initialize_imgui()) return;
+    if (g_menu.options_hint) {
+        begin_plain_frame(width, height);
+        pc_draw(width, height);
+        draw_achievements_overlay(width, height);
+        end_frame();
+        return;
+    }
+#if DISRUPTOR_DEV_TOOLS
     renderer_new_frame();
     imgui_sdl_new_frame();
     ImGui::NewFrame();
     draw_pause_row_behind_menu(width, height);
-    if (g_menu.options_hint) draw_options_hint();
-    else draw_menu();
-    if (disruptor_mouse_cursor_hidden()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    draw_menu();
+    if (disruptor_mouse_cursor_suppressed()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
     draw_achievements_overlay(width, height);
     end_frame();
+#endif
 }
 
 #ifdef PSX_HAVE_VULKAN

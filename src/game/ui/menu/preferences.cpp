@@ -429,7 +429,7 @@ void apply_saved_preferences(const PSXRecompV4::UserSettings &settings) {
     if (settings.has_mute_in_background)
         (void)psx_host_audio_set_mute_in_background(settings.mute_in_background ? 1 : 0);
     disruptor_bass_cut_set(stored(settings, *find_option("disruptor.bass_cut")));
-    if (settings.has_hud_scale) gpu_ws_set_hud_scale(settings.hud_scale);
+    gpu_ws_set_hud_scale(stored(settings, *find_option("disruptor.hud_scale")));
     if (!env_override_present("PSX_DISRUPTOR_FRAME_UNLOCK"))
         disruptor_frame_rate_set_unlocked(stored(settings, *find_option("disruptor.frame_unlock")));
     if (settings.has_skip_intro &&
@@ -618,6 +618,13 @@ void apply_pending_preferences() {
 }
 
 }  // namespace
+
+void apply_pc_changes() {
+    auto pending = settings::with_defaults(g_preferences.pending);
+    std::swap(pending, g_preferences.pending);
+    apply_pending_preferences();
+    std::swap(pending, g_preferences.pending);
+}
 
 void load_preferences_for_session() {
     const bool replay = env_override_present("PSX_DISRUPTOR_CAPSULE_REPLAY");

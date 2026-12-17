@@ -18,6 +18,9 @@ int  disruptor_mouse_aim_enabled(void);
 int  disruptor_mouse_menu_pointer(double *x, double *y, int *width, int *height);
 int  disruptor_mouse_cursor_hidden(void);
 void disruptor_mouse_cursor_set_hidden(int hidden);
+/* Automatic suppression follows the active device without changing the saved setting. */
+void disruptor_mouse_cursor_set_pad(int active);
+int  disruptor_mouse_cursor_suppressed(void);
 /* The same from any thread, in drawable pixels. 0 while no menu points. */
 int  disruptor_mouse_menu_pointer_drawn(float *x, float *y);
 void disruptor_mouse_aim_set_enabled(int enabled);

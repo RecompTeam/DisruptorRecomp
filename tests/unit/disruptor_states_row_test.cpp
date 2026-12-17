@@ -43,6 +43,15 @@ void test_steps() {
     expect(step.on && step.pressed == 0u, "Left and Right do nothing on the row");
     step = row::pause(row::kResume, true, kCross, false);
     expect(step.open && step.pressed == 0u, "a choice on the row opens the screen and RESUME never sees it");
+    for (const auto cursor : {row::kResume, row::kOptions, row::kAbort}) {
+        for (const auto buttons : {row::kCancel, row::kCancel | kCross | row::kDown}) {
+            step = row::pause(cursor, cursor == row::kResume, buttons, false);
+            expect(step.cursor == row::kResume && !step.on && !step.open && !step.open_options && step.pressed == row::kCancel,
+                   "cancel resumes from every row even before the first redraw");
+        }
+    }
+    step = row::pause(0u, false, row::kCancel | row::kLeft, true);
+    expect(step.cursor == 1u && step.pressed == row::kCancel, "cancel answers No even when Yes was highlighted");
     step = row::pause(row::kResume, true, row::kStart, false);
     expect(!step.open && step.pressed == row::kStart, "Start keeps resuming");
     step = row::pause(row::kResume, true, kCross | row::kStart, false);

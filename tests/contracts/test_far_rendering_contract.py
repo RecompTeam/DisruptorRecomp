@@ -240,7 +240,7 @@ options = read("src/game/settings/options.cpp")
 settings_h = read("src/game/settings/game_user_settings.h")
 preferences = read("src/game/ui/menu/preferences.cpp")
 enhancements = read("src/game/ui/menu/tab_enhancements.cpp")
-launcher = read("src/launcher/launcher_settings.cpp")
+launcher = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 arena = read("src/game/render/render_arena.cpp")
 
 
@@ -252,7 +252,7 @@ def body(text: str, name: str) -> str:
 
 
 require(
-    'choice("disruptor.draw_distance", "Draw distance", 0,' in options
+    'choice("disruptor.draw_distance", "View Distance", 0,' in options
     and 'constexpr const char* draw_distances[] = {"Original", "1.25x", "1.5x", "2x"};' in options
     and "inline constexpr int kDisruptorDrawDistances[] = {100, 125, 150, 200};" in settings_h
     and "kQuarters[DISRUPTOR_FAR_RENDERING_PRESET_COUNT] = {4u, 5u, 6u, 8u};" in source
@@ -276,7 +276,7 @@ require(
     "        mark_draw_distance(distance);\n"
     in enhancements
     and "disruptor_far_rendering_netplay_blocked()" in enhancements
-    and '    {"disruptor.draw_distance", Page::enhancements, "Picture"},\n' in launcher
+    and '    {"disruptor.draw_distance", Page::graphics},\n' in launcher
     and "Page::experimental}" not in launcher.split("disruptor.draw_distance")[1].split("\n")[0]
     and "draw_distances, saved<&Settings::has_draw_distance>, draw_distance, set_draw_distance, {}, distances_offered),"
     in options

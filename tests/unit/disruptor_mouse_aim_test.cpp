@@ -217,12 +217,18 @@ std::uint16_t disruptor_menu_buttons(int left, int right) {
 int g_back_allowed = 0, g_back_escape = 0, g_sides_calls = 0, g_side_left = 0, g_side_right = 0, g_taking_text = 0;
 SDL_Scancode g_withheld = SDL_SCANCODE_UNKNOWN;
 std::array<SDL_Scancode, 24> g_binds{};
-std::uint16_t disruptor_menu_back(int allowed, int escape) {
+std::uint16_t disruptor_menu_cancel(int allowed, int down) {
+    namespace rows = disruptor::menu_rows;
+    if (!allowed || !down) return 0u;
+    if (psx_read_word(rows::kScreen) == rows::kCredits) return rows::kStart;
+    return g_menu_pointing ? rows::kCross : 0u;
+}
+std::uint16_t disruptor_menu_back(int allowed, int escape, int can_pause) {
     g_back_allowed = allowed;
     g_back_escape = escape;
     namespace rows = disruptor::menu_rows;
     if (!allowed || !escape) return 0u;
-    if (psx_read_word(rows::kScreen) == rows::kCredits) return rows::kStart;
+    if (can_pause || psx_read_word(rows::kScreen) == rows::kCredits) return rows::kStart;
     return g_front_end || g_menu_pointing ? rows::kCross : std::uint16_t{0};
 }
 int g_delete_backspace = -1;
@@ -717,6 +723,16 @@ void test_menu_pointer() {
     expect(g_pad_buttons == 0xFFFFu && g_menu_left == 1 && g_menu_right == 0, "a left click the menu gives nothing for presses nothing");
     disruptor_mouse_cursor_set_hidden(0);
     expect(disruptor_mouse_menu_pointer_drawn(&drawn_x, &drawn_y) == 1, "automatic mode restores the arrow");
+    disruptor_mouse_cursor_set_pad(1);
+    mouse_aim_frame();
+    expect(!disruptor_mouse_cursor_hidden() && !g_system_cursor_visible &&
+               !disruptor_mouse_menu_pointer_drawn(&drawn_x, &drawn_y) && !disruptor_mouse_menu_pointer(&x, &y, &width, &height),
+           "pad navigation suppresses both cursors and hover without changing the saved mode");
+    disruptor_mouse_cursor_set_hidden(1);
+    disruptor_mouse_cursor_set_pad(0);
+    expect(!disruptor_mouse_menu_pointer_drawn(&drawn_x, &drawn_y), "mouse activity respects Always hidden");
+    disruptor_mouse_cursor_set_hidden(0);
+    expect(disruptor_mouse_menu_pointer_drawn(&drawn_x, &drawn_y), "the menu arrow returns to mouse control");
     g_menu_held = kPadCross;
     g_pad_buttons = static_cast<std::uint16_t>(0xFFFFu & ~(kPadUp | kPadTriangle));
     mouse_aim_frame();
@@ -844,6 +860,10 @@ void test_escape_on_credits() {
     g_keys[SDL_SCANCODE_ESCAPE] = 1;
     mouse_aim_frame();
     expect((g_pad_buttons & rows::kStart) == 0u, "Esc reaches the credits without recent menu rows");
+    g_keys[SDL_SCANCODE_ESCAPE] = 0;
+    g_pad_buttons = static_cast<std::uint16_t>(~kPadCircle);
+    mouse_aim_frame();
+    expect((g_pad_buttons & rows::kStart) == 0u, "mapped cancel reaches the credits without recent menu rows");
 }
 
 void test_simultaneous_relative_axes_sample() {
@@ -926,9 +946,19 @@ void test_capture_release_and_frame_motion() {
     mouse_aim_frame();
     expect(!g_mouse.captured && !g_relative_mode,
            "Escape releases a captured mouse");
+    expect((g_pad_buttons & kPadStart) == 0u, "Escape also presses Start in a live mission");
     g_keys[SDL_SCANCODE_ESCAPE] = 0;
     mouse_aim_frame();
-    expect(!g_mouse.captured, "and it stays free after Escape");
+    expect(!g_mouse.captured, "the mouse stays free until the pause menu takes over");
+    g_menu_pointing = 1;
+    mouse_aim_frame();
+    g_menu_pointing = 0;
+    mouse_aim_frame();
+    expect(g_mouse.captured && g_relative_mode, "resuming after Escape restores mouse capture");
+    g_buttons = SDL_BUTTON_MMASK;
+    mouse_aim_frame();
+    g_buttons = 0;
+    mouse_aim_frame();
 
     g_buttons = SDL_BUTTON_LMASK;
     mouse_aim_frame();

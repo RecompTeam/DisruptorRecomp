@@ -8,6 +8,7 @@ namespace disruptor::states_row {
 
 /* The game's button bits, as the pause tick sees a press. */
 inline constexpr uint32_t kUp = 0x1000u, kRight = 0x2000u, kDown = 0x4000u, kLeft = 0x8000u, kStart = 0x0800u;
+inline constexpr uint32_t kCancel = 0x0020u;  // Logical Circle after applying the player bindings.
 inline constexpr uint32_t kChoices = 0x09F0u; /* what the pause takes as a choice: Start, Select and the face buttons */
 inline constexpr uint32_t kResume = 0u, kAbort = 1u, kOptions = 2u;
 
@@ -28,6 +29,8 @@ struct Step {
 
 /* The native SOUND cursor is now OPTIONS, and all moves follow the visible order before the guest reads the choice. */
 constexpr Step pause(uint32_t cursor, bool on, uint32_t pressed, bool asking, bool offered = true) {
+    // The guest accepts every face button as confirm. Route cancel before the selected row can consume it.
+    if (pressed & kCancel) return {asking ? kAbort : kResume, false, kCancel, false, false};
     if (asking) return {cursor <= kAbort ? cursor : kAbort, false, pressed, false, false};
     Step step{cursor <= kOptions ? cursor : kResume, offered && on && cursor == kResume, pressed, false, false};
     uint32_t up = pressed & kUp, down = pressed & kDown;

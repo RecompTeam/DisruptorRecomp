@@ -45,6 +45,7 @@ inline constexpr uint32_t kStates = 0xFFFF0010u;
 inline constexpr uint32_t kResumeDrawn = 0x80042DE0u, kAbortDrawn = 0x80042E1Cu, kSoundDrawn = 0x80042EB0u,
                           kMusicDrawn = 0x80042F48u, kPauseStatesDrawn = 0x80042F4Cu;
 inline constexpr int32_t kPauseStatesRow = 7;
+inline constexpr uint32_t kPracticeReturnDrawn = 0x8001C37Cu;
 /* LOAD GAME's calls of the item draw: the title, RETURN TO MAIN MENU, a saved game's name and its mission or EMPTY. */
 inline constexpr uint32_t kTitleDrawn = 0x8001D6B4u, kReturnDrawn = 0x8001D6F8u, kNameDrawn = 0x8001D7C8u, kSecondDrawn = 0x8001D818u;
 
@@ -96,7 +97,7 @@ inline constexpr std::array kRows = {
     Row{.returns = 0x8001BF58u, .screen = kMissionDone, .row = 2, .left = kCross, .writes = {{{kCursor, 1}}}},
     /* PRACTICE MODE: five missions */
     Row{.returns = 0x8001C2D8u, .screen = kPractice, .row = 0, .looped = true, .left = kCross, .writes = {{{kCursor, kCounter}}}},
-    Row{.returns = 0x8001C37Cu, .screen = kPractice, .row = 5, .left = kCross, .writes = {{{kCursor, 5}}}},
+    Row{.returns = kPracticeReturnDrawn, .screen = kPractice, .row = 5, .left = kCross, .writes = {{{kCursor, 5}}}},
     /* LOAD GAME: a saved game's name, then its mission, which Left raises */
     Row{.returns = kReturnDrawn, .screen = kLoadGame, .row = 4, .left = kCross, .writes = {{{kCursor, 4}}}},
     Row{.returns = kNameDrawn, .screen = kLoadGame, .row = 0, .looped = true, .left = kCross,

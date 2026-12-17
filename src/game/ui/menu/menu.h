@@ -151,8 +151,7 @@ struct DevMenuState {
     bool imgui_ready = false;
     bool open = false;
     bool options_hint = false;
-    int options_hint_button = -1;
-    int64_t options_hint_controller = 0;
+    bool replay_shown = false;
     ImVec2 menu_size{}, menu_display{};
     bool restore_mouse_capture = false;
     bool aspect_apply_failed = false;
@@ -298,6 +297,7 @@ void draw_arrow_at(float x, float y, int width, int height);
  * row, a key, button or click it takes, and its drawing inside the frame in progress. */
 bool state_browser_captures();
 bool state_browser_shown();
+void remember_held_triggers(state_browser::TriggerPresses &triggers, int deadzone);
 bool state_browser_event(const SDL_Event *event, bool allow_actions);
 void draw_state_browser(int width, int height);
 void draw_pause_row_behind_menu(int width, int height);
@@ -316,6 +316,13 @@ void draw_achievements_tab();
 void draw_system_tab();
 void draw_language_tab();
 
+void apply_pc_changes();
+void pc_open(ReturnTo parent, bool playback = false);
+void pc_start_session();
+void pc_release_atlas();
+void pc_close();
+bool pc_event(const SDL_Event &event);
+void pc_draw(int width, int height);
 void set_menu_open(bool open);
 
 }  // namespace disruptor::menu

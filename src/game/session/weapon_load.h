@@ -11,7 +11,11 @@ namespace disruptor {
 inline bool weapon_switching(bool hands_empty) {
     constexpr uint32_t kLoadKind = 0x80071324u, kWantedWeapon = 0x80077627u, kHeldWeapon = 0x80071484u;
     const uint8_t kind = psx_mod_read_byte(kLoadKind);
-    return kind == 1u || (kind == 0u && hands_empty && psx_mod_read_byte(kWantedWeapon) != psx_mod_read_byte(kHeldWeapon));
+    if (kind == 1u) return true;
+    if (!hands_empty || kind > 3u) return false;
+    const uint8_t wanted = psx_mod_read_byte(kWantedWeapon), held = psx_mod_read_byte(kHeldWeapon);
+    // A psionic load can overlap the gap between lowering one weapon and loading the next.
+    return wanted != held && (kind == 0u || (wanted != 0xFFu && held != 0xFFu));
 }
 
 /* Mission 6 starts with no weapon owned: the player pointer stays zero and both weapon bytes 0xFF until a pickup. */

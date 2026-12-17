@@ -108,7 +108,7 @@ require(
     "a widget's rectangle must be looked up by its own bounds and mapped in place, with the squash and the HUD size, and nothing more",
 )
 require(
-    "    if (!ws_hud.in_hud_layer || !ws_axis_aligned_quad(vx, vy)) return;" in quad
+    "    if (!ws_hud.in_hud_layer || ws_menu_frame() || !ws_axis_aligned_quad(vx, vy)) return;" in quad
     and "    const PsxWsHudWidget *widget = ws_hud_widget(min_x, min_y, max_x, max_y, 0);\n    if (!widget) return;"
     in quad
     and "        psx_ws_hud_widget_corner(widget, &vx[i], &vy[i], ws_xnum, ws_xden, ws_hud_scale_percent);" in quad,

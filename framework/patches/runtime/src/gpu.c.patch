@@ -1,5 +1,5 @@
 diff --git a/runtime\src\gpu.c b/runtime\src\gpu.c
-index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..594154bc42568c547643b3e2b2cfb3f07468d315 100644
+index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..d46d8d6abf20880f32374a40b90553dc91348787 100644
 --- a/runtime\src\gpu.c
 +++ b/runtime\src\gpu.c
 @@ -11,7 +11,12 @@
@@ -1009,7 +1009,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..594154bc42568c547643b3e2b2cfb3f0
 +
 +static void ws_hud_widget_quad(int32_t vx[4], int32_t vy[4]) {
 +    int32_t min_x = vx[0], max_x = vx[0], min_y = vy[0], max_y = vy[0];
-+    if (!ws_hud.in_hud_layer || !ws_axis_aligned_quad(vx, vy)) return;
++    if (!ws_hud.in_hud_layer || ws_menu_frame() || !ws_axis_aligned_quad(vx, vy)) return;
 +    for (int i = 1; i < 4; i++) {
 +        if (vx[i] < min_x) min_x = vx[i];
 +        if (vx[i] > max_x) max_x = vx[i];

@@ -819,7 +819,7 @@ void test_weapon_load_keeps_distance() {
     exit_renderer(&cpu);
     seed_byte(kWeaponLoad, 2u);
     enter(&cpu);
-    expect(load_word(kFarDistance) == 1024u, "not while another load runs");
+    expect(load_word(kFarDistance) == 1280u, "a psionic load during a switch keeps the selected distance");
     exit_renderer(&cpu);
     seed_byte(kWeaponLoad, 0u);
     seed_byte(kHeldWeapon, 3u);

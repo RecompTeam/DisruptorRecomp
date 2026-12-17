@@ -93,7 +93,7 @@ uint32_t write_menu_word(std::string_view word) {
 void draw_entry(CPUState *cpu, uint32_t) {
     if (cpu->gpr[menu_exit::kReturn] != menu_exit::kItemDrawn) return;
     const uint32_t item = cpu->gpr[menu_exit::kItem];
-    if (menu_exit::hidden(item)) {
+    if (disruptor::menu::pc_parent.load() == disruptor::menu::ReturnTo::title || menu_exit::hidden(item)) {
         cpu->gpr[2] = 0u;
         psx_mod_finish_function(cpu);
         return;
@@ -126,6 +126,15 @@ void default_layout(CPUState *cpu) {
 
 void menu_entry(CPUState *cpu, uint32_t) {
     g_shown.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    using namespace disruptor::menu;
+    if (pc_parent.load() == ReturnTo::title) {
+        psx_mod_write_word(0x80071428u, 0u); // Do not enter the attract demo while the player is adjusting a setting.
+        cpu->gpr[menu_exit::kButtons] = 0;
+        const Cue cue = pc_sound.exchange(Cue::silent);
+        if (cue != Cue::silent)
+            psx_mod_call_guest(cpu, 0x80012A0Cu, 0x8001C464u, cue == Cue::move ? 0u : cue == Cue::accept ? 2u : 1u, 0, 0, 0);
+        return;
+    }
     default_layout(cpu);
     if (!psx_netplay_active() && !g_ls_mode && !g_ls_replay_active &&
         disruptor::capsule::title_back_sound(disruptor::menu::take_back_sound(disruptor::menu::ReturnTo::title)))

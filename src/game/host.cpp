@@ -116,6 +116,8 @@ static constexpr std::string_view unordered_view_pipeline = "21851713fc5df308977
 static constexpr std::string_view rotating_view_pipeline = "7852815cabaea5f06c5746d8f987091dd08440d9c7f508ff77a4f4b3eaf27f3d";
 // Vulkan presentation changes the display only, leaving the snapshot providers unchanged.
 static constexpr std::string_view vulkan_display_pipeline = "897adc6fc571c3b077d118c7ba1fd8678177577d553758c52d54699018482bf5";
+// Excluding front-end quads from HUD scaling changes only display coordinates.
+static constexpr std::string_view menu_hud_pipeline = "941409eb8767bb6c5706c07f9ec3c64f84082ad0f885f8500d1e57e7fb2feba2";
 static bool frame_state_layout(std::string_view id) {
     return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline ||
         id == camera_projection_pipeline || id == camera_frame_pipeline || id == projected_light_pipeline ||
@@ -123,7 +125,7 @@ static bool frame_state_layout(std::string_view id) {
         id == relocated_visibility_pipeline || id == projected_backdrop_pipeline || id == blast_animation_pipeline ||
         id == drain_animation_pipeline || id == drain_source_animation_pipeline || id == blast_wave_pipeline ||
         id == menu_light_pipeline || id == temporal_world_pipeline || id == lighting_scene_pipeline || id == sprite_clip_pipeline ||
-        id == impact_art_pipeline || id == vulkan_display_pipeline || id == vulkan_scanout_pipeline || id == rotating_view_pipeline || id == unordered_view_pipeline;
+        id == impact_art_pipeline || id == menu_hud_pipeline || id == vulkan_display_pipeline || id == vulkan_scanout_pipeline || id == rotating_view_pipeline || id == unordered_view_pipeline;
 }
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {
@@ -178,6 +180,11 @@ void apply_second_keys(const PSXRecompV4::UserSettings &settings) {
 
 }  // namespace
 
+void disruptor_apply_shortcuts(const PSXRecompV4::UserSettings &settings) {
+    apply_pick_keys(settings);
+    apply_second_keys(settings);
+}
+
 void psx_game_settings_defaults(PSXRecompV4::UserSettings &settings) {
     settings = disruptor::settings::with_defaults(settings, disruptor::settings::camera_replay_override());
 }
@@ -196,8 +203,7 @@ bool psx_game_settings_loaded(const PSXRecompV4::UserSettings &settings) {
     disruptor_achievements_configure(!settings.has_achievements || settings.achievements);
     disruptor::achievements::configure(settings);
     disruptor::gamepad::apply_settings(settings);
-    apply_pick_keys(settings);
-    apply_second_keys(settings);
+    disruptor_apply_shortcuts(settings);
     if (settings.has_language_disc && !std::getenv("PSX_DISRUPTOR_LANGUAGE_DISC"))
         disruptor_language_set_disc(settings.language_disc.c_str());
     return settings.has_skip_intro && settings.skip_intro && !std::getenv("PSX_DISRUPTOR_SKIP_INTRO");

@@ -183,7 +183,7 @@ for token in (
 require(
     "disruptor_frame_rate_set_unlocked(unlocked ? 1 : 0);\n        mark_frame_unlock(unlocked);" in menu
     and '    if (option_toggle("disruptor.frame_unlock", &unlocked)) {\n' in menu
-    and '"disruptor.frame_unlock", "60 FPS gameplay", 1,' in options,
+    and '"disruptor.frame_unlock", "60 FPS Gameplay", 1,' in options,
     "the settings menu must apply the switch live and stage it for saving",
 )
 require(
@@ -338,8 +338,8 @@ require(
 require(
     "    return psx_host_video_set_interpolation(enabled ? 1 : 0, disruptor_present_rate_normalized(target), blend) != 0;\n"
     in present_control
-    and '"video.frame_interpolation", "In-between frames", 1,' in options
-    and 'slider("video.frame_interpolation_fps", "In-between frame rate", 60,' in options
+    and '"video.frame_interpolation", "Frame Interpolation", 1,' in options
+    and 'slider("video.frame_interpolation_fps", "Target Frame Rate", 60,' in options
     and "int disruptor_present_rate_switch(const char *label, const char *hint, int available, int *enabled) {\n"
     in present_control
     and "int disruptor_present_rate_control(const char *label, const char *hint, int *accepted) {\n" in present_control

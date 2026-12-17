@@ -211,6 +211,14 @@ if(DISRUPTOR_DEV_MENU)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/state_browser.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/tab_system.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/tab_language.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/launcher/key_bindings.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/launcher/ini_lines.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/launcher/pad_bindings.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/pc_bindings.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/pc_settings.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/pc_rows.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/pc_draw.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/pc_preview.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/menu/menu.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/game/ui/selection_wheel.cpp")
     if(DISRUPTOR_FRAME_INTERPOLATION)

@@ -29,7 +29,7 @@ enhancements = read("src/game/ui/menu/tab_enhancements.cpp")
 options = read("src/game/settings/options.cpp")
 saved = read("src/game/settings/saved.cpp")
 fields = read("src/game/settings/game_user_settings.h")
-launcher = read("src/launcher/launcher_settings.cpp")
+launcher = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 
 # The canonical backing may use native texels, while the mirror and the temporal mesh keep the chosen scale.
 canonical_resize = renderer.partition("static int resize_canonical_raster(int scale) {")[2].partition(
@@ -402,9 +402,9 @@ require(
     "inline constexpr int kDisruptorSampleCounts[] = {0, 2, 4, 8};\n" in fields
     and 'constexpr const char* antialiasing_levels[] = {"Off", "2x MSAA", "4x MSAA", "8x MSAA", "2x SSAA", "4x SSAA", "8x SSAA"};\n'
     in options
-    and '    choice("disruptor.multisampling", "Anti-aliasing (MSAA / SSAA)", 0,\n' in options
+    and '    choice("disruptor.multisampling", "Anti-Aliasing", 0,\n' in options
     and "           antialiasing_saved, antialiasing, set_antialiasing, needs_geometry, 0,\n"
-    '           "Recommended: 2x\\nCost: 4x and 8x are much heavier, especially SSAA"),\n'
+    '           "Recommended: Off or 2x MSAA\\nCost: 4x and 8x are much heavier, especially SSAA"),\n'
     in options
     and "    return samples > 0 && settings.sample_shading ? samples + sample_levels : samples;\n" in options
     and "    settings.has_multisampling = settings.has_sample_shading = true;\n"
@@ -443,7 +443,7 @@ require(
     in saved
     and "        s.has_multisampling || s.has_sample_shading || s.has_downscale_averaging || s.has_edge_smoothing ||\n"
     in saved
-    and '    {"disruptor.depth_sorted_world", Page::enhancements},\n    {"disruptor.multisampling", Page::enhancements},\n'
+    and '    {"disruptor.multisampling", Page::graphics, "Image quality"},\n    {"disruptor.texture_filtering", Page::graphics},\n'
     in launcher
     and launcher.count('"disruptor.multisampling"') == 1
     and '"disruptor.downscale_averaging"' not in launcher

@@ -115,10 +115,19 @@ require(
         "state_browser.cpp",
         "tab_system.cpp",
         "tab_language.cpp",
+        "pc_bindings.cpp",
+        "pc_settings.cpp",
+        "pc_rows.cpp",
+        "pc_draw.cpp",
+        "pc_preview.cpp",
         "menu.cpp",
     ]
     and sorted(menu_files)
-    == sorted(found.relative_to(ROOT).as_posix() for found in (ROOT / "src/game/ui/menu").iterdir())
+    == sorted(
+        found.relative_to(ROOT).as_posix()
+        for found in (ROOT / "src/game/ui/menu").iterdir()
+        if found.name not in {"pc_bindings.h", "pc_words.h", "pc_page.h"}
+    )
     and "target_link_libraries(psx-runtime PRIVATE disruptor-imgui)" in cmake,
     "every file of the menu's folder must be built, and linked only into the game runtime",
 )
@@ -130,7 +139,12 @@ for name in menu_files[1:]:
         and source.endswith("}  // namespace disruptor::menu\n")
         and source.count("namespace disruptor::menu {") == 1
         and "#include" not in source.split("namespace disruptor::menu {", 1)[1]
-        and (name.endswith("/menu.cpp") or source.count("#include") == 1),
+        and (
+            name.endswith(
+                ("/menu.cpp", "/pc_settings.cpp", "/pc_bindings.cpp", "/pc_rows.cpp", "/pc_draw.cpp", "/pc_preview.cpp")
+            )
+            or source.count("#include") == 1
+        ),
         f"{name} must hold its definitions in the menu's namespace, behind the menu's one header",
     )
 for tab in ("controls", "enhancements", "audio", "experimental", "debug", "cheats", "system", "language"):
@@ -484,7 +498,7 @@ for token in (
     "SDL_SCANCODE_GRAVE",
     "SDL_SCANCODE_ESCAPE",
     'BeginTabItem("Controls")',
-    'BeginTabItem("Enhancements")',
+    'BeginTabItem("Graphics")',
     'BeginTabItem("Cheats")',
     'BeginTabItem("Audio")',
     'BeginTabItem("System")',
@@ -498,9 +512,11 @@ for token in (
     require(token in menu, f"developer menu is missing {token}")
 
 require(
-    '#if DISRUPTOR_DEV_TOOLS\n            if (ImGui::BeginTabItem("Cheats")) {\n' in menu
-    and '            if (ImGui::BeginTabItem("Experimental")) {\n                draw_experimental_tab();\n' in menu
-    and '#if DISRUPTOR_DEV_TOOLS\n            if (ImGui::BeginTabItem("Experimental"))' not in menu
+    "#if DISRUPTOR_DEV_TOOLS\n    if (g_menu.imgui_ready && scancode_event(event, SDL_SCANCODE_GRAVE))" in menu
+    and "const bool toggle = g_menu.imgui_ready && scancode_event(event, SDL_SCANCODE_GRAVE)" not in menu
+    and "#if DISRUPTOR_DEV_TOOLS\n    renderer_new_frame();\n    imgui_sdl_new_frame();" in menu
+    and 'BeginTabItem("Experimental")' not in menu
+    and "draw_enhancements_tab();\n                draw_experimental_tab();" in menu
     and "#if DISRUPTOR_DEV_TOOLS\nconstexpr bool kDeveloperBuild = true;\n#else\nconstexpr bool kDeveloperBuild = false;\n"
     in menu
     and "return stored(settings, *find_option(key)); };\n    gl_renderer_set_ddgi_environment(kDeveloperBuild);\n"
@@ -524,9 +540,9 @@ require(
     and '#if DISRUPTOR_DEV_TOOLS\n    ImGui::Separator();\n    if (ImGui::Button("Record the screen")' in menu
     and "    ImGui::Separator();\n    draw_mission_select();\n#endif\n" in menu
     and "    if (!asked && s_ddgi_environment) {\n" in read("psxrecomp/runtime/src/gpu_gl_ddgi.c.inc")
-    and "    rows();\n    if (controls" in read("src/launcher/view.cpp")
+    and "    rows();\n    if (bindings" in read("src/launcher/view.cpp")
     and '"DISRUPTOR_DEV_TOOLS": "OFF",' in read("tools/package_release.py"),
-    "release players can use Experimental while Cheats, recording tools, diagnostic views and lighting overrides stay developer-only",
+    "players can use graphics settings while Cheats, recording tools, diagnostic views and lighting overrides stay developer-only",
 )
 
 for forbidden in (
@@ -550,7 +566,7 @@ for forbidden in (
     '"Experimental: Draw distance"',
 ):
     require(forbidden not in menu, f"public settings must omit removed debug items: {forbidden}")
-require('ImGui::Begin("Disruptor Settings"' in menu, "the public menu must use the settings title")
+require('ImGui::Begin("Disruptor Settings"' in menu, "the developer window must use the settings title")
 for function_name in ("on_runtime_ready", "on_runtime_shutdown"):
     session_body = function_body(menu, function_name)
     require(
@@ -568,6 +584,11 @@ for forbidden in (
     require(forbidden not in menu, f"normal developer menu must not expose unsafe guest control {forbidden}")
 
 flags_body = function_body(menu, "current_flags")
+require(
+    "PSX_HOST_UI_BACKEND_OPENGL ? PSX_HOST_UI_LAYER : 0u" in flags_body
+    and "PSX_HOST_UI_CAPTURE_GAMEPAD |\n           PSX_HOST_UI_VISIBLE | menu_layer;" in flags_body,
+    "both settings menus must keep the OpenGL presenter and viewport active",
+)
 for flag in (
     "PSX_HOST_UI_CAPTURE_KEYBOARD",
     "PSX_HOST_UI_CAPTURE_MOUSE",
@@ -576,26 +597,18 @@ for flag in (
 ):
     require(flag in flags_body, f"visible menu must request {flag}")
 
-options_hint = function_body(menu, "draw_options_hint")
 require(
-    'ImGui::Begin("OPTIONS"' in options_hint
-    and "Options are not ready yet" in options_hint
-    and "Press ` (below Esc) on your keyboard to open settings" in options_hint
-    and "Gamepad navigation in Settings is not supported yet" in options_hint
-    and 'ImGui::Button("Back")' in options_hint
-    and 'ImGui::SameLine();\n    if (ImGui::Button("Open settings")) open_settings_from_options_hint();' in options_hint
-    and "if (toggle && g_menu.options_hint) {\n        open_settings_from_options_hint();" in menu
-    and "up && button == g_menu.options_hint_button && controller == g_menu.options_hint_controller" in menu,
-    "OPTIONS explains the fixed settings key and unsupported gamepad navigation, with a safe return from a gamepad release",
+    "pc_open(hint_parent);" in menu
+    and "pc_draw(width, height);" in menu
+    and "Options are not ready yet" not in menu
+    and 'ImGui::Button("Open settings")' not in menu
+    and menu.index("return pc_event(*event)") < menu.index("if (state_browser_event(event,")
+    and "page.release_type" in menu
+    and "page.capturing" in menu
+    and "SDL_EVENT_GAMEPAD_BUTTON_UP" in menu
+    and "SDL_EVENT_KEY_UP" in menu,
+    "Options owns the input until the newly bound button has been released",
 )
-options_transition = function_body(menu, "open_settings_from_options_hint")
-require(
-    "g_menu.options_hint = false;" in options_transition
-    and "g_menu.options_hint_button = -1;" in options_transition
-    and "set_menu_open(" not in options_transition,
-    "the button and shortcut must open settings without closing the overlay or briefly recapturing the mouse",
-)
-
 require(
     "psx_host_ui_game_input_captured()" in function_body(mouse, "mouse_aim_frame"),
     "mouse mod must cooperate with host menu input capture",
@@ -1299,8 +1312,8 @@ require(
     and '{"Windowed", "Borderless fullscreen", "Exclusive fullscreen"}' in options
     and '{"Adaptive", "Immediate (Off)", "Synchronised (On)"}' in options
     and '"Sensitivity", 80,\n           "", 5, 2000, Unit::thousandths,' in options
-    and '"Vertical sensitivity", 80,\n           "", 5, 2000, Unit::thousandths,' in options
-    and '"Master volume", 100,\n           "", 0, 100, Unit::percent,' in options,
+    and '"Vertical Sensitivity", 80,\n           "", 5, 2000, Unit::thousandths,' in options
+    and '"Master Volume", 100,\n           "", 0, 100, Unit::percent,' in options,
     "the menu must draw each editable option using the table's label, bounds and choices",
 )
 

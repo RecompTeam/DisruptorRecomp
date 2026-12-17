@@ -26,7 +26,7 @@ saved = read("src/game/settings/saved.cpp")
 preferences = read("src/game/ui/menu/preferences.cpp")
 require(
     "bool has_selection_wheels = false; bool selection_wheels = false;" in settings
-    and '"disruptor.selection_wheels", "Weapon and psionic wheels", 0,' in options,
+    and '"disruptor.selection_wheels", "Selection Wheels", 0,' in options,
     "both wheels must share one option that defaults off",
 )
 require(
@@ -48,6 +48,14 @@ require(
     and "disruptor_second_key_held(field, keys.data(), static_cast<int>(keys.size()), held_mouse)" in wheel
     and "SDL_BUTTON_X1MASK" not in wheel,
     "the wheels must follow the configured first and second keys of the selection actions, mouse buttons among them",
+)
+event_handler = menu.split("int on_sdl_event(", 1)[1]
+before_menu = event_handler[: event_handler.index("state_browser_event(")]
+require(
+    "disruptor_selection_wheel_controller_axis(event->gaxis.axis, event->gaxis.value);" in before_menu
+    and "disruptor_selection_wheel_controller_axis(0, 0);" in before_menu
+    and "disruptor_selection_wheel_controller_axis(1, 0);" in before_menu,
+    "closing Options or Save States must not leave the wheel with a stale stick direction",
 )
 require(
     "gl_renderer_set_host_ui_suspended(1);" in menu
