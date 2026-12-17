@@ -170,8 +170,18 @@ class VirusTotal:
 
 def main() -> None:
     if sys.argv[1] == "check":
+        client = VirusTotal(os.environ["VT_API_KEY"])
+        # Diagnose changes to the upload service without logging a ticket or contacting the returned host.
+        ticket = client.request(f"{API}/files/upload_url")["data"]
+        try:
+            destination = urlsplit(ticket)
+        except ValueError:
+            raise ValueError("Invalid upload service address") from None
+        host = destination.hostname or ""
+        if destination.netloc == host and re.fullmatch(r"(?:[a-z0-9-]{1,40}\.){1,6}(?:com|net|org|dev|io|app)", host):
+            print(f"VirusTotal upload service: {host}")
         digest = "aa63ffe2e30cd34faf22ca516b73759181f85257c596a9d615317105bd0ab835"
-        report = VirusTotal(os.environ["VT_API_KEY"]).file_report(digest)
+        report = client.file_report(digest)
         if report is None:
             raise SystemExit("The published installer report was not found")
         print(f"v0.22.0 Windows Setup: {score(report['last_analysis_stats'])}")
