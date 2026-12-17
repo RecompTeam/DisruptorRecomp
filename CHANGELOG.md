@@ -2,6 +2,32 @@
 
 What changed in each release. The launcher shows the section of its own version on its home page.
 
+## v0.24.0
+
+Disruptor Recompiled is now in Beta. There are no gameplay changes in this release
+
+### In-game Options
+
+- This is the first version of the new Options menu. We'll keep improving it and welcome all your feedback
+- Pause with Esc or P and open Options to change settings without leaving your mission
+- Use a controller or keyboard and mouse throughout the menu
+- Preview the size of your HUD and crosshair as you adjust them
+- See all eight texture filters at once, with tips on which one to choose
+
+### Controls and menus
+
+- Save two keyboard and mouse layouts with your favourite weapon and psionic shortcuts
+- Remap controller buttons and test how your sticks respond
+- In Practice Mode, B now takes you back on the default Xbox layout
+- With Mouse Cursor set to Automatic, the pointer stays hidden when you pause with a controller
+
+### Launcher and defaults
+
+- Find field of view under Display and lighting under Graphics in both menus
+- Dynamic Shadows and Dynamic Lighting are now on by default
+- Widescreen HUD Scale starts at 50% to give you a clearer view
+- Updating keeps your saved settings
+
 ## v0.23.0
 
 ### Downloads

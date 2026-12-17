@@ -1,9 +1,10 @@
 # Project status
 
-Last verified: **21 November 2026**, release build 0.17.0. The project is in alpha.
-The whole campaign can be played through.
+The project is in **Beta**. The whole campaign can be played through.
 
-| Area | Current state |
+The table below records checks made on **21 November 2026** with release build 0.17.0.
+
+| Area | Verified in 0.17.0 |
 | --- | --- |
 | Release | 0.17.0. Since 0.10.0 the game runs on PSXRecomp v0.3.4-alpha. |
 | Platform and disc | Windows x64 and Linux x64 (glibc 2.35 or newer). Disruptor USA, SLUS-00224 only. Earlier AppImage checks covered the launcher and the game from power-on through the intro under WSLg on Ubuntu 22.04. A level has not been played on Linux yet. |

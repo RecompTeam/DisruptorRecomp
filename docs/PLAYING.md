@@ -146,7 +146,7 @@ Delete it once the repaired copy works.
 | --- | --- |
 | Move / strafe | W / S / A / D |
 | Turn | Mouse. The Left and Right arrows too |
-| Free / hold the mouse | The game holds it while its window has focus. Escape or a middle-click frees it, a left click holds it again |
+| Free / hold the mouse | The game holds it while its window has focus. A middle-click frees it, a left click holds it again |
 | Fire / menu confirm | Left mouse / Enter |
 | Menus | Point with the mouse and click, the pause menu too. On a value a left click steps it on, a right click back |
 | Password | The face buttons type its symbols, the screen shows their keys. Backspace takes one back, Left on a pad |
@@ -155,10 +155,10 @@ Delete it once the repaired copy works.
 | Use | E |
 | Choose weapon / psionic | Q / R |
 | Cycle weapons / psionics | Mouse wheel / Shift + mouse wheel |
-| Select weapon directly | 1–9 / 0 or the keypad, when Weapon and psionic keys is on |
-| Select psionic directly | The keys you give the powers, when Weapon and psionic keys is on |
-| Map / pause | Tab / P |
-| Settings | Backquote (`` ` ``). Escape closes |
+| Select weapon directly | 1–9 / 0 or the keypad, when Quick Select Keys is on |
+| Select psionic directly | The keys you give the powers, when Quick Select Keys is on |
+| Map / pause | Tab / P or Escape |
+| Settings | Options on the main menu or pause menu |
 | Fullscreen | Alt+Enter |
 | Skip a logo or movie | Escape |
 | Back in a menu | Escape: RETURN TO MAIN MENU on a screen of the main menu, RESUME MISSION in the pause, NO while ABORT asks |
@@ -173,15 +173,13 @@ Delete it once the repaired copy works.
 
 The table shows the Modern scheme, which a new installation has.
 
-**Mouse wheel switching** is under **Controls → Mouse → Weapons and psionics**, on at first.
+**Mouse Wheel Switching** is under **Controls → Gameplay**, on at first.
 Scroll down for the next owned weapon and up for the previous one. Hold either
 Shift key while scrolling to cycle the psionics you own. The game keeps running,
 and the existing selection list shows the choice. Scrolling never uses a psionic.
 
-**Weapon and psionic wheels** replace both selection lists and start off.
-Find the switch under **Controls** in the game or at the bottom of
-**Experimental** in the launcher. Both selection bindings are under
-**Controls → Keybindings** in the launcher.
+**Selection Wheels** replace both selection lists and start off.
+Find **Selection Wheels** under **Controls → Gameplay**. Set the two selection buttons under **Keybindings**.
 
 - Hold the key or gamepad button of Choose weapon or Choose psionic. In the
   Modern scheme these are **Q** and **R** until you move them.
@@ -194,11 +192,11 @@ Find the switch under **Controls** in the game or at the bottom of
 - The game keeps running while a wheel is open.
 
 **Auto-switch to new weapons** is on by default. Turn it off under
-**Controls → Keybindings** in the launcher or **Controls** in the game to
+**Controls → Gameplay** in the launcher or **Controls** in the game to
 keep your current weapon when you find a new one. You still collect the
 weapon and its ammo. If you start empty-handed, you equip your first weapon.
 
-**Weapon and psionic keys** is under **Controls → Keybindings** in the
+**Quick Select Keys** is under **Controls → Gameplay** in the
 launcher, off at first in either scheme. Each weapon and each psionic power
 takes two keys. The weapons have these at first, the powers none:
 
@@ -221,7 +219,7 @@ takes two keys. The weapons have these at first, the powers none:
   already in hand shows no list.
 - A baton you pick stays in hand. On its own the game takes a gun with
   ammunition instead.
-- With the setting on, the Weapons and Psionics tables under it change them.
+- Open **Keybindings → Quick Select** to change keys in the Weapons and Psionics groups.
   Click a key, then press the new one. Delete takes a key away. Default weapon
   and psionic keys puts these back.
 - A key an action has cannot go to a weapon or a power, and theirs cannot go to an
@@ -250,9 +248,7 @@ settings, is Modern or Classic.
   second keys. The Up and Down arrows also walk while no action has them.
 - **Classic:** the original keys. The mouse only turns the view.
 
-The **Keys** table under it puts any action on another key: click the key,
-then press the new one. A key another action had moves over, and that action
-takes the old key. Delete takes an action's key away. **Default keys** brings
+Open **Keybindings → Keyboard & Mouse**. Select a key and press the new one. If another action uses that key, choose **Reassign** to accept the change or **Cancel** to keep both bindings. Delete clears the slot. **Default keys** brings
 back the scheme's own keys once you say yes. It is greyed out while the keys
 are the scheme's own.
 
@@ -262,16 +258,16 @@ buttons can be given. The middle button stays the one that frees and holds the
 mouse. A mouse button works while the game holds the mouse, in either scheme,
 and only as a second key.
 
-**Profiles** keep two sets of keys: Save to 1 or 2 keeps every key of the page,
-the second keys and the weapons' and the powers' too, and Load 1 or 2 brings
-one back. A profile saved before second keys existed leaves them as they are. Save asks
-before it replaces a profile saved earlier. The scheme and the mouse settings
-stay out of a profile. The profiles are `keys-1.ini` and `keys-2.ini` beside
-`keybinds.ini`.
+Open **Keybindings** and select **Profiles** beside the tabs. In the game you can also press P or click the left stick.
+Each slot stores the action keys, secondary bindings, mouse buttons and Quick Select keys.
+Choose **Save** or **Load** beside a profile. Saving over an existing profile asks for confirmation.
+Older profiles without secondary bindings leave them unchanged.
+Controller bindings, the control scheme and mouse settings stay unchanged.
+The files are `keys-1.ini` and `keys-2.ini` beside `keybinds.ini`.
 
 These keys do the same in both schemes and cannot be changed:
 
-- **Escape** frees the mouse, closes the settings, skips logos and movies.
+- **Escape** pauses a mission, goes back in menus and skips logos and movies.
   In a menu it goes back: RETURN TO MAIN MENU on the main menu's screens,
   RESUME MISSION in the pause, NO while ABORT asks. On the main menu itself
   and while a screen asks a question it does nothing.
@@ -279,7 +275,6 @@ These keys do the same in both schemes and cannot be changed:
   the arrows do. In New Game, press A or D (the default strafe keys) or
   right-click the difficulty row to switch between Regular and Hard.
   In play and in the pause the keys strafe.
-- **Backquote** (`` ` ``) opens the settings.
 - **B** fast-forwards while held, except on the save-name screen.
 - **F1 to F11** load a save state. With Shift they save one.
 - **F12** loads the newest replay capsule. Ctrl+F12 records one.
@@ -291,35 +286,35 @@ only while the keys are a scheme's own: keys you set yourself stay.
 
 ### Mouse look
 
-- **Mouse turning** is on at first. The mouse turns the view while the game's
-  window has focus. Escape or a middle-click lets the mouse go, a click takes
+- **Mouse Look** is on at first. The mouse turns the view while the game's
+  window has focus. A middle-click lets the mouse go, a click takes
   it back.
   The view moves smoothly between the game's 256 heading steps.
-- **Invert horizontal** and **Sensitivity** are under Mouse turning.
+- **Invert X** and **Sensitivity** are under Mouse Look.
 - Set **Mouse cursor** to **Always hidden** to hide the pointer in the game
   and its menus, including Save States. The crosshair keeps its own settings.
-- **Vertical mouse look** needs Mouse turning and starts on. It tilts as fast
-  as the view turns unless **Separate vertical speed** is on.
+- **Vertical Look** needs Mouse Look and starts on. It tilts as fast
+  as the view turns unless **Separate Y Sensitivity** is on.
 - Speeds are shown as a multiple of the default speed, 1.0x.
 
 ### Aiming
 
-- **Auto-aim** needs Vertical mouse look and starts off. Off, a shot goes
+- **Aim Assist** needs Vertical Look and starts off. Off, a shot goes
   where you look. On, it rises or falls to the enemy the game picks, as in the
   original. Homing shots follow their target either way.
-- **Crosshair** needs Vertical mouse look and starts on. It puts a mark in
+- **Crosshair** needs Vertical Look and starts on. It puts a mark in
   the middle of the screen while you play. Its shape (a dot, a plus or a
   ring), size, colour and opacity are set under it, and the launcher shows
   how it will look. **Crosshair size** starts at 70%.
 - **Impact indicator**, off at first, adds a small ring where the central
-  shot is expected to meet a visible level surface with Auto-aim off. The
+  shot is expected to meet a visible level surface with Aim Assist off. The
   central crosshair stays still and the shots themselves are unchanged.
   Set the ring's size, colour and opacity separately under Impact indicator.
 
 ### Gamepad
 
 A connected gamepad plays beside the keyboard and mouse. The launcher's
-Controls page and the game's Controls tab name the one connected. They name
+**Controls → Controller** tab identifies the connected gamepad. Menus show
 its buttons as the pad you pressed last prints them: Xbox, PlayStation,
 Nintendo or GameCube.
 
@@ -336,7 +331,7 @@ In menus the left stick works as the D-pad in every layout.
 
 **Analog movement** lets you walk slowly with a small tilt of the movement
 stick and reach full speed at the edge. It is on by default.
-**Controller vibration** is off by default. Turn it on under Controls to feel
+**Vibration** is off by default. Turn it on under Controls to feel
 shots and hits on a gamepad that supports vibration.
 
 | Xbox | PlayStation | In the game |
@@ -354,16 +349,16 @@ shots and hits on a gamepad that supports vibration.
 | Menu | Options | Pause |
 
 - A light push of the turning stick turns slowly, for fine aim. A full push
-  turns as fast as the D-pad at **Turning speed** 100%, which goes from 25% to
-  300%. With **Mouse turning** on, the stick's turn is smooth too.
-- **Turning dead zone** sets how far the turning stick moves before it turns.
-- With **Vertical mouse look** on, the turning stick also looks up and down.
-  Vertical mouse look needs Mouse turning.
-  **Invert vertical stick** turns that around.
-- **Stick dead zone** sets how far the moving stick goes before it counts.
+  turns as fast as the D-pad at **Look Sensitivity** 100%, which goes from 25% to
+  300%. With **Mouse Look** on, the stick's turn is smooth too.
+- **Look Deadzone** sets how far the turning stick moves before it turns.
+- With **Vertical Look** on, the turning stick also looks up and down.
+  Vertical Look needs Mouse Look.
+  **Invert Stick Y** turns that around.
+- **Stick Deadzone** sets how far the moving stick goes before it counts.
   Raise it if you walk without touching the stick.
 - To change a button, connect the gamepad, click the button on the launcher's
-  Controls page, then press the new one on the gamepad. Escape cancels.
+  **Keybindings → Controller** page, then press the new one. Escape cancels.
   **Default buttons** brings back the table above once you say yes. The sticks
   and the D-pad keep their places.
 - The buttons are kept in `input.ini`, in the folder of your files.
@@ -372,28 +367,36 @@ shots and hits on a gamepad that supports vibration.
 
 ### Where to change them
 
-- In the launcher, the sidebar has **Display**, **Enhancements**, **Controls**,
-  **Movies**, **Audio**, **Experimental** and **Troubleshooting**.
-  **Achievements** is below **Play**.
-- **Controls** has **Mouse**, **Gamepad** and **Keybindings**. **Keybindings**
-  includes action bindings and direct weapon and psionic keys.
-- In the game, choose **Options → Open settings** from the main menu or the
-  pause menu, or press **Backquote**. Movie options are under
-  **Enhancements** and **Detailed logging** is under **Debug**. Gamepad
-  navigation in Settings is not supported yet. Edit key and gamepad bindings
-  in the launcher.
+Open **Options** from the main menu or the pause menu. Both menus use the same six categories as the launcher.
 
-A change is saved to `settings.toml` in the folder of your files at once. A
-change in the launcher applies the next time the game starts. The launcher's
-pages are locked while the game runs.
+| Page | Settings |
+| --- | --- |
+| Display | Frame rate, VSync, screen, resolution scale, dynamic resolution, camera and HUD |
+| Graphics | Anti-aliasing, textures, sky, lighting and renderer |
+| Audio | Volume, bass and muting |
+| Controls | Gameplay, mouse, controller and aiming |
+| Keybindings | Keyboard, mouse and controller bindings, direct selection and two key profiles |
+| System | Startup and language, plus movie playback, logging and achievement settings in the game |
 
-The launcher shows what a setting does under its name. Hover over a question
-mark for more details. In the game, move the pointer over a setting for its
-description. One that needs another setting says which, and stays grey until that
-one is on. It keeps its own value meanwhile. A setting that is on can always
-be switched off.
-**Reset this page...** at the foot of a launcher page returns the settings
-on that page to what a new installation has.
+The launcher has dedicated **Movies**, **Achievements** and **Troubleshooting** pages. Manage the HD movie pack and sign in to RetroAchievements there.
+
+- Options opens on the first setting. The window stays the same size across sections. Use Up and Down or the mouse wheel to scroll through long lists
+- Tab and Shift+Tab switch sections. On a controller, use the right and left triggers
+- Page Up and Page Down switch tabs within a section. On a controller, use the shoulder buttons
+- Use left and right to change a value. Click the number beside a slider for exact input, then press Enter
+- Click the **×** in the top right to close Options. Right-click, Escape and the right face button also close Options and cancel an open list or dialog first
+- Click the value beside **Default** to restore one setting, or press Backspace or the left face button
+- **Reset Page** or **Reset Tab** below the sections asks for confirmation. R or the top face button opens the same dialog
+- To rebind a key or button, select its slot and press the new control. Escape or D-pad left cancels capture
+- Open **Controls → Controller** and press T or click the left stick to test both sticks without moving through the menu. The amber area shows the deadzone. Press Escape or the right face button to finish
+- **Controls → Aiming** shows the crosshair and optional impact ring as you adjust them
+- **Aspect Ratio** and **HUD Scale** show how the screen and HUD change
+- **GPU Cost** and **CPU Cost** estimate the extra work a setting can add. More bars mean more work. The estimates change as you browse the choices
+- **Frame Interpolation** and **Target Frame Rate** show both costs. Auto depends on your display refresh rate. **Resolution Scale**, **Anti-Aliasing**, **Texture Filtering**, **Ambient Occlusion** and **Dynamic Shadows** show GPU cost
+- In **Display Mode**, choose a mode and select **Apply**. Cancel keeps the current window unchanged
+- Changing **Resolution** starts a 15-second preview. Select **Keep** to save it
+
+The game applies changes immediately where possible and marks settings that need a restart. The launcher saves changes for the next start. Its pages are locked while the game runs.
 
 A change that cannot be written is named in red under the page's title, and
 the setting stays as it was. If `settings.toml` cannot be read, the launcher's
@@ -416,12 +419,11 @@ defaults**: the file is kept beside it as `settings.unreadable.toml`.
 
 ### Display
 
-- **Display mode**, **VSync** and **Internal resolution scale**, 1x to 8x.
-  The default is 4x at 4:3. Lower the scale if the game runs slowly.
+- **Display Mode** switches between windowed, borderless and exclusive fullscreen
 - **Aspect ratio**, 4:3 or wider. The main menu and its screens fill a wide
   screen: the backdrop is stretched, the logo and the text keep their shape.
   The map and loading screens stay 4:3.
-- **HUD size** for widescreen, from 50% to 100%. The weapon in hand keeps its
+- **HUD Scale** for widescreen, from 50% to 100%. The weapon in hand keeps its
   size. Below 100% the game's text is drawn a little bolder and gets a dark
   edge, so a small line stays readable. At 100% it is drawn as the game draws it.
 - Shadows keep the game's own shape at 4:3 and lie flat on the floor in
@@ -430,27 +432,28 @@ defaults**: the file is kept beside it as `settings.unreadable.toml`.
   one the display has, and the window's size in a window. Borderless
   fullscreen keeps the desktop's size. Desktop, the default, takes the
   desktop's display mode.
-- **Dynamic resolution** lowers the internal resolution while the graphics
+- **Display → Dynamic Resolution** lowers the internal resolution while the graphics
   card cannot keep up and raises it back when it can. It is meant for weaker
   graphics cards, integrated ones above all. It starts off.
 - Rendering uses a separate thread to help keep motion smooth.
 
-### Enhancements
+### Graphics and performance
 
-In the launcher, this page covers frame rate, picture, shading and startup.
-
-| Group | Settings | At first |
+| Page | Setting | Default |
 | --- | --- | --- |
-| Frame rate | **60 FPS gameplay** | On |
-| Frame rate | **In-between frames** and their rate | On (60 FPS) |
-| Picture | **Draw distance** | Original |
-| Picture | **Camera sway** | Light |
-| Picture | **Anti-aliasing (MSAA / SSAA)** | Off |
-| Picture | **Texture filtering** | Nearest (original) |
-| Picture | **Skyboxes** | Enhanced |
-| Picture | **Sprites face the camera** | Off |
-| Shading | **Ambient occlusion**, its reach and strength | On |
-| Startup | **Skip the logos and the title movie** | Off |
+| Display | Camera Sway | Light |
+| Display | Resolution Scale | 4x |
+| Display | HUD Scale | 50% |
+| Graphics | View Distance | Original |
+| Graphics | Anti-Aliasing | Off |
+| Graphics | Texture Filtering | Nearest (original) |
+| Graphics | Sky Quality | Enhanced |
+| Graphics | Face Sprites Toward Camera | Off |
+| Graphics | Ambient Occlusion | On |
+| Display | 60 FPS Gameplay | On |
+| Display | Frame Interpolation | On at 60 FPS |
+| Display | Dynamic Resolution | Off |
+| System | Skip Intro | Off |
 
 Geometry correction, perspective-correct textures, gap filling, depth sorting
 and smooth distance fade are built in.
@@ -459,10 +462,10 @@ and smooth distance fade are built in.
 - Smooth distance fade fades walls and floors evenly into the distance,
   where the game steps through twelve shades. Distant walls and floors fade in
   instead of appearing in blocks.
-- **Draw distance** offers Original and 1.25x, a quarter further.
+- **View Distance** offers Original and 1.25x, a quarter further.
 - Depth sorting draws world polygons by their depth where the game's
   own order puts a far one over a near one.
-- **Skyboxes** offers Original and Enhanced. Original keeps the disc's skies
+- **Sky Quality** offers Original and Enhanced. Original keeps the disc's skies
   and flat backgrounds, with the existing widescreen and vertical look fixes.
   Enhanced adds moving cloud layers on outdoor levels, keeping their distant
   skylines and the views into space.
@@ -481,13 +484,13 @@ and smooth distance fade are built in.
   - A card with fewer samples uses its most.
   - Video memory grows with the count and the internal resolution.
 - **Ambient occlusion** shades corners and the floor under things.
-- **Skip the logos and the title movie** skips the boot intro. It is also
+- **Skip Intro** skips the boot intro. It is also
   available from the arrow beside **Play**. Escape skips the logo or movie
   on screen while the settings menu is closed.
 
 ### Movies
 
-Open **Movies** in the launcher or **Enhancements** in the game's settings.
+Open **Movies** in the launcher or **System** in the game's settings.
 
 - **Movie filter** starts at Smooth, which reduces compression blocks and
   grain. Original shows every source pixel as a square.
@@ -505,9 +508,9 @@ Open **Movies** in the launcher or **Enhancements** in the game's settings.
 - HD movies can be enabled or disabled only in the launcher. Movie filter
   is unavailable while HD movies are active. Fill the screen still applies.
 
-### Experimental
+### Camera and lighting
 
-Open **Experimental** in the launcher or in the game's settings.
+Adjust the camera under **Display** and lighting under **Graphics**.
 
 - **Field of view** goes from 81° to 103°, measured at 4:3. It starts at the
   original 90°. Raise it to see more at the sides.
@@ -517,15 +520,17 @@ Open **Experimental** in the launcher or in the game's settings.
   Nearby surfaces also catch the glow of lamps, lit panels and the exit pad in Training.
   Watch for shifting orange light beside the lava on Io and in Dream, and a softer green glow along the river on Mars. Set
   `sun_lighting = false` under `[disruptor]` in `settings.toml` to turn off sunlight and moonlight while keeping other dynamic shadows.
-- **Light from shots and blasts** lights nearby surfaces as shots fly, hit or
+- **Dynamic Lighting** lights nearby surfaces as shots fly, hit or
   explode. Some of that light bounces onto nearby surfaces.
 
-Both lighting switches start off. You can try either one on its own.
+Both lighting switches start on. You can turn them off separately. The game keeps any choice you already saved.
 
 ### Texture filtering
 
-**Texture filtering** is under **Enhancements**, beside Anti-aliasing, in the
-launcher and the game's settings.
+Open **Options → Graphics → Texture Filtering**. Click the value or press Enter or the bottom face button to see all eight choices.
+Highlight a filter to read what it changes, the recommended choices and the default. Press Enter to apply it or cancel with Escape or a right click.
+
+The filter estimates use scene drawing times on Rooftops at 1080p with 4x resolution scale on a GeForce RTX 4090. Actual performance varies by hardware and level.
 
 | Filter | Effect |
 | --- | --- |
@@ -541,18 +546,18 @@ sharp. Filtering can make seams between some floor polygons more visible.
 ### Audio
 
 - **Master volume** sets the loudness of everything the game plays.
-- **Music volume** and **Sound volume** adjust music and sound effects
+- **Music volume** and **Effects Volume** adjust music and sound effects
   separately. Both start at 5 on a scale from 0 to 7.
 - The game brings out detail in music and effects and softens loud peaks.
-- **Bass** adjusts the low end of effects, music, voices and movies.
+- **Bass Profile** adjusts the low end of effects, music, voices and movies.
   Original keeps the most bass and reduces rumble below 30 Hz. Reduced,
   the setting at first, softens the deepest rumble, under 80 Hz. TV speaker
   plays it as a television's own speakers did, with little under 160 Hz. The
   psionics and explosions carry most of their sound down there, and headphones
   and subwoofers play it in full.
-- **Mute in the background** silences the game while its window is not in
+- **Mute When Unfocused** silences the game while its window is not in
   front. It is off at first.
-- **Mute all audio** silences the game and keeps the volume.
+- **Mute Audio** silences the game and keeps the volume.
 
 ## Other languages
 
@@ -565,8 +570,7 @@ still needed.
 - **In the launcher:** press **Add disc...** under **Language**, or drop the
   image on the window. A CUE, BIN or CHD works. The launcher checks that it
   fits your US disc and uses it where it is. It is not copied, so keep it there.
-- **In the game:** open **Settings → Language**, press **Choose a disc
-  image**, then press **Restart now**.
+- In **Options → System**, cycle through the discs already added in the launcher. Restart the game to change languages
 
 The **Language** list keeps every disc you added. Choose one of them or
 **English** before **Play**. The **×** beside the list takes a disc off the
@@ -615,11 +619,7 @@ or in the game's menu, forgets it.
 
 ### In the game
 
-The **Achievements** tab of the game's menu, opened with Backquote, shows:
-
-- whether you are signed in, with a link to your profile
-- each achievement with its picture, points and description
-- how far a counting one has come, as the kills and pickups of a level
+Open **Options → System** to adjust unlocks and notifications. When signed in, scroll down to see the achievements and your progress.
 
 An unlock appears in a corner of the screen with its picture and a chime.
 
@@ -851,8 +851,8 @@ describe the replay tool and its limits.
   update your graphics driver. Turn off 60 FPS gameplay and in-between frames
   if they are on.
 - **Mouse does not turn:** the game holds the mouse while its window has
-  focus and **Mouse turning** is on or the scheme is Modern. After
-  Escape or a middle-click, left-click in the window to hold it again.
+  focus and **Mouse Look** is on or the scheme is Modern. After
+  a middle-click, left-click in the window to hold it again.
 - **Other problems:** see [Reporting a problem](#reporting-a-problem). Do not
   attach your game image, game assets or BIOS files.
 

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/STATUS.md"><img src="https://img.shields.io/badge/status-alpha-orange?style=for-the-badge" alt="Status: alpha"></a>
+  <a href="docs/STATUS.md"><img src="https://img.shields.io/badge/status-beta-blue?style=for-the-badge" alt="Status: beta"></a>
   <a href="docs/STATUS.md"><img src="https://img.shields.io/badge/campaign-playable%20start%20to%20finish-2ea043?style=for-the-badge" alt="Campaign: playable start to finish"></a>
 </p>
 
@@ -54,94 +54,109 @@ Bring your own disc image, with French, German and Japanese discs supported unde
     <td width="50%" valign="top">
       <a href="docs/images/display.png"><img src="docs/images/display.png" alt="The Display page" width="400"></a><br>
       <b>Display</b><br>
-      How the game fills your screen
+      Frame rate, resolution, camera and HUD
     </td>
     <td width="50%" valign="top">
-      <a href="docs/images/enhancements.png"><img src="docs/images/enhancements.png" alt="The Enhancements page" width="400"></a><br>
-      <b>Enhancements</b><br>
-      Smoother motion and a steadier picture
+      <a href="docs/images/enhancements.png"><img src="docs/images/enhancements.png" alt="The Graphics page" width="400"></a><br>
+      <b>Graphics</b><br>
+      Textures, sky, lighting and renderer
     </td>
   </tr>
   <tr>
-    <td valign="top">
-      <a href="docs/images/controls.png"><img src="docs/images/controls.png" alt="Mouse settings in the Controls page" width="400"></a><br>
-      <b>Mouse</b><br>
-      Turning, vertical look and the crosshair
-    </td>
-    <td valign="top">
-      <a href="docs/images/keys.png"><img src="docs/images/keys.png" alt="The Keybindings tab" width="400"></a><br>
-      <b>Keybindings</b><br>
-      Click an action, press the new key
-    </td>
-  </tr>
-  <tr>
-    <td valign="top">
-      <a href="docs/images/movies.png"><img src="docs/images/movies.png" alt="The Movies page" width="400"></a><br>
-      <b>Movies</b><br>
-      Movie filter, screen size and HD movies
-    </td>
     <td valign="top">
       <a href="docs/images/audio.png"><img src="docs/images/audio.png" alt="The Audio page" width="400"></a><br>
       <b>Audio</b><br>
-      Music and sound volume, bass and muting
+      Volumes, bass and muting
+    </td>
+    <td valign="top">
+      <a href="docs/images/controls.png"><img src="docs/images/controls.png" alt="The Controls page" width="400"></a><br>
+      <b>Controls</b><br>
+      Mouse, controller and aiming
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <a href="docs/images/experimental.png"><img src="docs/images/experimental.png" alt="The Experimental page" width="400"></a><br>
-      <b>Experimental</b><br>
-      Field of view, lighting and selection wheels
+      <a href="docs/images/experimental.png"><img src="docs/images/experimental.png" alt="The Aiming tab" width="400"></a><br>
+      <b>Aiming</b><br>
+      Crosshair and impact indicator
     </td>
+    <td valign="top">
+      <a href="docs/images/keys.png"><img src="docs/images/keys.png" alt="The Keybindings page" width="400"></a><br>
+      <b>Keybindings</b><br>
+      Bind actions and save profiles
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/images/system.png"><img src="docs/images/system.png" alt="The System page" width="400"></a><br>
+      <b>System</b><br>
+      Language and intro settings
+    </td>
+    <td valign="top">
+      <a href="docs/images/movies.png"><img src="docs/images/movies.png" alt="The Movies page" width="400"></a><br>
+      <b>Movies</b><br>
+      Movie playback and the optional HD pack
+    </td>
+  </tr>
+  <tr>
     <td valign="top">
       <a href="docs/images/achievements.png"><img src="docs/images/achievements.png" alt="The Achievements page" width="400"></a><br>
       <b>Achievements</b><br>
-      RetroAchievements sign-in and notifications
+      RetroAchievements and notifications
+    </td>
+    <td valign="top">
+      <a href="docs/images/troubleshooting.png"><img src="docs/images/troubleshooting.png" alt="The Troubleshooting page" width="400"></a><br>
+      <b>Troubleshooting</b><br>
+      Logging and problem reports
     </td>
   </tr>
 </table>
 
 ## Settings
 
+Open **Options** from the main menu or while paused
+
 | Launcher page | Setting | Default | What it changes |
 | --- | --- | --- | --- |
-| **Display** | VSync | Synchronised (On) | Controls when frames are sent to the display |
-| | Internal resolution scale | 4x | Renders at up to 8x the original resolution |
-| | Aspect ratio | 4:3 | 16:9, 21:9, 32:9 or the window's shape |
-| | Dynamic resolution | Off | Adjusts internal resolution to match the frame budget |
-| **Enhancements** | 60 FPS gameplay | On | Runs gameplay at up to 60 FPS |
-| | In-between frames | On (60 FPS) | Sets a target of up to 320 FPS for gameplay and menus |
-| | Draw distance | Original | 1.25x draws the world a quarter farther |
-| | Camera sway | Light | Choose Original, Light or Off for movement while walking |
-| | Anti-aliasing (MSAA / SSAA) | Off | Smoother edges |
-| | Texture filtering | Nearest (original) | Bilinear, Trilinear, Anisotropic or xBR filtering for the world and sprites |
-| | Skyboxes | Enhanced | Original disc skies or enhanced skies |
-| | Sprites face the camera | Off | Enemies, pickups and shots stand in the world like cut-outs and face you |
-| | Ambient occlusion | On | Shades corners and the floor beneath objects |
-| | Skip the logos and the title movie | Off | Skips the boot intro, also available from the arrow beside Play |
+| **Display** | 60 FPS Gameplay | On | Runs gameplay at up to 60 FPS |
+| | Frame Interpolation | On (60 FPS) | Sets a target of up to 320 FPS for gameplay and menus |
+| | VSync | Synchronised (On) | Controls when frames are sent to the display |
+| | Aspect Ratio | 4:3 | 16:9, 21:9, 32:9 or the window's shape |
+| | Resolution Scale | 4x | Renders at up to 8x the original resolution |
+| | Dynamic Resolution | Off | Reduces internal resolution under GPU load |
+| | Field of View | 90° | Horizontal angle from 81° to 103°, measured at 4:3 |
+| | Camera Sway | Light | Choose Original, Light or Off for movement while walking |
+| | HUD Scale | 50% | Adjusts the size of the widescreen HUD |
+| **Graphics** | Anti-Aliasing | Off | Smoother edges |
+| | Texture Filtering | Nearest (original) | Open the list in Options to compare all eight filters |
+| | View Distance | Original | 1.25x draws the world a quarter farther |
+| | Sky Quality | Enhanced | Original disc skies or enhanced skies |
+| | Face Sprites Toward Camera | Off | Enemies, pickups and shots turn toward the camera |
+| | Ambient Occlusion | On | Shades corners and the floor beneath objects |
+| | Dynamic Shadows | On | Adds shadows and light from lamps, panels and glowing liquids |
+| | Dynamic Lighting | On | Lights nearby surfaces and enemies, including reflected light |
+| | Renderer | OpenGL | Vulkan is unavailable in this release |
+| **Audio** | Music Volume and Effects Volume | 5 each | Adjusts music and sound effects separately |
 | **Controls** | Control scheme | Modern | WASD and the mouse, or the original keys |
 | | Auto-switch to new weapons | On | Turn off to keep your current weapon when you find a new one |
-| | Mouse turning | On | Turns the view smoothly with the mouse |
+| | Mouse Look | On | Turns the view smoothly with the mouse |
 | | Mouse cursor | Automatic | Choose Always hidden to hide the pointer in the game and menus |
-| | Weapon and psionic keys | Off | Bind up to two keys per weapon or power |
-| | Psionic keys use the power | Off | Equips a power faster and uses it from the same key |
-| | Vertical mouse look | On | Looks up and down with the 3D camera |
-| | Auto-aim | Off | Uses the game's original target selection with Vertical mouse look |
-| | Crosshair | On | Adds a dot, plus or ring with Vertical mouse look |
+| | Quick Select Keys | Off | Bind up to two keys per weapon or power |
+| | Activate on Selection | Off | Equips a power faster and uses it from the same key |
+| | Vertical Look | On | Looks up and down with the 3D camera |
+| | Aim Assist | Off | Uses the game's original target selection with Vertical Look |
+| | Crosshair | On | Adds a dot, plus or ring with Vertical Look |
 | | Crosshair size | 70% | Changes the size of the aiming mark |
 | | Impact indicator | Off | Adds a separate marker showing the expected hit point |
 | | Mouse wheel switching | On | Scroll for weapons, hold Shift for psionics |
 | | Stick layout | Dual analog | On a gamepad the left stick moves and strafes, the right stick turns |
 | | Analog movement | On | A small tilt of the movement stick lets you walk slowly |
-| | Controller vibration | Off | Feel shots and hits on a controller that supports vibration |
+| | Vibration | Off | Feel shots and hits on a controller that supports vibration |
+| | Selection Wheels | Off | Selects weapons and powers on wheels |
+| **System** | Skip Intro | Off | Skips the boot intro, also available from the arrow beside Play |
 | **Movies** | Movie filter | Smooth | Reduces compression blocks and grain |
-| | Fill the screen | On | Fills the window, keeping movie proportions and cropping where needed |
+| | Fill Screen | On | Fills the window, keeping movie proportions and cropping where needed |
 | | HD movies | Off | Optional 1080p movies and upgraded opening logos |
-| **Audio** | Music volume and Sound volume | 5 each | Adjusts music and sound effects separately |
-| **Experimental** | Renderer | OpenGL | Vulkan is unavailable in this release |
-| | Field of view | 90° | Horizontal angle from 81° to 103°, measured at 4:3 |
-| | Light from shots and blasts | Off | Lights nearby surfaces and enemies, including reflected light |
-| | Dynamic shadows | Off | Adds shadows and light from lamps, panels and glowing liquids |
-| | Weapon and psionic wheels | Off | Selects weapons and powers on wheels |
 
 ---
 
