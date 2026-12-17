@@ -241,7 +241,7 @@ def download_badges(
     }
     for row, name in zip(rows, names, strict=True):
         if name in headings:
-            result.extend(["", headings[name], "", "| ⬇️ Download | 🛡️ VirusTotal |", "| --- | ---: |"])
+            result.extend(["", headings[name], "", "| ⬇️ Download | 🛡️ VirusTotal |", "| --- | :---: |"])
         cells = row[1:-1].split("|")
         if len(cells) < 2:
             raise SystemExit(f"Missing download column for {name}")

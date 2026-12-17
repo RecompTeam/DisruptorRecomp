@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory() as folder:
             "malformed download links and tables must stop before dispatch",
         )
     require(
-        rendered.count("| ⬇️ Download | 🛡️ VirusTotal |") == 2
+        rendered.count("| ⬇️ Download | 🛡️ VirusTotal |\n| --- | :---: |") == 2
         and rendered.index("### Windows")
         < rendered.index(files[1])
         < rendered.index("### Linux")
