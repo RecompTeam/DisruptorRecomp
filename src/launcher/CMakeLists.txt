@@ -278,6 +278,7 @@ add_custom_command(TARGET disruptor-launcher POST_BUILD
         "-DDESTINATION=$<TARGET_FILE_DIR:disruptor-launcher>"
         -P "${PROJECT_SOURCE_DIR}/cmake/stage_launcher.cmake"
     VERBATIM)
+disruptor_split_release_symbols(disruptor-launcher)
 set_property(TARGET disruptor-launcher APPEND PROPERTY LINK_DEPENDS
     "${PROJECT_SOURCE_DIR}/cmake/stage_launcher.cmake"
     "${PROJECT_SOURCE_DIR}/game.toml"

@@ -92,9 +92,11 @@ python tools/package_release.py --version v0.3.1 --build build --zstd-license <z
 - The publisher waits for the reports and stores the snapshot in
   `release/notes/v0.23.0.virustotal.json`, keyed by SHA-256. A preview with no
   score shows a clickable `Report` badge. A nonzero score is displayed.
-  If the workflow fails, fix the reported error and repeat the Linux publish
-  command with the same signed files while main still points to the release commit.
-  It resumes the draft without replacing assets and queries VirusTotal again.
+  If scanning fails, repeat the Linux publish command with the same signed files.
+  When only the reporting tools have changed on main, add `--resume-signed <full source SHA>`
+  to the Linux publish command from a clean checkout of main. This requires a complete
+  draft, its original signatures and passing smoke checks. The release tag still points
+  to the original build. Changes to game or build files require a new build.
 - The .NET SDK runs the pinned Velopack packer, the version of the C library
   the launcher links.
 - Windows portable packaging uses PowerShell 7 (`pwsh`) and starts
@@ -167,6 +169,9 @@ Before packing Linux, set `DISRUPTOR_APPIMAGE_RUNTIME` to a saved copy of
 [`runtime-x86_64`](https://github.com/AppImage/type2-runtime/releases/tag/continuous)
 matching `APPIMAGE_RUNTIME_SHA256` in the packager. Keep this copy when the upstream build changes.
 The packager verifies its SHA-256 and compares the standalone AppImage with the one in the full update package.
+Versioned Linux Release builds use binutils to split the game and launcher symbols into
+`symbols/` in the build directory. Keep the matching `.debug` files for crash analysis.
+Only the stripped binaries go into the player downloads.
 From Windows, with that build reachable through WSL:
 
 ```powershell

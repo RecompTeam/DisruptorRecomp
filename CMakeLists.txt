@@ -320,6 +320,23 @@ endforeach()
 file(CONFIGURE OUTPUT "${DISRUPTOR_PRELOADED_MODS}/packages/disruptor.game/1.0.0/manifest.toml"
      CONTENT "${disruptor_manifest}")
 
+function(disruptor_split_release_symbols target)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT PSX_GAME_VERSION OR NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+        return()
+    endif()
+    if(NOT CMAKE_OBJCOPY OR NOT CMAKE_STRIP)
+        message(FATAL_ERROR "Linux releases require objcopy and strip from binutils")
+    endif()
+    set(binary "$<TARGET_FILE:${target}>")
+    set(symbols "${PROJECT_BINARY_DIR}/symbols/$<TARGET_FILE_NAME:${target}>.debug")
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${PROJECT_BINARY_DIR}/symbols"
+        COMMAND "${CMAKE_OBJCOPY}" --only-keep-debug "${binary}" "${symbols}"
+        COMMAND "${CMAKE_STRIP}" --strip-unneeded "${binary}"
+        COMMAND "${CMAKE_OBJCOPY}" "--add-gnu-debuglink=${symbols}" "${binary}"
+        VERBATIM)
+endfunction()
+
 option(DISRUPTOR_PGXP "Compile the generated code with the framework's PGXP dataflow hooks" OFF)
 set(DISRUPTOR_PGXP_ARG)
 if(DISRUPTOR_PGXP)
@@ -338,6 +355,7 @@ psxrecomp_add_runtime_target(psx-runtime ${DISRUPTOR_PGXP_ARG}
     DEFAULT_GAME_CONFIG_PATH "game.toml"
     EXE_NAME "DisruptorRecompiled"
 )
+disruptor_split_release_symbols(psx-runtime)
 if(PSX_ENABLE_VULKAN)
     if(TARGET disruptor-imgui)
         get_target_property(disruptor_vulkan_headers psx-runtime PSX_VULKAN_HEADERS)
