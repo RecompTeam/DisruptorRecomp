@@ -69,10 +69,11 @@ constexpr float kRowWidth = 860.0f, kRowsPadding = 18.0f;
 
 enum Resource { regular_font = 3, semibold_font = 4, extrabold_font = 5, icon_font = 6, players_guide = 8, changelog = 9 };
 
-constexpr Page sidebar_pages[] = {Page::display, Page::enhancements, Page::controls, Page::movies, Page::audio,
-                                  Page::experimental, Page::achievements, Page::troubleshooting};
-constexpr const char* page_icons[] = {icon::monitor, icon::sparkles, icon::gamepad_2, icon::disc_3, icon::volume_2,
-                                      icon::flask_conical, icon::wrench, icon::trophy};
+constexpr std::string_view kPickField = "pick.";
+constexpr Page sidebar_pages[] = {Page::display, Page::graphics, Page::audio, Page::controls,
+                                  Page::bindings, Page::system, Page::movies, Page::achievements, Page::troubleshooting};
+constexpr const char* page_icons[] = {icon::monitor, icon::sparkles, icon::volume_2, icon::gamepad_2,
+                                     icon::keyboard, icon::wrench, icon::disc_3, icon::bug, icon::trophy};
 constexpr std::array<SDL_DialogFileFilter, 4> image_filters = {{
     {"Disc images (*.cue;*.bin;*.chd;*.iso;*.img)", "cue;bin;chd;iso;img"},
     {"CUE sheets (*.cue)", "cue"},
@@ -469,7 +470,7 @@ View::~View() {
 std::string View::describe() const {
     constexpr const char* screens[] = {"home", "settings", "help", "about"};
     std::string said = screens[static_cast<int>(screen_)];
-    if (screen_ == Screen::settings) said += " page " + std::to_string(page_) + " tab " + std::to_string(controls_tab_) + " scroll " + std::to_string(static_cast<int>(rows_at_));
+    if (screen_ == Screen::settings) said += " page " + std::to_string(page_) + " tab " + std::to_string(page_ == static_cast<int>(Page::bindings) ? binding_tab_ : controls_tab_) + " scroll " + std::to_string(static_cast<int>(rows_at_));
     if (screen_ == Screen::help) said += " section " + std::to_string(section_);
     if (!listening_.empty()) said += " key " + listening_;
     if (!listening_pad_.empty()) said += " button " + listening_pad_;
@@ -607,9 +608,11 @@ bool View::draw() {
     take_picked();
     load_art();
     const UpdateView update = updater_.view();
-    if (screen_ != Screen::settings || page_ != static_cast<int>(Page::controls)) {
+    if (screen_ != Screen::settings || page_ != static_cast<int>(Page::bindings)) {
         listening_.clear();
         keys_read_ = false;
+        offer_.reset();
+        pad_offer_.reset();
         stop_pad_capture();
         pad_map_read_ = false;
     }
@@ -790,7 +793,7 @@ void View::sidebar(const UpdateView& update) {
     const float width = kSidebarWidth * scale_;
     // A short window draws the rows closer so the foot stays in view: 125% on a 1366 by 768 screen leaves 582 rows.
     const bool tight = ImGui::GetMainViewport()->Size.y < 700.0f * scale_;
-    const float row_spacing = (tight ? 2.0f : 9.0f) * scale_;
+    const float row_spacing = (tight ? 1.0f : 6.0f) * scale_;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, rgb(kSurface));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale_, 6.0f * scale_));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
@@ -804,7 +807,7 @@ void View::sidebar(const UpdateView& update) {
 
     const auto item = [&](const char* glyph, const char* label, bool selected, const char* badge = nullptr, bool page = false) {
         ImGui::PushID(label);
-        const float row = (page ? (tight ? 29.0f : 34.0f) : (tight ? 36.0f : 40.0f)) * scale_;
+        const float row = (page ? (tight ? 25.0f : 31.0f) : (tight ? 36.0f : 40.0f)) * scale_;
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const float wide = ImGui::GetContentRegionAvail().x;
         if (selected && std::exchange(focus_sidebar_, false)) ImGui::SetKeyboardFocusHere();
@@ -848,7 +851,7 @@ void View::sidebar(const UpdateView& update) {
     rule();
     for (const Page page : sidebar_pages) {
         const int index = static_cast<int>(page);
-        if (page == Page::experimental || page == Page::achievements || page == Page::troubleshooting) rule();
+        if (page == Page::movies || page == Page::troubleshooting) rule();
         const std::string text = text_of(page_labels()[index]);
         ImGui::PushID(index);
         if (item(page_icons[index], text.c_str(), screen_ == Screen::settings && page_ == index, nullptr, true)) {
@@ -1693,16 +1696,6 @@ void View::settings() {
     const bool editable = session_.editable();
     page_title(text_of(labels[static_cast<std::size_t>(page_)]).c_str());
     if (page_ == static_cast<int>(Page::movies)) session_.visit_movies();
-    if (page_ == static_cast<int>(Page::experimental)) {
-        constexpr const char* summary = "These features are still in development";
-        constexpr const char* issue_link = "Report an issue on GitHub";
-        const float line_width = ImGui::CalcTextSize(summary).x + ImGui::GetStyle().ItemSpacing.x +
-                                 ImGui::CalcTextSize(issue_link).x;
-        const bool fits = line_width <= ImGui::GetContentRegionAvail().x;
-        muted(summary);
-        if (fits) ImGui::SameLine();
-        ImGui::TextLinkOpenURL(issue_link, kIssuesPage);
-    }
     const bool unreadable = !session_.settings().readable();
     if (session_.game_running()) muted("The game is running: change settings in its menu, or close it first", kAmber);
     if (!unreadable && !session_.write_failure().empty()) {
@@ -1730,12 +1723,37 @@ void View::settings() {
         return;
     }
     const bool controls = page_ == static_cast<int>(Page::controls);
-    bool tab_changed = false;
-    if (controls) {
-        controls_tab_ = std::clamp(controls_tab_, 0, static_cast<int>(std::size(kControlsTabs)) - 1);
-        tab_changed = segmented("controls tabs", &controls_tab_, kControlsTabs, std::min(ImGui::GetContentRegionAvail().x, 520.0f * scale_));
+    const bool bindings = page_ == static_cast<int>(Page::bindings);
+    auto& active_tab = bindings ? binding_tab_ : controls_tab_;
+    if (controls || bindings) {
+        const auto tabs = bindings ? std::span<const char* const>(kBindingTabs) : std::span<const char* const>(kControlsTabs);
+        active_tab = std::clamp(active_tab, 0, static_cast<int>(tabs.size()) - 1);
+        const float gap = 12.0f * scale_;
+        const float profile_width = 116.0f * scale_;
+        const float available = bindings ? card - gap - profile_width : card;
+        const bool tab_changed = segmented("controls tabs", &active_tab, tabs, std::min(available, 560.0f * scale_));
+        if (bindings) {
+            ImGui::SameLine(0.0f, gap);
+            ImGui::BeginDisabled(!editable);
+            if (ImGui::Button((std::string(icon::folder_open) + "  Profiles").c_str(), ImVec2(profile_width, 0))) {
+                listening_.clear();
+                offer_.reset();
+                pad_offer_.reset();
+                stop_pad_capture();
+                key_note_.clear();
+                pick_note_.clear();
+                ImGui::OpenPopup("Profiles");
+            }
+            ImGui::EndDisabled();
+        }
         if (tab_changed) {
             listening_.clear();
+            key_note_.clear();
+            pick_note_.clear();
+            offer_.reset();
+            pad_offer_.reset();
+            pad_note_.clear();
+            held_.clear();
             stop_pad_capture();
         }
         // Down from a tab with no control right under it went to the side bar's frame, nearer by ImGui's measure.
@@ -1745,10 +1763,10 @@ void View::settings() {
         ImGui::Spacing();
     }
     ImGui::PushStyleColor(ImGuiCol_ChildBg, rgb(kSurface));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, 8.0f * scale_));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, 14.0f * scale_));
     if (rows_scroll_ > 0.0f) ImGui::SetNextWindowScroll(ImVec2(0.0f, rows_scroll_));
     // Each page and each tab of Controls keeps its own place: another's scroll would open it half way down.
-    ImGui::PushID(page_ * 8 + (controls ? controls_tab_ : 0));
+    ImGui::PushID(page_ * 8 + (controls || bindings ? active_tab : 0));
     // The bar's room is kept on a page too short to scroll, so the controls stand in one column on every page.
     const bool hidden_bar = !rows_scroll_bar_;
     if (hidden_bar) {
@@ -1766,18 +1784,47 @@ void View::settings() {
     if (hidden_bar) ImGui::PopStyleColor(3);
     if (std::exchange(enter_rows_, false)) ImGui::SetKeyboardFocusHere();
     if (page_ == static_cast<int>(Page::achievements)) achievements_account();
+    if (page_ == static_cast<int>(Page::system)) disc_panel(dialog_is_open());
     rows();
-    if (controls && controls_tab_ == static_cast<int>(ControlsTab::gamepad)) pad_buttons();
-    if (controls && controls_tab_ == static_cast<int>(ControlsTab::keys)) key_help();
+    if (bindings) {
+        const bool weapons = session_.settings().shown(*find_option("disruptor.number_keys")) == 1;
+        if (!weapons && listening_.starts_with(kPickField)) listening_.clear();
+        if (offer_ && !offer_holds()) {
+            offer_.reset();
+            key_note_.clear();
+            pick_note_.clear();
+        }
+        // The game may change the keys while it runs: they are read again once the page can be edited.
+        if (!editable) {
+            listening_.clear();
+            keys_read_ = false;
+        }
+        if (!keys_read_) {
+            session_.load_keys();
+            keys_read_ = true;
+        }
+        if (binding_tab_ == 0) {
+            key_table();
+            key_help();
+        } else if (binding_tab_ == 1) {
+            pad_status();
+            pad_buttons();
+        } else {
+            if (!weapons) muted("Enable Quick Select Keys in Controls / Gameplay to use these shortcuts", kAmber);
+            ImGui::BeginDisabled(!weapons);
+            pick_section();
+            ImGui::EndDisabled();
+        }
+    }
     const Page page = static_cast<Page>(page_);
     bool reset_asked = false;
     if (page == Page::troubleshooting) {
         report_steps();
-    } else {
+    } else if (!bindings) {
         ImGui::Dummy(ImVec2(0.0f, 10.0f * scale_));
         ImGui::BeginDisabled(!editable);
         ImGui::PushStyleColor(ImGuiCol_TextLink, rgb(kMuted));
-        reset_asked = ImGui::TextLink((std::string(icon::rotate_ccw) + "  Reset this page...").c_str());
+        reset_asked = ImGui::TextLink((std::string(icon::rotate_ccw) + (controls ? "  Reset this tab..." : "  Reset this page...")).c_str());
         if (editable) hand_when_hovered();
         ImGui::PopStyleColor();
         ImGui::EndDisabled();
@@ -1797,6 +1844,26 @@ void View::settings() {
     const float wheel = ImGui::GetIO().MouseWheel;
     if (wheel != 0.0f && ImGui::IsWindowHovered() && !GImGui->WheelingWindow)
         ImGui::SetScrollY(rows_window, rows_window->Scroll.y - wheel * std::min(5.0f * ImGui::GetFontSize(), rows_window->InnerRect.GetHeight() * 0.67f));
+    if (bindings) {
+        const Opacity opacity(fade_in("Profiles"));
+        ImGui::SetNextWindowSize(ImVec2(376.0f * scale_, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * scale_, 16.0f * scale_));
+        const bool open = ImGui::BeginPopupModal("Profiles", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+        ImGui::PopStyleVar();
+        if (open) {
+            ImGui::BeginDisabled(!editable);
+            profiles();
+            ImGui::EndDisabled();
+            if (!key_note_.empty()) muted(key_note_, key_note_good_ ? kGreen : kAmber);
+            ImGui::Spacing();
+            if (way_out("Close") && !replacing_) ImGui::CloseCurrentPopup();
+            replace_popup();
+            ImGui::EndPopup();
+        } else {
+            replace_popup();
+        }
+        return;
+    }
     if (reset_asked) ImGui::OpenPopup("Reset settings?");
 
     const Opacity opacity(fade_in("Reset settings?"));
@@ -1804,12 +1871,12 @@ void View::settings() {
     const bool open = ImGui::BeginPopupModal("Reset settings?", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PopStyleVar();
     if (open) {
-        ImGui::TextUnformatted("Put the settings on this page back to what a new installation has?");
+        ImGui::TextUnformatted(controls ? "Restore the defaults for this tab?" : "Restore the defaults for this page?");
         ImGui::TextUnformatted("Other pages, the language, the key bindings and your saves stay as they are");
         ImGui::Spacing();
         ImGui::BeginDisabled(!session_.editable());
         if (button(icon::rotate_ccw, "Reset", true)) {
-            session_.reset_page(page);
+            session_.reset_page(page, controls ? controls_tab_ : -1);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
@@ -1817,7 +1884,6 @@ void View::settings() {
         if (way_out("Keep")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    replace_popup();
 }
 
 void View::unreadable_settings(float width) {
@@ -2069,7 +2135,7 @@ void View::page_title(const char* text) {
 }
 
 void View::group_heading(const char* name, bool first) {
-    if (!first) ImGui::Dummy(ImVec2(0.0f, 10.0f * scale_));
+    if (!first) ImGui::Dummy(ImVec2(0.0f, 9.0f * scale_));
     std::string heading(name);
     for (char& letter : heading) letter = static_cast<char>(std::toupper(static_cast<unsigned char>(letter)));
     ImGui::PushFont(bold_, kFontSize);
@@ -2081,7 +2147,6 @@ void View::group_heading(const char* name, bool first) {
 
 namespace {
 
-constexpr std::string_view kPickField = "pick.";
 constexpr std::string_view kSecondField = "second.";
 
 // What the page listens on for a field's first or second key, and back.
@@ -2151,10 +2216,6 @@ KeyBindings View::played_keys() const {
 
 void View::pick_table(const char* heading, std::size_t first, std::size_t count, const KeyBindings& held) {
     const settings::PickKeys keys = pick_keys();
-    ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
-    ImGui::PushFont(bold_, kFontSize);
-    ImGui::TextUnformatted(heading);
-    ImGui::PopFont();
     // The names' column is as wide in both tables, so the weapons' and the powers' keys stand in one line.
     float label_width = 0.0f;
     for (const char* name : settings::pick_names) label_width = std::max(label_width, ImGui::CalcTextSize(name).x);
@@ -2226,15 +2287,16 @@ void View::pick_table(const char* heading, std::size_t first, std::size_t count,
 void View::pick_section() {
     const KeyBindings held = played_keys();
     ImGui::BeginDisabled(!session_.editable());
-    ImGui::Indent(14.0f * scale_);
+    group_heading("Weapons", true);
     pick_table("Weapons", 0, settings::weapon_count, held);
+    group_heading("Psionics", false);
     pick_table("Psionics", settings::weapon_count, settings::psionic_count, held);
     ImGui::PushFont(nullptr, kSmallSize);
     if (!pick_note_.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(kAmber));
         wrapped(pick_note_);
         ImGui::PopStyleColor();
-        if (offer_ && offer_->target.starts_with(kPickField) && link("Take it")) take_offer();
+        if (offer_ && offer_->target.starts_with(kPickField)) offer_actions();
     }
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
@@ -2243,14 +2305,15 @@ void View::pick_section() {
     if (button(icon::rotate_ccw, "Default weapon and psionic keys")) ask_to_replace(Replacing::picks);
     ImGui::EndDisabled();
     if (default_picks) tooltip("These are the default keys already");
-    ImGui::Unindent(14.0f * scale_);
     ImGui::EndDisabled();
     ImGui::Dummy(ImVec2(0.0f, 6.0f * scale_));
 }
 
 bool View::offer_holds() const {
     const SettingsFile& file = session_.settings();
-    if (!offer_ || file.shown(*find_option("disruptor.number_keys")) != 1) return false;
+    if (!offer_) return false;
+    if ((offer_->owner.starts_with(kPickField) || offer_->target.starts_with(kPickField)) &&
+        !file.shown(*find_option("disruptor.number_keys"))) return false;
     const auto holder = played_keys().holder(offer_->key);
     if (!offer_->owner.starts_with(kPickField)) return holder && slot_name(*holder) == offer_->owner;
     const auto pick = settings::pick_with(pick_keys(), offer_->key);
@@ -2269,35 +2332,67 @@ void View::take_offer() {
     settings::PickKeys picks = pick_keys();
     std::size_t row = 0, which = 0;
     if (parse_pick_field(offer.target, row, which)) {
-        const KeySlot owner = slot_of(offer.owner);
-        give_to_pick(keys, picks, row, which, owner.field, owner.which);
+        if (offer.owner.starts_with(kPickField)) {
+            settings::change_pick_key(picks, row, which, offer.key, keys.layout(), shown_fields(), keys.second());
+        } else {
+            const KeySlot owner = slot_of(offer.owner);
+            give_to_pick(keys, picks, row, which, owner.field, owner.which);
+        }
     } else {
         const KeySlot target = slot_of(offer.target);
-        give_to_action(keys, picks, target.field, offer.key, target.which);
+        if (offer.owner.starts_with(kPickField)) give_to_action(keys, picks, target.field, offer.key, target.which);
+        else {
+            keys.assign(target.field, target.which, offer.key);
+            session_.save_keys();
+            return;
+        }
     }
     session_.store_keys(before, picks, before_second);
 }
 
+void View::offer_actions() {
+    if (ImGui::Button("Reassign")) {
+        if (pad_offer_) {
+            auto change = *std::exchange(pad_offer_, std::nullopt);
+            if (session_.pads().source(change.owner) == change.key) {
+                session_.pads().assign(change.target, change.key);
+                session_.save_pads();
+            }
+            pad_note_.clear();
+        } else if (offer_) take_offer();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        offer_.reset();
+        pad_offer_.reset();
+        key_note_.clear();
+        pad_note_.clear();
+        pick_note_.clear();
+    }
+}
+
 void View::profiles() {
     const auto file = [this](int slot) { return session_.data() / ("keys-" + std::to_string(slot) + ".ini"); };
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Profiles");
+    muted("Keyboard, mouse buttons and Quick Select");
+    muted("Controller bindings stay unchanged");
+    ImGui::Spacing();
     for (int slot = 1; slot <= 2; ++slot) {
         ImGui::PushID(slot);
-        ImGui::SameLine(0.0f, slot == 1 ? 10.0f * scale_ : 18.0f * scale_);
         const std::string number = std::to_string(slot);
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Profile %d", slot);
+        ImGui::SameLine(96.0f * scale_);
         std::error_code missing;
         const bool there = std::filesystem::exists(file(slot), missing);
-        if (ImGui::Button(("Save to " + number).c_str())) {
+        if (ImGui::Button("Save", ImVec2(116.0f * scale_, 0))) {
             if (there) ask_to_replace(slot == 1 ? Replacing::profile_1 : Replacing::profile_2);
             else store_profile(slot);
         }
         hand_when_hovered();
-        tooltip(there ? "Keeps every key of this page in place of the profile's\nThe scheme and the Mouse tab stay out"
-                      : "Keeps every key of this page, the weapons' and the powers' too\nThe scheme and the Mouse tab stay out");
+        tooltip(there ? "Replace this profile with the current bindings" : "Save the current bindings to this slot");
         ImGui::SameLine(0.0f, 6.0f * scale_);
         ImGui::BeginDisabled(!there);
-        if (ImGui::Button(("Load " + number).c_str())) {
+        if (ImGui::Button("Load", ImVec2(116.0f * scale_, 0))) {
             const auto profile = load_profile(file(slot), [](std::string_view name) {
                 return SDL_GetScancodeFromName(std::string(name).c_str()) != SDL_SCANCODE_UNKNOWN;
             });
@@ -2345,14 +2440,14 @@ void View::replace_popup() {
                               : what == Replacing::buttons ? "Use the default gamepad buttons?"
                                                            : "Replace profile " + slot + "?";
     const std::string lines =
-        what == Replacing::keys      ? std::string("The Keys tab goes back to the ") + (modern ? "Modern" : "Classic") +
+        what == Replacing::keys      ? std::string("Keyboard & Mouse goes back to the ") + (modern ? "Modern" : "Classic") +
                                            " scheme's own keys\nKeys you set yourself there are replaced\n"
                                            "The weapon and power keys and both profiles stay as they are"
         : what == Replacing::picks   ? "Weapons go back to 1 to 9 and 0, on the keypad too\nPowers go back to no keys\n"
                                        "Keys you set yourself for them are replaced"
-        : what == Replacing::buttons ? "Every action of the Gamepad tab goes back to its own button\n"
+        : what == Replacing::buttons ? "Every action on the Controller tab goes back to its own button\n"
                                        "Buttons you set yourself are replaced\nThe stick dead zone stays as it is"
-                                     : "Profile " + slot + " holds keys saved earlier\nThe keys of this page take their place";
+                                     : "Profile " + slot + " holds keys saved earlier\nYour current keyboard, mouse and Quick Select bindings will replace them";
     const Opacity opacity(fade_in("###replace"));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * scale_, 16.0f * scale_));
     const bool open = ImGui::BeginPopupModal((title + "###replace").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize);
@@ -2413,33 +2508,19 @@ void View::take_pick_key(const std::string& field, const std::string& name) {
     case Kind::cleared:
     case Kind::assigned: break;
     }
-    if (!session_.set_pick_keys(keys) || !change.swapped) return;
-    pick_note_ = name + " was on " + settings::pick_names[change.swapped->row] + ", which now has " +
-                (settings::no_key(change.given) ? std::string("no key") : change.given);
+    if (change.swapped) {
+        pick_note_ = name + " is assigned to " + settings::pick_names[change.swapped->row];
+        offer_ = Offer{name, field, pick_field(change.swapped->row, change.swapped->which)};
+        return;
+    }
+    session_.set_pick_keys(keys);
 }
 
 void View::key_table() {
     const SettingsFile& file = session_.settings();
     const bool modern = file.shown(*find_option("disruptor.modern_controls")) == 1;
-    const bool weapons = file.shown(*find_option("disruptor.number_keys")) == 1;
     const bool editable = session_.editable();
-    if (!weapons && listening_.starts_with(kPickField)) listening_.clear();
-    if (offer_ && !offer_holds()) {
-        offer_.reset();
-        key_note_.clear();
-        pick_note_.clear();
-    }
-    // The game may change the keys while it runs: they are read again once the page can be edited.
-    if (!editable) {
-        listening_.clear();
-        keys_read_ = false;
-    }
-    if (!keys_read_) {
-        session_.load_keys();
-        keys_read_ = true;
-    }
     const KeyBindings played = played_keys();
-    group_heading("Keys", false);
     ImGui::BeginDisabled(!editable);
     const auto actions = key_actions();
     float label_width = 0.0f;
@@ -2515,7 +2596,7 @@ void View::key_table() {
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(key_note_good_ ? kGreen : kAmber));
         wrapped(key_note_);
         ImGui::PopStyleColor();
-        if (offer_ && !offer_->target.starts_with(kPickField) && link("Take it")) take_offer();
+        if (offer_ && !offer_->target.starts_with(kPickField)) offer_actions();
         ImGui::PopFont();
     }
     ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
@@ -2525,8 +2606,6 @@ void View::key_table() {
     if (button(icon::rotate_ccw, "Default keys")) ask_to_replace(Replacing::keys);
     ImGui::EndDisabled();
     if (default_keys) tooltip("These are the scheme's own keys already");
-    ImGui::SameLine(0.0f, 24.0f * scale_);
-    profiles();
     ImGui::EndDisabled();
     ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
 }
@@ -2541,13 +2620,10 @@ void View::key_help() {
     const float width = ImGui::GetContentRegionAvail().x;
     std::string fixed = "Fixed keys: ";
     for (const FixedKey& key : fixed_keys()) fixed += std::string(fixed.ends_with(": ") ? "" : ", ") + key.keys;
-    const char* arrows = weapons ? "Arrows: Up and Down also walk\n  Only while no action, weapon or power has them\n"
-                                 : "Arrows: Up and Down also walk\n  Only while no action has them\n";
-    hint_lines(std::string(modern ? arrows : "") +
-                   "Change a key: Click it, then press the new one\n  Escape cancels\n  Delete takes the key away\n"
-                   "A mouse button: Click a second key, then click it with that button\n" +
-                   fixed + "\n  [Help](#controls) says what each does",
-               width);
+    std::string info = "Change a key: Click it and press a new one\nEscape: Cancel\nDelete: Remove the key\n"
+                       "Mouse: Use the second column\n" + fixed;
+    if (modern) info += weapons ? "\nUnbound arrows also move unless assigned to a shortcut" : "\nUnbound arrows also move";
+    setting_info("key-help", "Choose a slot and press a key", info, width, session_.editable(), nullptr);
     ImGui::PopFont();
     ImGui::EndDisabled();
 }
@@ -2558,27 +2634,32 @@ void View::pad_status() {
         pads_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     }
     std::string names;
-    int count = 0;
-    if (pads_) {
-        SDL_JoystickID* pads = SDL_GetGamepads(&count);
-        for (int index = 0; pads && index < count; ++index) {
-            const char* name = SDL_GetGamepadNameForID(pads[index]);
-            names += std::string(index ? ", " : "") + (name ? name : "Gamepad");
+    if (pads_dirty_) {
+        pads_dirty_ = false;
+        pad_count_ = 0;
+        pad_family_ = settings::PadFamily::xbox;
+        if (pads_) {
+            SDL_JoystickID* pads = SDL_GetGamepads(&pad_count_);
+            for (int index = 0; pads && index < pad_count_; ++index) {
+                const char* name = SDL_GetGamepadNameForID(pads[index]);
+                names += std::string(index ? ", " : "") + (name ? name : "Gamepad");
+                if (!index || pads[index] == pad_in_use_.id())
+                    pad_family_ = settings::family_of(SDL_GetGamepadTypeForID(pads[index]));
+            }
+            SDL_free(pads);
         }
-        SDL_free(pads);
+        if (pretend_pad_ && !pad_count_) {
+            pad_count_ = 1;
+            names = "Virtual gamepad";
+        }
+        pad_names_ = std::move(names);
     }
-    if (pretend_pad_ && count == 0) {
-        count = 1;
-        names = "Virtual gamepad";
-    }
+    const int count = pad_count_;
     std::string device = session_.settings().player_device();
     for (char& letter : device) letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
     const bool beside = device.empty() || device == "keyboard+gamepad";
-    std::string status = count ? "Connected: " + names : std::string("No gamepad connected");
-    if (beside) status += count > 1 ? "\nThe first plays beside the keyboard and mouse"
-                                    : count ? "\nIt plays beside the keyboard and mouse"
-                                            : "\nOne plugged in plays beside the keyboard and mouse";
-    else status += "\nsettings.toml gives Player 1 the device \"" + session_.settings().player_device() + "\"";
+    std::string status = count ? "Connected: " + pad_names_ : std::string("No gamepad connected");
+    if (!beside) status += "\nsettings.toml gives Player 1 the device \"" + session_.settings().player_device() + "\"";
     ImGui::Dummy(ImVec2(0.0f, 2.0f * scale_));
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(count && beside ? kGreen : kMuted));
     wrapped(status);
@@ -2595,13 +2676,7 @@ void View::pad_buttons() {
         session_.pads().load();
         pad_map_read_ = true;
     }
-    int count = 0;
-    pad_family_ = settings::PadFamily::xbox;
-    if (pads_) {
-        SDL_free(SDL_GetGamepads(&count));
-        pad_family_ = settings::family_shown(pad_in_use_);
-    }
-    if (pretend_pad_ && count == 0) count = 1;
+    int count = pad_count_;
     if (count == 0) stop_pad_capture();
     const auto& actions = settings::pad_actions;
     float label_width = 0.0f;
@@ -2651,6 +2726,7 @@ void View::pad_buttons() {
                                 SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) < kTriggerReleased};
                     }
                     pad_note_.clear();
+                    pad_offer_.reset();
                 }
                 if (waiting) ImGui::PopStyleColor();
                 hand_when_hovered();
@@ -2666,6 +2742,7 @@ void View::pad_buttons() {
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(kAmber));
         wrapped(pad_note_);
         ImGui::PopStyleColor();
+        if (pad_offer_) offer_actions();
     }
     ImGui::Dummy(ImVec2(0.0f, 2.0f * scale_));
     const float width = ImGui::GetContentRegionAvail().x;
@@ -2735,16 +2812,15 @@ void View::finish_pad(const std::string& source) {
     stop_pad_capture();
     if (field.empty() || !session_.editable()) return;
     PadBindings& pads = session_.pads();
-    const std::string previous = pads.source(field);
-    const auto swapped = pads.assign(field, source);
     pad_note_.clear();
-    if (!session_.save_pads() || !swapped) return;
-    const auto action_of = [](std::string_view of) {
-        for (const settings::PadAction& action : settings::pad_actions)
-            if (of == action.field) return std::string(action.action);
-        return std::string(of);
-    };
-    pad_note_ = pad_name(source) + " was on " + action_of(*swapped) + ", which now has " + pad_name(previous);
+    for (const auto& action : settings::pad_actions) {
+        if (field == action.field || pads.source(action.field) != source) continue;
+        pad_note_ = pad_name(source) + " is assigned to " + action.action;
+        pad_offer_ = Offer{source, field, action.field};
+        return;
+    }
+    pads.assign(field, source);
+    session_.save_pads();
 }
 
 const View::Hint& View::hint_for(std::string_view text) {
@@ -2873,12 +2949,15 @@ void View::take_key(const char* name) {
             return;
         }
     }
-    const auto swapped = keys.assign(field, which, name);
+    const auto owner = keys.holder(name);
+    if (owner && (owner->field != field || owner->which != which)) {
+        key_note_ = std::string(name) + " is assigned to " + field_label(owner->field);
+        offer_ = Offer{name, listened, slot_name(*owner)};
+        return;
+    }
+    keys.assign(field, which, name);
     key_note_.clear();
-    if (!session_.save_keys() || !swapped) return;
-    const std::string given = keys.key(swapped->field, swapped->which);
-    key_note_ = std::string(name) + " was on " + field_label(swapped->field) + ", which now has " +
-                (settings::no_key(given) ? std::string("no key") : given);
+    session_.save_keys();
 }
 
 float View::eased(unsigned id, float target, float seconds) {
@@ -2994,7 +3073,9 @@ void View::rows() {
     const bool tabbed = page_ == static_cast<int>(Page::controls);
     const ImRect card = ImGui::GetCurrentWindow()->InnerClipRect;
     row_places_.clear();
-    // Every slider of a page as long as the others: the value beside it takes the widest value of them all.
+    // Align values at the right edge, including the widest label.
+    const float spacing = tabbed ? 7.0f : 8.0f;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, spacing * scale_));
     value_width_ = 0.0f;
     for (const auto& placement : layout()) {
         const Option& option = *find_option(placement.key);
@@ -3002,7 +3083,7 @@ void View::rows() {
         for (const int sample : {option.lowest, file.highest(option)})
             value_width_ = std::max(value_width_, ImGui::CalcTextSize(text_of(value_text(option, sample)).c_str()).x);
     }
-    int tab = static_cast<int>(ControlsTab::keys);
+    int tab = static_cast<int>(ControlsTab::gameplay);
     bool first = true;
     for (const auto& placement : layout()) {
         const Option& option = *find_option(placement.key);
@@ -3013,35 +3094,30 @@ void View::rows() {
         if (tabbed && placement.group) tab = static_cast<int>(controls_tab_of(placement.key));
         if (tabbed && tab != controls_tab_) continue;
         ImGui::PushID(option.key);
-        // Rows 22 px apart with a line between them, a child row 20 px under the row it needs.
         if (placement.group) {
-            group_heading(placement.group, first);
-            if (std::string_view(placement.group) == "Gamepad") pad_status();
+            if (!tabbed) group_heading(placement.group, first);
+            if (std::string_view(placement.group) == "Controller") pad_status();
         } else if (!first && placement.depth == 0) {
             const ImVec2 at = ImGui::GetCursorScreenPos();
             ImGui::GetWindowDrawList()->AddLineH(at.x, at.x + ImGui::GetContentRegionAvail().x, at.y, colour(kBorder));
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * scale_));
-        } else if (placement.depth > 0) {
-            ImGui::Dummy(ImVec2(0.0f, 2.0f * scale_));
+            ImGui::Dummy(ImVec2(0.0f, 1.0f * scale_));
         }
         first = false;
         const ImVec2 start = ImGui::GetCursorScreenPos();
         const float width = std::min(ImGui::GetContentRegionAvail().x, kRowWidth * scale_);
         if (std::string_view(option.key) == "disruptor.hd_movies") movie_pack_row(option);
         else setting_row(option, control, placement.depth);
-        if (std::string_view(option.key) == "disruptor.psionic_keys_use" && file.shown(*find_option("disruptor.number_keys")) == 1)
-            pick_section();
         if (std::string_view(option.key) == "disruptor.achievements_sound") unlock_sound_row();
         if (std::string_view(option.key) == "disruptor.impact_opacity") crosshair_preview();
-        ImRect row(start.x, start.y - 4.0f * scale_, start.x + width, ImGui::GetCursorScreenPos().y);
+        ImRect row(start.x, start.y - 2.0f * scale_, start.x + width, ImGui::GetCursorScreenPos().y);
         if (row.Overlaps(card)) {
             const bool whole = card.Contains(row);
             row.ClipWith(card);
             row_places_.push_back({option.key, row.Min.x, row.Min.y, row.Max.x, row.Max.y, whole});
         }
         ImGui::PopID();
-        if (std::string_view(option.key) == "disruptor.modern_controls") key_table();
     }
+    ImGui::PopStyleVar();
 }
 
 void View::setting_info(const char* id, const char* title, std::string_view hint, float available_width, bool enabled,
@@ -3051,7 +3127,16 @@ void View::setting_info(const char* id, const char* title, std::string_view hint
     const bool was_open = ImGui::IsPopupOpen("info");
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * scale_, 4.0f * scale_));
     ImGui::BeginDisabled(!enabled);
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::max(1.0f, available_width - 34.0f * scale_));
+    const bool unfinished = std::string_view(id) == "disruptor.selection_wheels";
+    constexpr const char* badge = "UNFINISHED";
+    ImVec2 badge_text{};
+    if (unfinished) {
+        ImGui::PushFont(bold_, 13.0f);
+        badge_text = ImGui::CalcTextSize(badge);
+        ImGui::PopFont();
+    }
+    const float badge_space = unfinished ? badge_text.x + 20.0f * scale_ : 0.0f;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::max(1.0f, available_width - 34.0f * scale_ - badge_space));
     ImGui::PushFont(bold_, kFontSize * 1.125f);
     ImGui::AlignTextToFramePadding();
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(0xffffff));
@@ -3059,6 +3144,19 @@ void View::setting_info(const char* id, const char* title, std::string_view hint
     ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::PopTextWrapPos();
+    if (unfinished) {
+        ImGui::SameLine(0.0f, 8.0f * scale_);
+        ImGui::PushFont(bold_, 13.0f);
+        const ImVec2 padding(6.0f * scale_, 3.0f * scale_);
+        const ImVec2 size = badge_text + padding + padding;
+        const ImVec2 top = ImGui::GetCursorScreenPos() + ImVec2(0, std::round((26.0f * scale_ - size.y) * 0.5f));
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(top, top + size, colour(kAmber, 0.14f), 4.0f * scale_);
+        draw->AddRect(top, top + size, colour(kAmber, 0.50f), 4.0f * scale_);
+        draw->AddText(top + padding, colour(0xffc35c), badge);
+        ImGui::Dummy(ImVec2(size.x, 26.0f * scale_));
+        ImGui::PopFont();
+    }
     ImGui::EndDisabled();
     ImGui::SameLine(0.0f, 8.0f * scale_);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f * scale_);
@@ -3436,21 +3534,36 @@ void View::setting_row(const Option& option, float control, int depth) {
     const bool on = session_.editable() && file.applies(option) &&
                     !(key == "disruptor.movie_filter" && session_.hd_movies_enabled());
     const bool described = option.hint && *option.hint;
-    const bool explained = (described || option.notice) && (page_ == static_cast<int>(Page::display) ||
-        key == "disruptor.multisampling" || key == "disruptor.texture_filtering" || key == "disruptor.facing_sprites");
     constexpr std::pair<std::string_view, const char*> summaries[] = {
         {"video.fullscreen", "Windowed or fullscreen"},
         {"video.vsync", "Synchronise with the display"},
         {"disruptor.resolution", "Window or display resolution"},
         {"video.aspect_ratio", "How much of the world you see"},
-        {"video.supersampling", "Render at a higher resolution"},
+        {"video.supersampling", "Higher scales sharpen the picture and use more GPU power"},
         {"disruptor.hud_scale", "Scale the HUD"},
         {"disruptor.dynamic_resolution", "Adjusts resolution under GPU load"},
-        {"disruptor.multisampling", "Smooths jagged edges"},
-        {"disruptor.texture_filtering", "Controls texture sharpness"},
-        {"disruptor.facing_sprites", "Turns sprites toward you"},
+        {"disruptor.multisampling", "Smooth jagged edges"},
+        {"disruptor.texture_filtering", "Choose how textures look up close and at a distance"},
+        {"disruptor.facing_sprites", "Turn sprites toward you"},
+        {"disruptor.modern_controls", "Classic keys or modern mouse and keyboard"},
+        {"disruptor.selection_wheels", "Hold a selection button to open a wheel"},
+        {"disruptor.number_keys", "Select weapons and powers directly"},
+        {"disruptor.psionic_keys_use", "Use a power as soon as you select it"},
+        {"disruptor.auto_aim", "Adjust shot height automatically"},
+        {"disruptor.separate_vertical_speed", "Off uses the same sensitivity for both axes"},
+        {"disruptor.impact_indicator", "Estimate where a shot will land"},
+        {"disruptor.stick_layout", "Choose which stick turns the view"},
+        {"disruptor.look_speed", "At 100%, full tilt turns as fast as the D-pad"},
+        {"disruptor.bass_cut", "Adjust low frequencies"},
+        {"disruptor.field_of_view", "Horizontal view at 4:3"},
+        {"disruptor.shot_lights", "Light from shots and blasts bounces off nearby surfaces"},
+        {"disruptor.dynamic_shadows", "Indoor and outdoor shadows"},
+        {"disruptor.enhanced_skyboxes", "Original or enhanced skies, applied on restart"},
+        {"disruptor.movie_filter", "Smooth reduces blockiness and grain in original movies"},
+        {"disruptor.movie_fill", "Crop movies to fill your screen"},
     };
     const auto summary = std::ranges::find(summaries, key, &std::pair<std::string_view, const char*>::first);
+    const std::string_view hint = described ? option.hint : "";
     const bool hanging = depth > 0;
     const float indent = 26.0f * static_cast<float>(depth) * scale_;
     // The control stands at the row's end, and a row stops at a reading width however wide the card is.
@@ -3467,11 +3580,25 @@ void View::setting_row(const Option& option, float control, int depth) {
         draw->AddLineH(at.x + 9.0f * scale_, at.x + 19.0f * scale_, at.y + middle, colour(kBorder), scale_);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
     }
+    const auto split = hint.find('\n');
+    std::string_view caption = summary != std::end(summaries) ? summary->second : hint.substr(0, split);
+    std::string_view details;
+    if (split != std::string_view::npos) {
+        details = hint;
+        if (summary == std::end(summaries)) {
+            ImGui::PushFont(nullptr, kSmallSize);
+            const bool fits = ImGui::CalcTextSize(caption.data(), caption.data() + caption.size()).x <= text_width;
+            ImGui::PopFont();
+            if (fits) details.remove_prefix(split + 1);
+            else caption = {};
+        }
+    }
+    const bool explained = !details.empty();
     ImGui::BeginDisabled(!on && !explained);
     ImGui::BeginGroup();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 3.0f * scale_));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + text_width);
-    if (explained) setting_info(option.key, option.label, described ? option.hint : "", text_width, on, option.notice);
+    if (explained) setting_info(option.key, option.label, details, text_width, on, option.notice);
     else {
         ImGui::PushFont(bold_, kFontSize * 1.125f);
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(0xffffff));
@@ -3483,8 +3610,8 @@ void View::setting_row(const Option& option, float control, int depth) {
     if (described && !explained) ImGui::Dummy(ImVec2(0.0f, 1.0f * scale_));
     ImGui::PushFont(nullptr, kSmallSize);
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(kHint));
-    if (explained && summary != std::end(summaries)) ImGui::TextUnformatted(summary->second);
-    if (described && !explained && !(key == "video.renderer" && option.notice)) hint_lines(option.hint, text_width);
+    if (!caption.empty() && !(key == "video.renderer" && option.notice))
+        ImGui::TextUnformatted(caption.data(), caption.data() + caption.size());
     if (option.notice && !explained) {
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(kAmber));
         ImGui::TextUnformatted(option.notice);
@@ -3553,7 +3680,7 @@ void View::setting_row(const Option& option, float control, int depth) {
         int position = held != held_.end() ? held->second : to_position(option, value, highest);
         const int low = to_position(option, option.lowest, highest);
         const int high = to_position(option, highest, highest);
-        const int shown = from_position(option, position, highest);
+        const int shown = held == held_.end() ? value : from_position(option, position, highest);
         // The value stands beside the track: on it the grab covered it. Ctrl+click typing still shows on the track.
         float value_width = value_width_;
         for (const int sample : {option.lowest, highest, shown})
@@ -3579,7 +3706,7 @@ void View::setting_row(const Option& option, float control, int depth) {
         } else if (!active) {
             held_.erase(&option);
         }
-        const std::string said = text_of(value_text(option, from_position(option, position, highest)));
+        const std::string said = text_of(value_text(option, moved ? from_position(option, position, highest) : shown));
         const ImVec2 after = ImGui::GetCursorPos();
         ImGui::SameLine(0.0f, gap + value_width - ImGui::CalcTextSize(said.c_str()).x);
         ImGui::AlignTextToFramePadding();

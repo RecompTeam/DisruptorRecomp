@@ -374,13 +374,14 @@ void placements() {
     std::vector<std::string_view> display;
     for (const auto& row : layout())
         if (row.page == Page::display && row_shown(row.key)) display.emplace_back(row.key);
-    require(display == std::vector<std::string_view>{"video.fullscreen", "video.vsync", "disruptor.resolution", "video.aspect_ratio",
-                                                     "video.supersampling", "disruptor.hud_scale", "disruptor.dynamic_resolution"},
-            "VSync follows Display mode and the HUD and dynamic resolution are the last display controls");
-    constexpr std::wstring_view pages[] = {L"Display", L"Enhancements", L"Controls", L"Movies", L"Audio",
-                                           L"Experimental", L"Troubleshooting", L"Achievements"};
+    require(display == std::vector<std::string_view>{"disruptor.frame_unlock", "video.frame_interpolation", "video.vsync",
+                                              "video.fullscreen", "disruptor.resolution", "video.aspect_ratio",
+                                              "video.supersampling", "disruptor.dynamic_resolution", "disruptor.field_of_view", "disruptor.camera_sway", "disruptor.hud_scale"},
+            "Display combines the output window, camera and HUD");
+    constexpr std::wstring_view pages[] = {L"Display", L"Graphics", L"Audio", L"Controls", L"Keybindings",
+                                          L"System", L"Movies", L"Troubleshooting", L"Achievements"};
     require(std::ranges::equal(page_labels(), pages, {}, [](const wchar_t* label) { return std::wstring_view(label); }),
-            "Movies sits between Controls and Audio in the launcher");
+            "The shared PC categories precede the launcher utilities");
     for (const auto& row : layout())
         require((std::string_view(row.key) == "disruptor.detailed_logging") == (row.page == Page::troubleshooting),
                 "the Troubleshooting page holds the detailed log's switch and nothing else");
@@ -410,44 +411,42 @@ void placements() {
     };
     const std::size_t aim_row = at("disruptor.mouse_aim");
     const std::size_t vertical_row = at("disruptor.vertical_look");
-    require(rows[aim_row].group && std::string_view(rows[aim_row].group) == "Mouse look" && rows[vertical_row].depth == 0 &&
+    require(rows[aim_row].group && std::string_view(rows[aim_row].group) == "Mouse" && rows[vertical_row].depth == 0 &&
                 !rows[vertical_row].group,
             "Mouse turning and Vertical mouse look share the Mouse look group");
     const std::pair<std::string_view, int> mouse_look[] = {
         {"disruptor.mouse_aim", 0}, {"disruptor.high_precision_camera", 1}, {"disruptor.invert_horizontal", 1},
         {"disruptor.horizontal_sensitivity", 1}, {"disruptor.vertical_look", 0}, {"disruptor.invert_vertical", 1},
-        {"disruptor.separate_vertical_speed", 1}, {"disruptor.vertical_sensitivity", 1}, {"disruptor.hide_mouse_cursor", 0}, {"disruptor.auto_aim", 0},
+        {"disruptor.separate_vertical_speed", 1}, {"disruptor.vertical_sensitivity", 1}, {"disruptor.hide_mouse_cursor", 0},
+        {"disruptor.stick_layout", 0}, {"disruptor.look_speed", 1},
+        {"disruptor.look_deadzone", 1}, {"disruptor.invert_look", 1}, {"controller.deadzone", 0},
+        {"disruptor.analog_movement", 0}, {"disruptor.vibration", 0}, {"disruptor.auto_aim", 0},
         {"disruptor.crosshair", 0}, {"disruptor.crosshair_shape", 1}, {"disruptor.crosshair_size", 1},
         {"disruptor.crosshair_colour", 1}, {"disruptor.crosshair_opacity", 1}, {"disruptor.impact_indicator", 1},
-        {"disruptor.impact_size", 2}, {"disruptor.impact_colour", 2}, {"disruptor.impact_opacity", 2},
-        {"disruptor.mouse_wheel_switching", 0}};
+        {"disruptor.impact_size", 2}, {"disruptor.impact_colour", 2}, {"disruptor.impact_opacity", 2}};
     for (std::size_t index = 0; index < std::size(mouse_look); ++index)
         require(aim_row + index < rows.size() && rows[aim_row + index].key == mouse_look[index].first &&
                     rows[aim_row + index].depth == mouse_look[index].second,
                 "the Mouse rows stand in the agreed order and depths, the crosshair's style under Crosshair");
     require(rows[at("disruptor.auto_aim")].group && std::string_view(rows[at("disruptor.auto_aim")].group) == "Aiming" &&
-                rows[at("disruptor.mouse_wheel_switching")].group &&
-                std::string_view(rows[at("disruptor.mouse_wheel_switching")].group) == "Weapons and psionics",
-            "Aiming and weapon switching have their own section headings");
+                !rows[at("disruptor.mouse_wheel_switching")].group,
+            "Aiming is independent of the mouse section");
     require(aim_row + std::size(mouse_look) < rows.size() && rows[aim_row + std::size(mouse_look)].depth == 0,
             "and no other row hangs at their end");
-    std::vector<std::string_view> enhancements, movies, experimental;
+    std::vector<std::string_view> movies, graphics;
     for (const auto& row : rows) {
-        if (row.page == Page::enhancements) enhancements.emplace_back(row.key);
         if (row.page == Page::movies) movies.emplace_back(row.key);
-        if (row.page == Page::experimental && row_shown(row.key)) experimental.emplace_back(row.key);
+        if (row.page == Page::graphics && row_shown(row.key)) graphics.emplace_back(row.key);
     }
-    require(enhancements.size() >= 2 && enhancements[0] == "disruptor.frame_unlock" &&
-                enhancements[1] == "video.frame_interpolation" && !row_shown("video.frame_interpolation_fps"),
-            "Enhancements opens with 60 FPS gameplay and one In-between frames control");
-    require(at("disruptor.camera_sway") == at("disruptor.draw_distance") + 1,
-            "Camera sway follows Draw distance");
+    require(!row_shown("video.frame_interpolation_fps"), "Display has a combined interpolation control");
+    require(at("disruptor.camera_sway") == at("disruptor.field_of_view") + 1,
+            "Camera sway follows field of view");
     require(movies == std::vector<std::string_view>{"disruptor.movie_filter", "disruptor.movie_fill", "disruptor.hd_movies"},
             "Movies holds the filter, screen filling and optional HD pack controls");
-    std::vector<std::string_view> expected_experimental{"disruptor.field_of_view", "disruptor.shot_lights",
-                                                        "disruptor.dynamic_shadows", "disruptor.selection_wheels"};
-    expected_experimental.insert(expected_experimental.begin(), "video.renderer");
-    require(experimental == expected_experimental, "Experimental offers the compiled renderer before game controls");
+    require(graphics == std::vector<std::string_view>{"disruptor.multisampling",
+            "disruptor.texture_filtering", "disruptor.draw_distance", "disruptor.enhanced_skyboxes", "disruptor.facing_sprites",
+            "disruptor.ambient_occlusion", "disruptor.occlusion_reach", "disruptor.occlusion_strength",
+            "disruptor.dynamic_shadows", "disruptor.shot_lights", "video.renderer"}, "Graphics includes lighting and renderer");
 }
 
 void absent(const fs::path& folder) {
@@ -690,10 +689,10 @@ void reset_to_new(const fs::path& folder) {
                 settings.shown(option("video.aspect_ratio")) == option("video.aspect_ratio").initial &&
                 settings.shown(option("audio.master_volume")) == 30 && settings.shown(option("disruptor.facing_sprites")) == 1,
             "a reset of one page leaves the other pages as they were");
-    require(has(file, "music_volume = 7") && has(file, "sound_volume = 0") && has(file, "camera_sway = 0") &&
+    require(has(file, "music_volume = 7") && has(file, "sound_volume = 0") && has(file, "camera_sway = 1") &&
                 settings.shown(option("disruptor.music_volume")) == 7 && settings.shown(option("disruptor.sound_volume")) == 0 &&
-                settings.shown(sway) == 2,
-            "the original audio levels and the Off sway mode survive a different page's reset");
+                settings.shown(sway) == sway.initial,
+            "Display resets camera sway without changing the original audio levels");
     const Option& movie_filter = option("disruptor.movie_filter");
     const Option& movie_fill = option("disruptor.movie_fill");
     const Option& hd_movies = option("disruptor.hd_movies");
@@ -701,7 +700,7 @@ void reset_to_new(const fs::path& folder) {
                 settings.shown(movie_filter) == 0 && settings.shown(hd_movies) == 1 && settings.reset(Page::movies) &&
                 settings.shown(movie_filter) == movie_filter.initial && settings.shown(movie_fill) == movie_fill.initial &&
                 settings.shown(hd_movies) == 0 &&
-                settings.shown(sway) == 2 && settings.shown(option("audio.master_volume")) == 30,
+                settings.shown(sway) == sway.initial && settings.shown(option("audio.master_volume")) == 30,
             "resetting Movies restores the playback defaults and preserves camera sway and audio");
     for (const auto& row : layout())
         require(settings.reset(row.page), "every page can be reset");
@@ -716,11 +715,12 @@ void reset_to_new(const fs::path& folder) {
                 "air_light = true\nair_haze = 66\nsun_turn = 24\nsun_raise = -12\nsun_lighting = true\n");
     require(settings.load() && settings.shown(option("disruptor.field_of_view")) == 103 &&
                 settings.shown(option("disruptor.dynamic_shadows")) == 1 && settings.shown(option("disruptor.shot_lights")) == 1 &&
-                settings.reset(Page::experimental) && settings.shown(option("disruptor.field_of_view")) == 90 &&
-                !settings.shown(option("disruptor.dynamic_shadows")) && !settings.shown(option("disruptor.shot_lights")) &&
+                settings.reset(Page::display) && settings.shown(option("disruptor.field_of_view")) == 90 &&
+                settings.shown(option("disruptor.shot_lights")) && settings.reset(Page::graphics) &&
+                settings.shown(option("disruptor.dynamic_shadows")) && settings.shown(option("disruptor.shot_lights")) &&
                 has(file, "sun_lighting = true") && has(file, "air_light = true") &&
                 has(file, "air_haze = 66") && has(file, "sun_turn = 24") && has(file, "sun_raise = -12"),
-            "resetting Experimental switches off the displayed effects and preserves hidden replay settings");
+            "resetting Graphics enables the displayed effects and preserves hidden replay settings");
     fs::remove(file);
 }
 
@@ -834,9 +834,9 @@ void rates(const fs::path& folder) {
     require(!settings.set_interpolation_rate(29) && !settings.set_interpolation_rate(321) &&
                 !settings.set_interpolation_rate(1000) && !settings.set(rate, 1000) && read(file) == before,
             "invalid targets do not write either field");
-    require(settings.reset(Page::enhancements) && settings.interpolation_rate() == 60 && has(file, "frame_interpolation = true") &&
+    require(settings.reset(Page::display) && settings.interpolation_rate() == 60 && has(file, "frame_interpolation = true") &&
                 has(file, "frame_interpolation_fps = 60"),
-            "resetting Enhancements resets the hidden rate together with the merged control");
+            "resetting Display resets the hidden rate together with the merged control");
     fs::remove(file);
 }
 
@@ -947,8 +947,15 @@ void defaults_filled(const fs::path& folder) {
             "the second marker has separate defaults while remaining disabled");
     require(filled.has_camera_projection && filled.camera_projection == PSXRecompV4::kDisruptorCameraProjectionDefault,
             "the new camera starts with the fitted Panini projection");
-    require(!filled.probe_lighting && !filled.dynamic_shadows && !filled.shot_lights && !filled.sun_lighting && !filled.air_light,
-            "experimental lighting starts disabled");
+    require(filled.probe_lighting && filled.dynamic_shadows && filled.shot_lights && filled.sun_lighting && !filled.air_light,
+            "player lighting starts on without the retired air light");
+    require(!old_replay.dynamic_shadows && !old_replay.shot_lights && !old_replay.probe_lighting && !old_replay.sun_lighting,
+            "older recordings without lighting settings keep their original result");
+    auto manual = empty;
+    manual.has_dynamic_shadows = manual.has_shot_lights = true;
+    manual.dynamic_shadows = manual.shot_lights = false;
+    const auto manual_lights = disruptor::settings::with_defaults(manual);
+    require(!manual_lights.dynamic_shadows && !manual_lights.shot_lights, "explicit lighting settings take priority over defaults");
     require(filled.probe_strength == 100 && filled.shadow_strength == 180 && filled.shadow_fill == 50 &&
                 filled.shadow_underneath == 100 && filled.shot_light_strength == 100,
             "the lighting controls have the defaults for first use");
@@ -1123,28 +1130,31 @@ void runtime_defaults() {
 } // namespace
 
 void controls_tabs() {
-    constexpr std::string_view tabs[] = {"Mouse", "Gamepad", "Keybindings"};
+    constexpr std::string_view tabs[] = {"Gameplay", "Mouse", "Controller", "Aiming"};
     require(std::ranges::equal(kControlsTabs, tabs, {}, [](const char* label) { return std::string_view(label); }),
-            "the Controls tabs go Mouse, Gamepad, Keybindings");
+            "the Controls tabs cover gameplay, input devices and aiming");
     require(controls_tab_of("disruptor.mouse_aim") == ControlsTab::mouse &&
-                controls_tab_of("disruptor.auto_aim") == ControlsTab::mouse &&
-                controls_tab_of("disruptor.mouse_wheel_switching") == ControlsTab::mouse &&
+                controls_tab_of("disruptor.auto_aim") == ControlsTab::aiming &&
+                controls_tab_of("disruptor.mouse_wheel_switching") == ControlsTab::gameplay &&
                 controls_tab_of("disruptor.stick_layout") == ControlsTab::gamepad &&
-                controls_tab_of("disruptor.number_keys") == ControlsTab::keys && controls_tab_of("disruptor.modern_controls") == ControlsTab::keys,
-            "Mouse has its own three sections and the keyboard's weapon and psionic section stays in Keybindings");
+                controls_tab_of("disruptor.number_keys") == ControlsTab::gameplay && controls_tab_of("disruptor.modern_controls") == ControlsTab::gameplay,
+            "each group belongs to the right tab");
+    constexpr std::string_view binding_tabs[] = {"Keyboard & Mouse", "Controller", "Quick Select"};
+    require(std::ranges::equal(kBindingTabs, binding_tabs), "Profiles opens separately from the three binding tabs");
     std::set<ControlsTab> shown;
     std::vector<std::string_view> bindings;
-    ControlsTab tab = ControlsTab::keys;
+    ControlsTab tab = ControlsTab::gameplay;
     for (const auto& row : layout()) {
         if (row.page != Page::controls) continue;
         if (row.group) tab = controls_tab_of(row.key);
         shown.insert(tab);
-        if (tab == ControlsTab::keys) bindings.emplace_back(row.key);
+        if (tab == ControlsTab::gameplay) bindings.emplace_back(row.key);
     }
     require(shown.size() == std::size(kControlsTabs), "every tab of the Controls page holds rows");
     require(bindings == std::vector<std::string_view>{"disruptor.modern_controls", "disruptor.auto_switch_weapons",
-                                                      "disruptor.number_keys", "disruptor.psionic_keys_use"},
-            "Keybindings groups pickup behaviour and direct selection after the scheme");
+                                                      "disruptor.mouse_wheel_switching", "disruptor.number_keys",
+                                                      "disruptor.psionic_keys_use", "disruptor.selection_wheels"},
+            "Gameplay groups the scheme and weapon behaviour");
 }
 
 int main() {

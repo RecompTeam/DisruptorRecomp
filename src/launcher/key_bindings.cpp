@@ -42,8 +42,10 @@ bool same_key(std::string_view one, std::string_view other) {
 } // namespace
 
 constexpr FixedKey fixed[] = {
-    {"Escape", "frees the mouse, closes the settings, skips logos and movies"},
-    {"Backquote (`)", "opens the settings"},
+    {"Escape", "pauses the game, goes back in menus, skips logos and movies"},
+#if DISRUPTOR_DEV_TOOLS
+    {"Backquote (`)", "opens the developer menu"},
+#endif
     {"B", "fast-forwards while held"},
     {"F1 to F11", "load a save state\nWith Shift they save one"},
     {"F12", "loads the newest replay capsule\nCtrl+F12 records one"},

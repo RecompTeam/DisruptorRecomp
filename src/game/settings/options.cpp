@@ -245,29 +245,29 @@ constexpr Option option_list[] = {
            renderers, saved<&Settings::has_renderer>, read<&Settings::renderer>,
            write<&Settings::has_renderer, &Settings::renderer>, {}, renderers_offered,
            renderers_offered == 3 ? nullptr : "Vulkan is unavailable in this version"),
-    choice("video.fullscreen", "Display mode", 0,
+    choice("video.fullscreen", "Display Mode", 0,
            "Windowed: a resizable game window\n"
            "Borderless fullscreen: fills the desktop without borders\n"
            "Exclusive fullscreen: uses a dedicated display mode\n"
            "Shortcut: Alt+Enter toggles fullscreen", display_modes,
            saved<&Settings::has_fullscreen>, read<&Settings::fullscreen>,
            write<&Settings::has_fullscreen, &Settings::fullscreen>),
-    choice("video.aspect_ratio", "Aspect ratio", 0,
+    choice("video.aspect_ratio", "Aspect Ratio", 0,
            "4:3: the original picture\nWidescreen: more of the world at the sides", aspects,
            aspect_saved, aspect, set_aspect),
-    choice("video.supersampling", "Internal resolution scale", 3,
-           "Sharpness: higher scales sharpen the picture\nCost: double the scale, four times the pixels", scales,
+    choice("video.supersampling", "Resolution Scale", 3,
+           "Sharpness: higher scales sharpen the picture\nCost: double the scale, four times the pixels\nRecommended: Start at 4x. Try 8x if frame rate stays steady", scales,
            saved<&Settings::has_supersampling>, scale, set_scale),
     toggle<&Settings::has_dynamic_resolution, &Settings::dynamic_resolution>(
-        "disruptor.dynamic_resolution", "Dynamic resolution", 0,
+        "disruptor.dynamic_resolution", "Dynamic Resolution", 0,
         "Under load: lowers rendering resolution\nRecovery: returns to the selected scale\n"
-        "Best for: weaker or integrated graphics"),
+        "Recommended: Only for integrated or low-end GPUs"),
     choice("disruptor.resolution", "Resolution", 0,
            "Windowed: selects the window size\nExclusive fullscreen: selects a supported display mode\n"
            "Borderless fullscreen: uses the desktop resolution",
            disruptor::resolution::kChoices, saved<&Settings::has_resolution>, resolution, set_resolution),
     toggle<&Settings::has_render_thread, &Settings::render_thread>(
-        "disruptor.render_thread", "Render thread", 1,
+        "disruptor.render_thread", "Render Thread", 1,
         "Can make the game smoother on slower processors and integrated graphics\n"
         "Sends the drawing to the graphics card from a thread of its own"),
     choice("video.vsync", "VSync", 2,
@@ -275,81 +275,81 @@ constexpr Option option_list[] = {
            "Immediate: does not wait\n"
            "Adaptive: syncs while the game keeps up",
            vsyncs, saved<&Settings::has_vsync>, vsync, set_vsync),
-    slider("disruptor.hud_scale", "HUD size", 100,
+    slider("disruptor.hud_scale", "HUD Scale", 50,
            "Health and ammo: shrink toward the screen edges\nWeapon: keeps its size\n"
-           "Small HUD text: bolder, with a dark outline\nAvailability: widescreen only", 50, 100, Unit::percent,
+           "Small HUD text: bolder, with a dark outline\nAvailability: widescreen only\nRecommended: 50%", 50, 100, Unit::percent,
            saved<&Settings::has_hud_scale>, read<&Settings::hud_scale>,
            write<&Settings::has_hud_scale, &Settings::hud_scale>),
 
     toggle<&Settings::has_geometry_correction, &Settings::geometry_correction>(
-        "disruptor.geometry_correction", "Exact-provenance geometry", 1,
+        "disruptor.geometry_correction", "Exact-provenance Geometry", 1,
         "Steadies the PlayStation's wobbling edges"),
     toggle<&Settings::has_perspective_textures, &Settings::perspective_textures>(
-        "disruptor.perspective_textures", "Perspective-correct world textures", 1,
+        "disruptor.perspective_textures", "Perspective-correct World Textures", 1,
         "Draws wall and floor textures in true perspective\n"
         "The PlayStation's own way bends them near the viewer", needs_geometry),
     toggle<&Settings::has_gap_filling, &Settings::gap_filling>(
-        "disruptor.gap_filling", "Gap filling", 1,
+        "disruptor.gap_filling", "Gap Filling", 1,
         "Closes hairline gaps between polygons", needs_geometry),
     toggle<&Settings::has_depth_sorted_world, &Settings::depth_sorted_world>(
-        "disruptor.depth_sorted_world", "Depth-sorted world", 1,
+        "disruptor.depth_sorted_world", "Depth-sorted World", 1,
         "Keeps nearer world surfaces in front of farther ones", needs_geometry),
-    choice("disruptor.enhanced_skyboxes", "Skyboxes", 1,
+    choice("disruptor.enhanced_skyboxes", "Sky Quality", 1,
            "Original disc skies or enhanced skies",
            skyboxes, saved<&Settings::has_enhanced_skyboxes>, read<&Settings::enhanced_skyboxes>,
            write<&Settings::has_enhanced_skyboxes, &Settings::enhanced_skyboxes>),
     toggle<&Settings::has_facing_sprites, &Settings::facing_sprites>(
-        "disruptor.facing_sprites", "Sprites face the camera", 0,
+        "disruptor.facing_sprites", "Face Sprites Toward Camera", 0,
         "Facing: enemies, pickups and shots turn toward you\n"
         "Close up: less rotation, none at your feet\n"
         "Screen edges: sprites widen like walls", needs_geometry),
-    choice("disruptor.camera_sway", "Camera sway", PSXRecompV4::kDisruptorSwayLight,
+    choice("disruptor.camera_sway", "Camera Sway", PSXRecompV4::kDisruptorSwayLight,
            "How much the view moves while walking",
            sway_modes, saved<&Settings::has_camera_sway>, sway_choice, set_sway_choice),
     toggle<&Settings::has_smooth_fade, &Settings::smooth_fade>(
-        "disruptor.smooth_fade", "Smooth distance fade", 1,
+        "disruptor.smooth_fade", "Smooth Distance Fade", 1,
         "Fades walls and floors evenly into the distance\n"
         "The world's far edge dissolves instead of appearing in squares", needs_geometry),
-    choice("disruptor.movie_filter", "Movie filter", 1,
+    choice("disruptor.movie_filter", "Movie Filter", 1,
            "Smooth takes away the movies' square blocks and grain",
            movie_filters, saved<&Settings::has_movie_filter>, read<&Settings::movie_filter>,
            write<&Settings::has_movie_filter, &Settings::movie_filter>),
     toggle<&Settings::has_movie_fill, &Settings::movie_fill>(
-        "disruptor.movie_fill", "Fill the screen", 1,
+        "disruptor.movie_fill", "Fill Screen", 1,
         "Scale movies to fill the window while keeping their proportions\nEdges may be cropped"),
     toggle<&Settings::has_hd_movies, &Settings::hd_movies>(
-        "disruptor.hd_movies", "HD movies", 0,
+        "disruptor.hd_movies", "HD Movies", 0,
         "Use the optional high-resolution movie pack"),
     toggle<&Settings::has_ambient_occlusion, &Settings::ambient_occlusion>(
-        "disruptor.ambient_occlusion", "Ambient occlusion", 1,
+        "disruptor.ambient_occlusion", "Ambient Occlusion", 1,
         "Shades corners and the floor under things", needs_geometry),
-    slider("disruptor.occlusion_reach", "Occlusion reach", 100,
+    slider("disruptor.occlusion_reach", "AO Radius", 100,
            "How far the shade spreads from corners and objects", 50, 160, Unit::none,
            saved<&Settings::has_occlusion_reach>, read<&Settings::occlusion_reach>,
            write<&Settings::has_occlusion_reach, &Settings::occlusion_reach>, needs_occlusion),
-    slider("disruptor.occlusion_strength", "Occlusion strength", 100,
+    slider("disruptor.occlusion_strength", "AO Strength", 100,
            "", 0, 100, Unit::percent,
            saved<&Settings::has_occlusion_strength>, read<&Settings::occlusion_strength>,
            write<&Settings::has_occlusion_strength, &Settings::occlusion_strength>, needs_occlusion),
     toggle<&Settings::has_frame_unlock, &Settings::frame_unlock>(
-        "disruptor.frame_unlock", "60 FPS gameplay", 1,
+        "disruptor.frame_unlock", "60 FPS Gameplay", 1,
         "Up to 60 frames a second instead of the original rate"),
     toggle<&Settings::has_frame_interpolation, &Settings::frame_interpolation>(
-        "video.frame_interpolation", "In-between frames", 1,
+        "video.frame_interpolation", "Frame Interpolation", 1,
         "Smoother motion between game frames", needs_geometry),
-    slider("video.frame_interpolation_fps", "In-between frame rate", 60,
+    slider("video.frame_interpolation_fps", "Target Frame Rate", 60,
            "Pictures shown per second while in-between frames are on",
            kDisruptorPresentRateLowest, kDisruptorPresentRateHighest, Unit::frames,
            saved<&Settings::has_frame_interpolation_fps>, read<&Settings::frame_interpolation_fps>,
            write<&Settings::has_frame_interpolation_fps, &Settings::frame_interpolation_fps>, needs_frames),
     toggle<&Settings::has_skip_intro, &Settings::skip_intro>(
-        "disruptor.skip_intro", "Skip the logos and the title movie", 0,
+        "disruptor.skip_intro", "Skip Intro", 0,
         "Escape skips a logo or a movie either way"),
 
     toggle<&Settings::has_mouse_aim, &Settings::mouse_aim>(
-        "disruptor.mouse_aim", "Mouse turning", 1,
-        "The mouse turns the view\nEscape or a middle-click lets the mouse go\nA click takes it back"),
-    choice("disruptor.modern_controls", "Control scheme", 1,
+        "disruptor.mouse_aim", "Mouse Look", 1,
+        "The mouse turns the view\nA middle-click releases the mouse\nA click takes it back"),
+    choice("disruptor.modern_controls", "Control Scheme", 1,
            "Classic: The original keys\n"
            "  The mouse only turns\n"
            "Modern: WASD moves\n"
@@ -358,25 +358,25 @@ constexpr Option option_list[] = {
            "Keys you set stay either way",
            schemes, saved<&Settings::has_modern_controls>, scheme, set_scheme),
     toggle<&Settings::has_auto_switch_weapons, &Settings::auto_switch_weapons>(
-        "disruptor.auto_switch_weapons", "Auto-switch to new weapons", 1,
+        "disruptor.auto_switch_weapons", "Auto-Switch to New Weapons", 1,
         "Equip a weapon the first time you pick it up"),
     toggle<&Settings::has_number_keys, &Settings::number_keys>(
-        "disruptor.number_keys", "Weapon and psionic keys", 0,
+        "disruptor.number_keys", "Quick Select Keys", 0,
         "A key puts a weapon or a psionic you own in hand\n"
         "Weapons: 1 to 9 and 0 at first, on the keypad too\n"
         "Powers: no keys at first"),
-    choice("disruptor.hide_mouse_cursor", "Mouse cursor", 0,
+    choice("disruptor.hide_mouse_cursor", "Mouse Cursor", 0,
            "Hide the pointer throughout the game, including menus", cursor_modes,
            saved<&Settings::has_hide_mouse_cursor>, read<&Settings::hide_mouse_cursor>,
            write<&Settings::has_hide_mouse_cursor, &Settings::hide_mouse_cursor>),
     toggle<&Settings::has_mouse_wheel_switching, &Settings::mouse_wheel_switching>(
-        "disruptor.mouse_wheel_switching", "Mouse wheel switching", 1,
+        "disruptor.mouse_wheel_switching", "Mouse Wheel Switching", 1,
         "Scroll for weapons, hold Shift for psionics"),
     toggle<&Settings::has_psionic_keys_use, &Settings::psionic_keys_use>(
-        "disruptor.psionic_keys_use", "Psionic keys use the power", 0,
+        "disruptor.psionic_keys_use", "Activate on Selection", 0,
         "A power's key also uses the power once it is in hand\nThe power comes to hand twice as fast\nHolding the key keeps using it, like Psionic attack", needs_number_keys),
     toggle<&Settings::has_selection_wheels, &Settings::selection_wheels>(
-        "disruptor.selection_wheels", "Weapon and psionic wheels", 0,
+        "disruptor.selection_wheels", "Selection Wheels", 0,
         "Hold Choose weapon or Choose psionic, point with the mouse or the left stick, let go to equip\n"
         "Escape or a right click cancels\n"
         "The game keeps running while a wheel is open"),
@@ -385,60 +385,60 @@ constexpr Option option_list[] = {
            saved<&Settings::has_horizontal_sensitivity>, thousandths<&Settings::horizontal_sensitivity>,
            set_speed<&Settings::has_horizontal_sensitivity, &Settings::horizontal_sensitivity>, needs_aim),
     toggle<&Settings::has_invert_horizontal, &Settings::invert_horizontal>(
-        "disruptor.invert_horizontal", "Invert horizontal", 0,
+        "disruptor.invert_horizontal", "Invert X", 0,
         "", needs_aim),
     toggle<&Settings::has_high_precision_camera, &Settings::high_precision_camera>(
-        "disruptor.high_precision_camera", "Smooth turning", 1,
+        "disruptor.high_precision_camera", "Smooth Turning", 1,
         "Turns the view smoothly between the game's 256 steps\nAlso needs Exact-provenance geometry, under Enhancements", needs_aim_and_geometry),
     toggle<&Settings::has_vertical_look, &Settings::vertical_look>(
-        "disruptor.vertical_look", "Vertical mouse look", 1,
+        "disruptor.vertical_look", "Vertical Look", 1,
         "Looks up and down, about 31 degrees each way", needs_aim),
-    toggle("disruptor.separate_vertical_speed", "Separate vertical speed", 0,
+    toggle("disruptor.separate_vertical_speed", "Separate Y Sensitivity", 0,
            "Off: tilts as fast as it turns", separate_saved,
            separate, write<&Settings::has_separate_vertical_speed, &Settings::separate_vertical_speed>, needs_vertical),
-    slider("disruptor.vertical_sensitivity", "Vertical sensitivity", 80,
+    slider("disruptor.vertical_sensitivity", "Vertical Sensitivity", 80,
            "", 5, 2000, Unit::thousandths,
            saved<&Settings::has_vertical_sensitivity>, thousandths<&Settings::vertical_sensitivity>,
            set_speed<&Settings::has_vertical_sensitivity, &Settings::vertical_sensitivity>, needs_separate),
     toggle<&Settings::has_invert_vertical, &Settings::invert_vertical>(
-        "disruptor.invert_vertical", "Invert vertical", 0,
+        "disruptor.invert_vertical", "Invert Y", 0,
         "Looks down when the mouse moves forward", needs_vertical),
     toggle<&Settings::has_auto_aim, &Settings::auto_aim>(
-        "disruptor.auto_aim", "Auto-aim", 0,
+        "disruptor.auto_aim", "Aim Assist", 0,
         "On: shots rise or fall to the enemy the game picks, as in the original\n"
         "Off: shots go where you look\n"
         "Homing shots follow their target either way", needs_vertical),
     toggle<&Settings::has_crosshair, &Settings::crosshair>(
         "disruptor.crosshair", "Crosshair", 1,
         "A mark in the middle of the screen while you play", needs_vertical),
-    choice("disruptor.crosshair_shape", "Crosshair shape", 0, "", crosshair_shapes,
+    choice("disruptor.crosshair_shape", "Crosshair Shape", 0, "", crosshair_shapes,
            saved<&Settings::has_crosshair_shape>, read<&Settings::crosshair_shape>,
            write<&Settings::has_crosshair_shape, &Settings::crosshair_shape>, needs_crosshair),
-    slider("disruptor.crosshair_size", "Crosshair size", PSXRecompV4::kDisruptorCrosshairSizeDefault, "", 50, 300, Unit::percent,
+    slider("disruptor.crosshair_size", "Crosshair Size", PSXRecompV4::kDisruptorCrosshairSizeDefault, "", 50, 300, Unit::percent,
            saved<&Settings::has_crosshair_size>, read<&Settings::crosshair_size>,
            write<&Settings::has_crosshair_size, &Settings::crosshair_size>, needs_crosshair),
-    choice("disruptor.crosshair_colour", "Crosshair colour", 0, "", crosshair_colours,
+    choice("disruptor.crosshair_colour", "Crosshair Colour", 0, "", crosshair_colours,
            saved<&Settings::has_crosshair_colour>, read<&Settings::crosshair_colour>,
            write<&Settings::has_crosshair_colour, &Settings::crosshair_colour>, needs_crosshair),
-    slider("disruptor.crosshair_opacity", "Crosshair opacity", 90, "", 20, 100, Unit::percent,
+    slider("disruptor.crosshair_opacity", "Crosshair Opacity", 90, "", 20, 100, Unit::percent,
            saved<&Settings::has_crosshair_opacity>, read<&Settings::crosshair_opacity>,
            write<&Settings::has_crosshair_opacity, &Settings::crosshair_opacity>, needs_crosshair),
     toggle<&Settings::has_impact_indicator, &Settings::impact_indicator>(
-        "disruptor.impact_indicator", "Impact indicator", 0,
+        "disruptor.impact_indicator", "Impact Indicator", 0,
         "Shows where shots are expected to hit\nWith Auto-aim off", needs_crosshair),
-    slider("disruptor.impact_size", "Impact size", PSXRecompV4::kDisruptorImpactSizeDefault, "", 50, 300, Unit::percent,
+    slider("disruptor.impact_size", "Impact Size", PSXRecompV4::kDisruptorImpactSizeDefault, "", 50, 300, Unit::percent,
            saved<&Settings::has_impact_size>, read<&Settings::impact_size>,
            write<&Settings::has_impact_size, &Settings::impact_size>, needs_impact),
-    choice("disruptor.impact_colour", "Impact colour", 0, "", crosshair_colours,
+    choice("disruptor.impact_colour", "Impact Colour", 0, "", crosshair_colours,
            saved<&Settings::has_impact_colour>, read<&Settings::impact_colour>,
            write<&Settings::has_impact_colour, &Settings::impact_colour>, needs_impact),
-    slider("disruptor.impact_opacity", "Impact opacity", PSXRecompV4::kDisruptorImpactOpacityDefault, "", 10, 100, Unit::percent,
+    slider("disruptor.impact_opacity", "Impact Opacity", PSXRecompV4::kDisruptorImpactOpacityDefault, "", 10, 100, Unit::percent,
            saved<&Settings::has_impact_opacity>, read<&Settings::impact_opacity>,
            write<&Settings::has_impact_opacity, &Settings::impact_opacity>, needs_impact),
-    slider("controller.deadzone", "Stick dead zone", 37,
+    slider("controller.deadzone", "Stick Deadzone", 37,
            "How far the moving stick goes before it counts\nRaise it if you walk or turn without touching the stick", 0, 90,
            Unit::percent, saved<&Settings::has_deadzone>, deadzone_percent, set_deadzone_percent),
-    choice("disruptor.stick_layout", "Stick layout", 1,
+    choice("disruptor.stick_layout", "Stick Layout", 1,
            "Dual analog: The left stick moves and strafes\n"
            "  The right stick turns\n"
            "Classic: The left stick moves and turns, as the D-pad does\n"
@@ -446,160 +446,160 @@ constexpr Option option_list[] = {
            "In menus the left stick works as the D-pad",
            stick_layouts, saved<&Settings::has_stick_layout>, read<&Settings::stick_layout>,
            write<&Settings::has_stick_layout, &Settings::stick_layout>),
-    slider("disruptor.look_speed", "Turning speed", 100,
+    slider("disruptor.look_speed", "Look Sensitivity", 100,
            "100%: A full push turns as fast as the D-pad", PSXRecompV4::kDisruptorLookSpeedLowest,
            PSXRecompV4::kDisruptorLookSpeedHighest,
            Unit::percent, saved<&Settings::has_look_speed>, read<&Settings::look_speed>,
            write<&Settings::has_look_speed, &Settings::look_speed>, needs_layout),
-    slider("disruptor.look_deadzone", "Turning dead zone", 20,
+    slider("disruptor.look_deadzone", "Look Deadzone", 20,
            "How far the turning stick moves before it counts", 0, PSXRecompV4::kDisruptorLookDeadzoneHighest,
            Unit::percent, saved<&Settings::has_look_deadzone>, read<&Settings::look_deadzone>,
            write<&Settings::has_look_deadzone, &Settings::look_deadzone>, needs_layout),
     toggle<&Settings::has_invert_look, &Settings::invert_look>(
-        "disruptor.invert_look", "Invert vertical stick", 0,
+        "disruptor.invert_look", "Invert Stick Y", 0,
         "Looks down when the turning stick is pushed forward\nNeeds Vertical mouse look, under Mouse look",
         needs_layout_and_vertical),
     toggle<&Settings::has_analog_movement, &Settings::analog_movement>(
-        "disruptor.analog_movement", "Analog movement", 1,
+        "disruptor.analog_movement", "Analog Movement", 1,
         "Tilt the movement stick gently to walk slowly"),
     toggle<&Settings::has_vibration, &Settings::vibration>(
-        "disruptor.vibration", "Controller vibration", 0,
+        "disruptor.vibration", "Vibration", 0,
         "Feel shots and hits on a controller that supports vibration"),
 
-    slider("audio.master_volume", "Master volume", 100,
+    slider("audio.master_volume", "Master Volume", 100,
            "", 0, 100, Unit::percent,
            saved<&Settings::has_master_volume>, read<&Settings::master_volume>,
            write<&Settings::has_master_volume, &Settings::master_volume>),
-    slider("disruptor.music_volume", "Music volume", PSXRecompV4::kDisruptorVolumeDefault,
+    slider("disruptor.music_volume", "Music Volume", PSXRecompV4::kDisruptorVolumeDefault,
            "", 0, PSXRecompV4::kDisruptorVolumeMaximum, Unit::none,
            saved<&Settings::has_music_volume>, read<&Settings::music_volume>,
            write<&Settings::has_music_volume, &Settings::music_volume>),
-    slider("disruptor.sound_volume", "Sound volume", PSXRecompV4::kDisruptorVolumeDefault,
+    slider("disruptor.sound_volume", "Effects Volume", PSXRecompV4::kDisruptorVolumeDefault,
            "Weapons, impacts and other sound effects", 0, PSXRecompV4::kDisruptorVolumeMaximum, Unit::none,
            saved<&Settings::has_sound_volume>, read<&Settings::sound_volume>,
            write<&Settings::has_sound_volume, &Settings::sound_volume>),
-    choice("disruptor.bass_cut", "Bass", 1,
+    choice("disruptor.bass_cut", "Bass Profile", 1,
            "How much deep bass the game's sound keeps, music and movies too\n"
            "Reduced: the deepest rumble is softer\n"
            "TV speaker: as a television's own speakers played it",
            bass_cuts, saved<&Settings::has_bass_cut>, read<&Settings::bass_cut>,
            write<&Settings::has_bass_cut, &Settings::bass_cut>),
     toggle<&Settings::has_mute_in_background, &Settings::mute_in_background>(
-        "disruptor.mute_in_background", "Mute in the background", 0,
+        "disruptor.mute_in_background", "Mute When Unfocused", 0,
         "Mutes the game while its window is out of focus"),
-    toggle<&Settings::has_audio_muted, &Settings::audio_muted>("audio.muted", "Mute all audio", 0,
+    toggle<&Settings::has_audio_muted, &Settings::audio_muted>("audio.muted", "Mute Audio", 0,
         "Includes music, sound effects and movie audio"),
     toggle<&Settings::has_achievements, &Settings::achievements>(
-        "disruptor.achievements", "Count achievements", 1,
+        "disruptor.achievements", "Count Achievements", 1,
         "Signs in with your RetroAchievements account and counts unlocks\nOff: the account stays signed in"),
     toggle<&Settings::has_achievements_encore, &Settings::achievements_encore>(
         "disruptor.achievements_encore", "Encore", 0,
         "Unlocked achievements can trigger again, with their notification\nTakes effect when the game starts"),
     toggle<&Settings::has_achievements_unofficial, &Settings::achievements_unofficial>(
-        "disruptor.achievements_unofficial", "Unofficial achievements", 1,
+        "disruptor.achievements_unofficial", "Unofficial Achievements", 1,
         "Also counts the set's unofficial achievements\n"
         "RetroAchievements does not record them\n"
         "Takes effect when the game starts"),
     toggle<&Settings::has_achievements_popups, &Settings::achievements_popups>(
-        "disruptor.achievements_popups", "Show notifications", 1,
+        "disruptor.achievements_popups", "Show Notifications", 1,
         ""),
-    choice("disruptor.achievements_popup_time", "Notification time", 3,
+    choice("disruptor.achievements_popup_time", "Notification Time", 3,
            "", popup_times,
            saved<&Settings::has_achievements_popup_time>, read<&Settings::achievements_popup_time>,
            write<&Settings::has_achievements_popup_time, &Settings::achievements_popup_time>, needs_popups),
-    choice("disruptor.achievements_corner", "Notification corner", 0,
+    choice("disruptor.achievements_corner", "Notification Corner", 0,
            "Also sets where the progress indicator appears", popup_corners,
            saved<&Settings::has_achievements_corner>, read<&Settings::achievements_corner>,
            write<&Settings::has_achievements_corner, &Settings::achievements_corner>),
     toggle<&Settings::has_achievements_progress, &Settings::achievements_progress>(
-        "disruptor.achievements_progress", "Progress indicator", 0,
+        "disruptor.achievements_progress", "Progress Indicator", 0,
         "Shows for a moment how far an achievement has counted\nSuch as the kills and pickups of a 100% achievement"),
     toggle<&Settings::has_achievements_sound, &Settings::achievements_sound>(
-        "disruptor.achievements_sound", "Unlock sound", 1,
+        "disruptor.achievements_sound", "Unlock Sound", 1,
         "Plays at the game's volume"),
     toggle<&Settings::has_detailed_logging, &Settings::detailed_logging>(
-        "disruptor.detailed_logging", "Detailed logging", 0,
+        "disruptor.detailed_logging", "Detailed Logging", 0,
         "Writes more into the game's log for a bug report"),
 
-    choice("disruptor.multisampling", "Anti-aliasing (MSAA / SSAA)", 0,
+    choice("disruptor.multisampling", "Anti-Aliasing", 0,
            "MSAA: smooths polygon edges and the HUD\n"
            "SSAA: also smooths textures and cut-out outlines",
            antialiasing_levels,
            antialiasing_saved, antialiasing, set_antialiasing, needs_geometry, 0,
-           "Recommended: 2x\nCost: 4x and 8x are much heavier, especially SSAA"),
-    choice("disruptor.texture_filtering", "Texture filtering", 0,
-           "Nearest: sharp, visible texture pixels\n"
-           "Bilinear: softens pixel edges\n"
-           "Trilinear: also reduces distant shimmer\n"
-           "Anisotropic: sharp pixels at a slant, costs more\n"
-           "xBR: smooths diagonals and pixel contours\n\n"
-           "Recommended: Nearest or xBR",
+           "Recommended: Off or 2x MSAA\nCost: 4x and 8x are much heavier, especially SSAA"),
+    choice("disruptor.texture_filtering", "Texture Filtering", 0,
+           "Nearest: sharp pixels\n"
+           "Bilinear: softer edges\n"
+           "Trilinear: less shimmer\n"
+           "Anisotropic: sharper at angles\n"
+           "xBR: smoother outlines\n\n"
+           "Other filters can make textures look blocky\nRecommended: Nearest or xBR",
            texture_filters, saved<&Settings::has_texture_filtering>, read<&Settings::texture_filtering>,
            write<&Settings::has_texture_filtering, &Settings::texture_filtering>, needs_geometry),
-    choice("disruptor.draw_distance", "Draw distance", 0,
-           "How far walls, enemies and pickups are drawn",
+    choice("disruptor.draw_distance", "View Distance", 0,
+           "How far walls, enemies and pickups are drawn\nRecommended: 1.25x",
            draw_distances, saved<&Settings::has_draw_distance>, draw_distance, set_draw_distance, {}, distances_offered),
-    slider("disruptor.field_of_view", "Field of view", 90,
-           "Horizontal angle at 4:3\n90\xc2\xb0 is the original view",
+    slider("disruptor.field_of_view", "Field of View", 90,
+           "Horizontal angle at 4:3\n90\xc2\xb0 is the original view\nRecommended: 103 degrees for the widest view",
            fov_minimum_degrees, fov_maximum_degrees, Unit::degrees,
            saved<&Settings::has_field_of_view>, fov_degrees, set_fov_degrees, needs_geometry),
-    choice("disruptor.camera_projection", "Camera projection", PSXRecompV4::kDisruptorCameraProjectionDefault,
+    choice("disruptor.camera_projection", "Camera Projection", PSXRecompV4::kDisruptorCameraProjectionDefault,
            "Perspective: rotates the view in three dimensions\n"
            "Panini: also reduces stretching at wide screen angles\n"
            "Legacy: keeps the former vertical look",
            camera_projections, saved<&Settings::has_camera_projection>, read<&Settings::camera_projection>,
            write<&Settings::has_camera_projection, &Settings::camera_projection>, needs_geometry),
     toggle<&Settings::has_probe_lighting, &Settings::probe_lighting>(
-        "disruptor.probe_lighting", "Bounced light", 0,
+        "disruptor.probe_lighting", "Bounced Light", 1,
         "Light from shots and blasts bounces off nearby surfaces", needs_geometry_shots),
-    slider("disruptor.probe_strength", "Probe light strength", 100,
+    slider("disruptor.probe_strength", "Probe Light Strength", 100,
            "", 0, 200, Unit::percent,
            saved<&Settings::has_probe_strength>, read<&Settings::probe_strength>,
            write<&Settings::has_probe_strength, &Settings::probe_strength>, needs_probes),
     toggle<&Settings::has_dynamic_shadows, &Settings::dynamic_shadows>(
-        "disruptor.dynamic_shadows", "Dynamic shadows", 0,
+        "disruptor.dynamic_shadows", "Dynamic Shadows", 1,
         "Enemies, bodies and pickups cast shadows\nSunlight and moonlight reach open areas\nLamps, panels and glowing rivers light nearby surfaces",
         needs_geometry),
-    slider("disruptor.shadow_strength", "Shadow strength", 180, "How dark the shadows from the level's lights are", 0, 400,
+    slider("disruptor.shadow_strength", "Shadow Strength", 180, "How dark the shadows from the level's lights are", 0, 400,
            Unit::percent, saved<&Settings::has_shadow_strength>, read<&Settings::shadow_strength>,
            write<&Settings::has_shadow_strength, &Settings::shadow_strength>, needs_shadows),
-    slider("disruptor.shadow_fill", "Light in shadows", 50,
+    slider("disruptor.shadow_fill", "Light In Shadows", 50,
            "How much of the level's even light stays in a lamp's shadow\nLower makes the shadows darker", 0, 100,
            Unit::percent, saved<&Settings::has_shadow_fill>, read<&Settings::shadow_fill>,
            write<&Settings::has_shadow_fill, &Settings::shadow_fill>, needs_shadows),
-    slider("disruptor.shadow_underneath", "Shadow underneath", 100, "How dark the soft shadow under each one is", 0, 200,
+    slider("disruptor.shadow_underneath", "Shadow Underneath", 100, "How dark the soft shadow under each one is", 0, 200,
            Unit::percent, saved<&Settings::has_shadow_underneath>, read<&Settings::shadow_underneath>,
            write<&Settings::has_shadow_underneath, &Settings::shadow_underneath>, needs_shadows),
     toggle<&Settings::has_shot_lights, &Settings::shot_lights>(
-        "disruptor.shot_lights", "Light from shots and blasts", 0,
+        "disruptor.shot_lights", "Dynamic Lighting", 1,
         "Shots, impacts and blasts light nearby surfaces and bounce light off them",
         needs_geometry),
-    slider("disruptor.shot_light_strength", "Light strength", 100, "", 0, 400,
+    slider("disruptor.shot_light_strength", "Light Strength", 100, "", 0, 400,
            Unit::percent, saved<&Settings::has_shot_light_strength>, read<&Settings::shot_light_strength>,
            write<&Settings::has_shot_light_strength, &Settings::shot_light_strength>, needs_shots),
     toggle<&Settings::has_sun_lighting, &Settings::sun_lighting>(
-        "disruptor.sun_lighting", "Sky lighting", 0, "Directional sunlight or moonlight on open levels",
+        "disruptor.sun_lighting", "Sky Lighting", 1, "Directional sunlight or moonlight on open levels",
         needs_geometry_shadows),
-    slider("disruptor.sun_turn", "Turn the light", 0, "Horizontal offset from the level's sky light", 0, 360, Unit::degrees,
+    slider("disruptor.sun_turn", "Turn The Light", 0, "Horizontal offset from the level's sky light", 0, 360, Unit::degrees,
            saved<&Settings::has_sun_turn>, read<&Settings::sun_turn>,
            write<&Settings::has_sun_turn, &Settings::sun_turn>, needs_sun),
-    slider("disruptor.sun_raise", "Raise the light", 0, "Vertical offset from the level's sky light", -45, 45, Unit::degrees,
+    slider("disruptor.sun_raise", "Raise The Light", 0, "Vertical offset from the level's sky light", -45, 45, Unit::degrees,
            saved<&Settings::has_sun_raise>, read<&Settings::sun_raise>,
            write<&Settings::has_sun_raise, &Settings::sun_raise>, needs_sun),
     toggle<&Settings::has_air_light, &Settings::air_light>(
-        "disruptor.air_light", "Light in the air", 0,
+        "disruptor.air_light", "Light In The Air", 0,
         "Soft shafts of light through windows and a faint glow around lamps", needs_geometry_shadows),
     toggle<&Settings::has_air_open, &Settings::air_open>(
-        "disruptor.air_open", "Haze in the open", 0,
+        "disruptor.air_open", "Haze In The Open", 0,
         "Sunlit air out in the open shows as haze\nOff: the sun shows only in air under cover, through openings", needs_air),
     slider("disruptor.air_haze", "Haze", 200, "How thick the air is", 0, 400, Unit::percent, saved<&Settings::has_air_haze>,
            read<&Settings::air_haze>, write<&Settings::has_air_haze, &Settings::air_haze>, needs_air),
     slider("disruptor.air_sun", "Sunbeams", 200, "How bright the sun is in the air", 0, 400, Unit::percent,
            saved<&Settings::has_air_sun>, read<&Settings::air_sun>, write<&Settings::has_air_sun, &Settings::air_sun>, needs_air),
-    slider("disruptor.air_lamps", "Lamp glow", 50, "How bright the level's lamps are in the air", 0, 400, Unit::percent,
+    slider("disruptor.air_lamps", "Lamp Glow", 50, "How bright the level's lamps are in the air", 0, 400, Unit::percent,
            saved<&Settings::has_air_lamps>, read<&Settings::air_lamps>, write<&Settings::has_air_lamps, &Settings::air_lamps>,
            needs_air),
-    slider("disruptor.air_shots", "Shot glow", 100, "How bright shots and blasts are in the air", 0, 400, Unit::percent,
+    slider("disruptor.air_shots", "Shot Glow", 100, "How bright shots and blasts are in the air", 0, 400, Unit::percent,
            saved<&Settings::has_air_shots>, read<&Settings::air_shots>, write<&Settings::has_air_shots, &Settings::air_shots>,
            needs_air),
 };
@@ -672,9 +672,12 @@ Settings with_defaults(Settings settings, bool replay) {
         settings.has_vertical_look = true;
         settings.vertical_look = false;
     }
-    for (const auto& option : option_list)
-        if (std::string_view(option.key).starts_with("disruptor") && !option.saved(settings))
-            option.set(settings, option.initial);
+    for (const auto& option : option_list) {
+        const std::string_view key = option.key;
+        if (!key.starts_with("disruptor") || option.saved(settings)) continue;
+        const bool legacy_light = replay && (key == shadows_key || key == shots_key || key == sun_key || key == probes_key);
+        option.set(settings, legacy_light ? 0 : option.initial);
+    }
     settings.camera_projection = camera_projection_for(settings, replay);
     if (settings.has_frame_interpolation_fps)
         settings.frame_interpolation_fps = disruptor_present_rate_normalized(settings.frame_interpolation_fps);
@@ -682,14 +685,16 @@ Settings with_defaults(Settings settings, bool replay) {
 }
 
 std::string describe(const Settings& settings, bool replay) {
+    const auto effective = with_defaults(settings, replay);
     std::string text;
     for (const auto& option : option_list) {
         if (!text.empty()) text += ' ';
         const std::string_view key(option.key);
-        const int value = key == sun_key ? sky_lighting_enabled(settings, settings.dynamic_shadows, replay)
+        const int value = key == sun_key ? sky_lighting_enabled(effective, effective.dynamic_shadows, replay)
+                          : key == probes_key && !replay ? effective.shot_lights
                           : key == "disruptor.camera_projection" ? camera_projection_for(settings, replay)
                           : key == vertical_key && replay && !settings.has_vertical_look ? 0
-                          : stored(settings, option);
+                          : stored(effective, option);
         text += std::string(option.key) + '=' + std::to_string(value);
     }
     return text;

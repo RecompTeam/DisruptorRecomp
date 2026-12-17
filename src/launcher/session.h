@@ -55,7 +55,7 @@ public:
     void keep_earlier();
     const std::optional<EarlierCopy>& earlier() const { return earlier_; }
     void open_saves() const;
-    void reset_page(Page page);
+    void reset_page(Page page, int tab = -1);
     // An unreadable settings.toml kept aside under another name, the settings a new installation's.
     void start_settings_over();
     // Why the last write of a settings file failed, empty once one succeeds: the page it was made on shows it.

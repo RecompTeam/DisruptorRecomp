@@ -208,23 +208,10 @@ std::wstring value_text(const Option& option, int value) {
     else if (option.unit == Unit::degrees) swprintf(text, 32, L"%d\u00b0", value);
     else if (option.unit == Unit::thousandths) {
         const double times = static_cast<double>(value) / option.initial;
-        swprintf(text, 32, times < 1.0 ? L"%.2fx" : times < 10.0 ? L"%.1fx" : L"%.0fx", times);
+        swprintf(text, 32, L"%.2fx", times);
     }
     else swprintf(text, 32, L"%d", value);
     return text;
-}
-
-int to_position(const Option& option, int value, int highest) {
-    if (option.unit != Unit::thousandths) return value;
-    const double span = std::log(static_cast<double>(highest) / option.lowest);
-    return static_cast<int>(std::lround(std::log(static_cast<double>(value) / option.lowest) / span * slider_steps));
-}
-
-int from_position(const Option& option, int position, int highest) {
-    if (option.unit != Unit::thousandths) return position;
-    const double ratio = static_cast<double>(highest) / option.lowest;
-    const double value = option.lowest * std::pow(ratio, static_cast<double>(position) / slider_steps);
-    return std::clamp(static_cast<int>(std::lround(value)), option.lowest, highest);
 }
 
 } // namespace disruptor::launcher

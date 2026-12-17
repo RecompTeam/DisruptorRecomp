@@ -428,6 +428,8 @@ void test_the_sliders() {
             continue;
         }
         ++logarithmic;
+        require(from_position(option, to_position(option, option.initial, option.highest), option.highest) == option.initial,
+                "the sensitivity reference tick sets exactly the default speed");
         require(to_position(option, option.lowest, option.highest) == 0 && to_position(option, option.highest, option.highest) == slider_steps &&
                     from_position(option, 0, option.highest) == option.lowest && from_position(option, slider_steps, option.highest) == option.highest,
                 "a sensitivity slider runs from its lowest value to its highest");
@@ -446,8 +448,9 @@ void test_the_sliders() {
     const Option* volume = find_option("audio.master_volume");
     const Option* rate = find_option("video.frame_interpolation_fps");
     const Option* reach = find_option("disruptor.occlusion_reach");
-    require(sensitivity && volume && rate && reach && value_text(*sensitivity, 80) == L"1.0x" && value_text(*sensitivity, 40) == L"0.50x" &&
-                value_text(*sensitivity, 2000) == L"25x" &&
+    require(sensitivity && volume && rate && reach && value_text(*sensitivity, 80) == L"1.00x" && value_text(*sensitivity, 40) == L"0.50x" &&
+                value_text(*sensitivity, 2000) == L"25.00x" && value_text(*sensitivity, 1884) == L"23.55x" &&
+                value_text(*sensitivity, 1941) == L"24.26x" &&
                 value_text(*volume, 55) == L"55%" && value_text(*rate, 120) == L"120 FPS" && value_text(*reach, 240) == L"240",
             "a value is shown in its unit");
     const Option* deadzone = find_option("controller.deadzone");

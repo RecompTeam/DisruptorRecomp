@@ -190,7 +190,7 @@ std::vector<std::string> words_of(const std::string& text) {
 struct Reading {
     std::string text;
     int plain_marks = 0, links = 0, unresolved = 0;
-    bool fullscreen = false, backtick = false;
+    bool fullscreen = false, options = false;
 };
 
 Reading read(const Guide& guide) {
@@ -213,8 +213,8 @@ Reading read(const Guide& guide) {
             for (const auto& row : block.rows) {
                 for (const Line& cell : row) collect(cell);
                 found.fullscreen = found.fullscreen || (row.size() == 2 && plain_text(row[0]) == "Fullscreen" && plain_text(row[1]) == "Alt+Enter");
-                for (const Line& cell : row)
-                    for (const Span& span : cell) found.backtick = found.backtick || (span.style == Style::code && span.text == "`");
+                found.options = found.options || (row.size() == 2 && plain_text(row[0]) == "Settings" &&
+                    plain_text(row[1]) == "Options on the main menu or pause menu");
             }
             found.text += block.code + ' ';
         }
@@ -254,7 +254,8 @@ void test_the_players_guide() {
     const std::string& text = found.text;
     require(found.plain_marks == 0, "no Markdown mark is left in the text the window shows");
     require(found.unresolved == 0 && found.links > 0, "every link to a section of the guide finds it");
-    require(found.fullscreen && found.backtick, "the controls table is read cell by cell, the backtick key included");
+    require(found.fullscreen && found.options && text.find("Backquote") == std::string::npos,
+            "the controls table directs players to Options without advertising a developer key");
 
     // The parse keeps the file's words in order; what the window draws of it has no test, and it leaves out the title.
     const std::string source = std::regex_replace(std::regex_replace(markdown, std::regex("\\]\\([^)]*\\)"), "]"),

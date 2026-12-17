@@ -60,7 +60,8 @@ target_include_directories(disruptor-launcher-config PUBLIC
     "${PSXRECOMP_ROOT}/recompiler/lib/fmt/include"
     "${PSXRECOMP_ROOT}/recompiler/lib/toml11")
 target_compile_definitions(disruptor-launcher-config PUBLIC
-    FMT_HEADER_ONLY=1 NOMINMAX WIN32_LEAN_AND_MEAN)
+    FMT_HEADER_ONLY=1 NOMINMAX WIN32_LEAN_AND_MEAN
+    $<$<AND:$<BOOL:${DISRUPTOR_DEV_TOOLS}>,$<BOOL:${DISRUPTOR_DEV_MENU}>>:DISRUPTOR_DEV_TOOLS=1>)
 
 # A language disc is checked with the game's own layout code.
 disruptor_achievements_library(disruptor-achievements-launcher STATIC_RUNTIME)

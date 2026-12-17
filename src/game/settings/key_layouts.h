@@ -43,7 +43,10 @@ inline std::string folded_key(std::string_view name) {
 // Keys the game keeps for itself: the menu, save states, capsules and fast-forward.
 inline bool reserved_key(std::string_view name) {
     const std::string folded = folded_key(name);
-    if (folded == "escape" || folded == "`" || folded == "b") return true;
+    if (folded == "escape" || folded == "b") return true;
+#if DISRUPTOR_DEV_TOOLS
+    if (folded == "`") return true;
+#endif
     for (int number = 1; number <= 12; ++number)
         if (folded == "f" + std::to_string(number)) return true;
     return false;

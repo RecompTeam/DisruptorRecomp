@@ -47,7 +47,7 @@ public:
         screen_ = screen;
         page_ = page;
         section_ = page;
-        controls_tab_ = tab;
+        controls_tab_ = binding_tab_ = tab;
     }
     void open_updates() { updates_open_ = true; }
     void for_picture(float pixels) {
@@ -81,7 +81,12 @@ public:
     void pretend_pad() { pretend_pad_ = true; }
     void take_pad_button(int button);
     // Every event: the pad last pressed or pushed names the buttons and moves through the window.
-    void note_pad(const SDL_Event& event) { pad_in_use_.note(event); }
+    void note_pad(const SDL_Event& event) {
+        const auto previous = pad_in_use_.id();
+        pad_in_use_.note(event);
+        if (previous != pad_in_use_.id() || event.type == SDL_EVENT_GAMEPAD_ADDED ||
+            event.type == SDL_EVENT_GAMEPAD_REMOVED || event.type == SDL_EVENT_GAMEPAD_REMAPPED) pads_dirty_ = true;
+    }
     const settings::PadInUse& pad_in_use() const { return pad_in_use_; }
     void take_pad_axis(std::uint32_t pad, int axis, int value);
     void stop_pad_capture();
@@ -149,9 +154,10 @@ private:
     void default_unlock_sound();
     // Take it on a note: a taken key moves where it was asked for, the owner gets the other's old key or none.
     void take_offer();
+    void offer_actions();
     // The offer's key is still where its note says.
     bool offer_holds() const;
-    // Two saved sets of keys under the Keys table.
+    // Both slots include keyboard, mouse and Quick Select bindings.
     void profiles();
     void store_profile(int slot);
     // What a Default button or a Save over a profile replaces: done once the player says yes in its window.
@@ -245,7 +251,10 @@ private:
     };
     std::optional<Offer> offer_;
     bool keys_read_ = false;
-    bool pads_tried_ = false;
+    bool pads_tried_ = false, pads_dirty_ = true;
+    int pad_count_ = 0;
+    std::string pad_names_;
+    std::optional<Offer> pad_offer_;
     std::string listening_pad_;
     std::string pad_note_;
     bool pad_map_read_ = false;
@@ -322,6 +331,7 @@ private:
     };
     std::map<std::string, Hint, std::less<>> hints_;
     int controls_tab_ = 0;
+    int binding_tab_ = 0;
     std::array<char, 64> account_name_{};
     std::array<char, 256> account_password_{};
 };

@@ -73,7 +73,7 @@ def plain_values(text: str) -> dict[str, str]:
     return values
 
 
-table = read("src/launcher/launcher_settings.cpp")
+table = read("src/launcher/launcher_settings.cpp") + read("src/game/settings/pages.h")
 options = read("src/game/settings/options.cpp")
 window = "".join(
     read(f"src/launcher/{name}") for name in ("main.cpp", "session.h", "session.cpp", "view.cpp", "game_process.cpp")
@@ -210,8 +210,9 @@ require(
     f"the in-game menu must draw the editable rows by their keys: {sorted(editable_keys ^ drawn)}",
 )
 require(
-    '    {"disruptor.texture_filtering", Page::enhancements},\n'
-    '    {"disruptor.enhanced_skyboxes", Page::enhancements},\n'
+    '    {"disruptor.texture_filtering", Page::graphics},\n'
+    '    {"disruptor.draw_distance", Page::graphics},\n'
+    '    {"disruptor.enhanced_skyboxes", Page::graphics},\n'
     in table
     and "disruptor::sky_grower::configure(settings.enhanced_skyboxes);" in read("src/game/host.cpp")
     and "sky_grower::configure(" not in menu
@@ -252,7 +253,7 @@ require(
 require(
     initial["video.vsync"] == 2
     and "static int           g_video_vsync        = 1;" in read("psxrecomp/runtime/src/main.cpp")
-    and initial["disruptor.hud_scale"] == 100
+    and initial["disruptor.hud_scale"] == 50
     and initial["audio.master_volume"] == 100,
     "the launcher must start from the runtime's own defaults",
 )

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "game/settings/options.h"
+#include "game/settings/pages.h"
 #include "game/settings/pick_keys.h"
 #include "game/settings/second_keys.h"
 
@@ -20,22 +20,14 @@ using settings::Settings;
 using settings::stored;
 using settings::Unit;
 
-enum class Page { display, enhancements, controls, movies, audio, experimental, troubleshooting, achievements };
-// A row of the settings pages. The rows of a page are shown in the order they are listed. A row with a group starts a
-// group of that name, a row of depth 1 or 2 stands indented under the row it needs, right above it.
-struct Placement {
-    const char* key;
-    Page page;
-    const char* group = nullptr;
-    int depth = 0;
-};
-
+using settings::Page;
+using settings::Placement;
 std::span<const Placement> layout();
 bool row_shown(std::string_view key);
 std::vector<int> interpolation_rate_choices(int top, int retained);
-enum class ControlsTab { mouse, gamepad, keys };
-inline constexpr const char* kControlsTabs[] = {"Mouse", "Gamepad", "Keybindings"};
-// Section titles may be shared by tabs; their first option keys are unique.
+enum class ControlsTab { gameplay, mouse, gamepad, aiming };
+inline constexpr const char* kControlsTabs[] = {"Gameplay", "Mouse", "Controller", "Aiming"};
+inline constexpr const char* kBindingTabs[] = {"Keyboard & Mouse", "Controller", "Quick Select"};
 ControlsTab controls_tab_of(std::string_view section_key);
 std::span<const wchar_t* const> page_labels();
 
@@ -69,7 +61,7 @@ public:
     int interpolation_target() const;
     bool set_interpolation_rate(int rate);
     // The rows of `page` back to what a new installation has.
-    bool reset(Page page);
+    bool reset(Page page, int tab = -1);
 
     // UTF-8 paths. An empty language disc means the US disc alone.
     const std::string& language_disc() const { return settings_.language_disc; }

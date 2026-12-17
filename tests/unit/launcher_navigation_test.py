@@ -120,12 +120,12 @@ def check(launcher: Path, folder: Path) -> None:
     rate_data.mkdir()
     rate_file = rate_data / "settings.toml"
     rate_file.write_text("[video]\nframe_interpolation = true\nframe_interpolation_fps = 118\n", encoding="utf-8")
-    drive(launcher, folder, "rate-step", "Tab Tab Space Right Space", page=1, data="exact-rate")
+    drive(launcher, folder, "rate-step", "Tab Tab Space Right Space", page=0, data="exact-rate")
     require(
         re.search(r"frame_interpolation_fps\s*=\s*120\b", rate_file.read_text()) is not None,
         "one keyboard step moves from the retained custom 118 FPS to 120 FPS",
     )
-    exact = drive(launcher, folder, "rate-exact", "Tab Tab Tab Space Text:137 Enter", page=1, data="exact-rate")
+    exact = drive(launcher, folder, "rate-exact", "Tab Tab Tab Space Text:137 Enter", page=0, data="exact-rate")
     require(
         exact[3].popup != "-" and exact[-1].popup == "-", "the value button opens exact FPS input and Enter closes it"
     )
@@ -134,13 +134,13 @@ def check(launcher: Path, folder: Path) -> None:
         "the exact FPS field accepts a rate outside the slider's regular steps",
     )
     rate_file.write_text("[video]\nframe_interpolation = true\nframe_interpolation_fps = 120\n", encoding="utf-8")
-    applied = drive(launcher, folder, "rate-apply", "Tab Tab Tab Space Text:137 Tab Space", page=1, data="exact-rate")
+    applied = drive(launcher, folder, "rate-apply", "Tab Tab Tab Space Text:137 Tab Space", page=0, data="exact-rate")
     require(applied[-1].popup == "-", "Apply closes the exact FPS editor without first pressing Enter in the field")
     require(
         re.search(r"frame_interpolation_fps\s*=\s*137\b", rate_file.read_text()) is not None,
         "Apply writes the edited number, not the previous FPS",
     )
-    drive(launcher, folder, "rate-invalid", "Tab Tab Tab Space Text:20 Tab Space Escape", page=1, data="exact-rate")
+    drive(launcher, folder, "rate-invalid", "Tab Tab Tab Space Text:20 Tab Space Escape", page=0, data="exact-rate")
     require(
         re.search(r"frame_interpolation_fps\s*=\s*137\b", rate_file.read_text()) is not None,
         "an invalid draft cannot replace the retained rate via Apply",
@@ -151,50 +151,50 @@ def check(launcher: Path, folder: Path) -> None:
             folder,
             f"rate-excessive-{excessive}",
             f"Tab Tab Tab Space Text:{excessive} Enter Escape",
-            page=1,
+            page=0,
             data="exact-rate",
         )
         require(
             re.search(r"frame_interpolation_fps\s*=\s*137\b", rate_file.read_text()) is not None,
             "the exact rate editor rejects values above 320 FPS",
         )
-    drive(launcher, folder, "rate-maximum", "Tab Tab Tab Space Text:320 Enter", page=1, data="exact-rate")
+    drive(launcher, folder, "rate-maximum", "Tab Tab Tab Space Text:320 Enter", page=0, data="exact-rate")
     require(
         re.search(r"frame_interpolation_fps\s*=\s*320\b", rate_file.read_text()) is not None,
         "the fixed maximum of 320 FPS remains selectable",
     )
 
-    # From Enhancements down the side bar: Controls, Movies, Audio, Experimental, Achievements, Troubleshooting, Saves folder, Bring saves, Help.
+    # From Graphics, pass seven more pages and both save actions to reach Help.
     right = drive(
         launcher,
         folder,
         "right",
-        "Tab Escape Down Down Down Down Down Down Down Down Down Right Escape Down Right",
+        "Tab Escape Down Down Down Down Down Down Down Down Down Down Right Escape Down Right",
         page=1,
     )
-    require(right[11].view.startswith("help") and not right[11].in_sidebar, "Right on Help opens it and goes into it")
-    require(right[14].view.startswith("about") and not right[14].in_sidebar, "Right on About opens it and goes into it")
+    require(right[12].view.startswith("help") and not right[12].in_sidebar, "Right on Help opens it and goes into it")
+    require(right[15].view.startswith("about") and not right[15].in_sidebar, "Right on About opens it and goes into it")
 
     # The settings column stands in the middle of the page: the wheel over its margin scrolls the card as the card does.
-    wheel = drive(launcher, folder, "wheel", "Wheel:255,400,-1 Wheel:700,400,-1", page=1)
+    wheel = drive(launcher, folder, "wheel", "Wheel:255,400,-1 Wheel:255,400,1 Wheel:700,400,-1", page=8)
     require(
-        wheel[0].scroll > 0 and wheel[1].scroll == 2 * wheel[0].scroll,
+        wheel[0].scroll > 0 and wheel[1].scroll == 0 and wheel[2].scroll == wheel[0].scroll,
         "the wheel over the page's margin scrolls the card a step as long as the wheel over the card",
     )
 
-    keys = drive(launcher, folder, "keys", "Tab Tab Tab Tab Tab Tab Space K Tab", page=2, tab=2)
-    require(" key up" in keys[6].view, "Space on the Move forward button waits for a key")
-    require(" key " not in keys[7].view, "the next key is taken by the button that waited")
+    keys = drive(launcher, folder, "keys", "Tab " * 5 + "Space K Tab", page=4)[2:]
+    require(" key up" in keys[3].view, "Space on the Move forward button waits for a key")
+    require(" key " not in keys[4].view, "the next key is taken by the button that waited")
     require(
-        keys[8].shown and keys[8].in_rows and keys[8].place != keys[7].place and keys[8].place[1] == keys[7].place[1],
+        keys[5].shown and keys[5].in_rows and keys[5].place != keys[4].place and keys[5].place[1] == keys[4].place[1],
         "Tab after a key was taken moves to the next key of the row: the button kept its place in the order",
     )
     written = (folder / "data" / "keybinds.ini").read_text(encoding="utf-8")
     require(re.search(r"^up\s*=\s*K$", written, re.MULTILINE) is not None, "the key taken is written for Move forward")
 
     # Three volumes, three Bass choices, two mute switches and Reset.
-    reset_stop = 9
-    reset = drive(launcher, folder, "reset", "Tab " * reset_stop + "Space Escape", page=4)
+    reset_stop = 10
+    reset = drive(launcher, folder, "reset", "Tab " * reset_stop + "Space Escape", page=2)
     require(reset[reset_stop].popup != "-", "Space on the page's Reset link opens its question")
     require(
         reset[reset_stop + 1].popup == "-" and not reset[reset_stop + 1].in_sidebar,
@@ -204,36 +204,37 @@ def check(launcher: Path, folder: Path) -> None:
     # With settings.toml unreadable Troubleshooting keeps its report: Start over, the file's folder, then Report a problem.
     (folder / "broken").mkdir()
     (folder / "broken" / "settings.toml").write_text("[video\nsupersampling = = 8\n", encoding="utf-8")
-    broken = drive(launcher, folder, "broken", "Tab Tab Tab Space", page=6, data="broken")
+    broken = drive(launcher, folder, "broken", "Tab Tab Tab Space", page=7, data="broken")
     require(
         broken[3].view.endswith(" held report"),
         "Report a problem is reached and pressed while settings.toml cannot be read",
     )
 
     # Down on a tab of Controls goes into its card, also where no control stands right under the tab.
-    for tab in range(3):
+    for tab in range(4):
         down = drive(
-            launcher, folder, f"down{tab}", " ".join(["Tab"] * (tab + 1)) + " Pad:Down", page=2, tab=tab, pad=True
+            launcher, folder, f"down{tab}", " ".join(["Tab"] * (tab + 1)) + " Pad:Down", page=3, tab=tab, pad=True
         )
         require(
             down[tab + 1].in_rows and not down[tab + 1].in_sidebar,
             f"Down on the Controls page's tab {tab} goes into its card, not to the side bar",
         )
 
-    pages = drive(launcher, folder, "page-order", "Pad:RB Pad:RB Pad:LB", page=5, pad=True)
+    pages = drive(launcher, folder, "page-order", "Pad:RB Pad:RB Pad:LB", page=6, pad=True)
     require(
-        all(f"page {page}" in step.view for step, page in zip(pages, (7, 6, 7), strict=True)),
-        "Bumpers follow Experimental, Achievements and Troubleshooting in both directions",
+        all(f"page {page}" in step.view for step, page in zip(pages, (8, 7, 8), strict=True)),
+        "Bumpers follow Movies, Achievements and Troubleshooting in both directions",
     )
-    pad = drive(launcher, folder, "pad", "Pad:Down Pad:B Pad:Down Pad:A Pad:RB", page=1, pad=True)
+    pad = drive(launcher, folder, "pad", "Pad:Down Pad:B Pad:Down Pad:A Pad:RB Pad:B Pad:B Pad:RB", page=1, pad=True)
     require(pad[0].in_rows, "the D-pad reaches the page's controls")
     require(pad[1].in_sidebar, "B takes the cursor back to the side bar")
     require("page 2" in pad[3].view and not pad[3].in_sidebar, "A on a side bar entry opens its page and goes into it")
-    require("page 3" in pad[4].view and pad[4].in_sidebar, "the right bumper steps from Controls to Movies")
+    require("page 2" in pad[4].view, "the active volume slider keeps its bumper modifier")
+    require("page 3" in pad[7].view and pad[7].in_sidebar, "the right bumper steps from Audio to Controls")
 
-    steps_to_fire = 13
+    steps_to_fire = 5
     steps = " ".join(["Tab"] * steps_to_fire) + " Pad:A Pad:A Pad:A Pad:B Pad:A Pad:Down Pad:B Pad:Down"
-    capture = drive(launcher, folder, "capture", steps, page=2, tab=1, pad=True)[steps_to_fire - 1 :]
+    capture = drive(launcher, folder, "capture", steps, page=4, tab=1, pad=True)[steps_to_fire - 1 :]
     first = capture[0].place, capture[0].scroll
     require(" button " in capture[1].view, "A on a gamepad button waits for the new button")
     require(

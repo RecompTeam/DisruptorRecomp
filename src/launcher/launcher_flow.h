@@ -113,10 +113,10 @@ std::wstring quote(const std::wstring& argument);
 // Whole paths: the disc lives with the player's files, which need not be beside the program.
 std::vector<std::string> game_arguments(const std::filesystem::path& program, const VerifiedDisc& disc);
 
-constexpr int slider_steps = 200;
+using settings::slider_steps;
 std::wstring value_text(const Option& option, int value);
 // Sensitivity spans 0.005 to 2.000, so its slider is logarithmic like the in-game one.
-int to_position(const Option& option, int value, int highest);
-int from_position(const Option& option, int position, int highest);
+using settings::to_position;
+using settings::from_position;
 
 } // namespace disruptor::launcher

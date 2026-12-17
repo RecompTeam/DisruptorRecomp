@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <span>
@@ -94,5 +95,30 @@ inline constexpr std::array<PadAction, 10> pad_actions = {{
     {"select", "Map", "back"},
     {"start", "Pause", "start"},
 }};
+
+// Keep every menu action reachable when a face button moves to a trigger or a stick.
+struct MenuPad {
+    std::array<std::string_view, pad_sources.size()> sources{};
+
+    MenuPad() {
+        for (std::size_t i = 0; i < sources.size(); ++i) sources[i] = pad_sources[i].source;
+    }
+
+    void bind(std::string_view usual, std::string_view actual) {
+        const auto* button = pad_source(usual);
+        const auto found = std::find(sources.begin(), sources.end(), actual);
+        if (button && found != sources.end()) std::swap(sources[button - pad_sources.data()], *found);
+    }
+
+    std::string_view source(std::string_view usual) const {
+        const auto* button = pad_source(usual);
+        return button ? sources[button - pad_sources.data()] : usual;
+    }
+
+    std::string_view control(std::string_view actual) const {
+        const auto found = std::find(sources.begin(), sources.end(), actual);
+        return found == sources.end() ? actual : pad_sources[found - sources.begin()].source;
+    }
+};
 
 } // namespace disruptor::settings

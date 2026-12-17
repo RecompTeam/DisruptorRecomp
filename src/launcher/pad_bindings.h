@@ -25,6 +25,7 @@ public:
     // Puts `source` alone on `field`. Others give it up, and an action left with nothing takes the field's old source.
     std::optional<std::string> assign(std::string_view field, const std::string& source);
     bool save() const;
+    void apply(void (*set)(const char*, const char*)) const;
 
 private:
     std::filesystem::path file_;

@@ -14,134 +14,28 @@
 namespace fs = std::filesystem;
 namespace disruptor::launcher {
 namespace {
-constexpr const wchar_t* pages[] = {L"Display", L"Enhancements", L"Controls", L"Movies", L"Audio", L"Experimental",
-                                    L"Troubleshooting", L"Achievements"};
+constexpr const wchar_t* pages[] = {L"Display", L"Graphics", L"Audio", L"Controls", L"Keybindings",
+                                    L"System", L"Movies", L"Troubleshooting", L"Achievements"};
+using settings::placed;
+using settings::automatic_parent;
 constexpr const char* rate_key = "video.frame_interpolation_fps";
 constexpr const char* frames_key = "video.frame_interpolation";
-
-constexpr const char* automatic_parent(std::string_view key) {
-    if (key == "disruptor.high_precision_camera") return "disruptor.mouse_aim";
-    if (key == "disruptor.probe_lighting") return "disruptor.shot_lights";
-    if (key == "disruptor.sun_lighting") return "disruptor.dynamic_shadows";
-    return nullptr;
-}
-
-constexpr Placement placed[] = {
-    {"video.renderer", Page::experimental, "Graphics"},
-    {"video.fullscreen", Page::display},
-    {"video.vsync", Page::display},
-    {"disruptor.resolution", Page::display},
-    {"video.aspect_ratio", Page::display},
-    {"video.supersampling", Page::display},
-    {"disruptor.render_thread", Page::display},
-    {"disruptor.hud_scale", Page::display},
-    {"disruptor.dynamic_resolution", Page::display},
-    {"disruptor.frame_unlock", Page::enhancements, "Frame rate"},
-    {"video.frame_interpolation", Page::enhancements},
-    {"video.frame_interpolation_fps", Page::enhancements, nullptr, 1},
-    {"disruptor.geometry_correction", Page::enhancements},
-    {"disruptor.perspective_textures", Page::enhancements},
-    {"disruptor.gap_filling", Page::enhancements},
-    {"disruptor.smooth_fade", Page::enhancements},
-    {"disruptor.draw_distance", Page::enhancements, "Picture"},
-    {"disruptor.camera_sway", Page::enhancements},
-    {"disruptor.depth_sorted_world", Page::enhancements},
-    {"disruptor.multisampling", Page::enhancements},
-    {"disruptor.texture_filtering", Page::enhancements},
-    {"disruptor.enhanced_skyboxes", Page::enhancements},
-    {"disruptor.facing_sprites", Page::enhancements},
-    {"disruptor.ambient_occlusion", Page::enhancements, "Shading"},
-    {"disruptor.occlusion_reach", Page::enhancements, nullptr, 1},
-    {"disruptor.occlusion_strength", Page::enhancements, nullptr, 1},
-    {"disruptor.skip_intro", Page::enhancements, "Startup"},
-    {"disruptor.modern_controls", Page::controls, "Scheme"},
-    {"disruptor.auto_switch_weapons", Page::controls, "Weapons and psionics"},
-    {"disruptor.number_keys", Page::controls},
-    {"disruptor.psionic_keys_use", Page::controls, nullptr, 1},
-    {"disruptor.mouse_aim", Page::controls, "Mouse look"},
-    {"disruptor.high_precision_camera", Page::controls, nullptr, 1},
-    {"disruptor.invert_horizontal", Page::controls, nullptr, 1},
-    {"disruptor.horizontal_sensitivity", Page::controls, nullptr, 1},
-    {"disruptor.vertical_look", Page::controls},
-    {"disruptor.invert_vertical", Page::controls, nullptr, 1},
-    {"disruptor.separate_vertical_speed", Page::controls, nullptr, 1},
-    {"disruptor.vertical_sensitivity", Page::controls, nullptr, 1},
-    {"disruptor.hide_mouse_cursor", Page::controls},
-    {"disruptor.auto_aim", Page::controls, "Aiming"},
-    {"disruptor.crosshair", Page::controls},
-    {"disruptor.crosshair_shape", Page::controls, nullptr, 1},
-    {"disruptor.crosshair_size", Page::controls, nullptr, 1},
-    {"disruptor.crosshair_colour", Page::controls, nullptr, 1},
-    {"disruptor.crosshair_opacity", Page::controls, nullptr, 1},
-    {"disruptor.impact_indicator", Page::controls, nullptr, 1},
-    {"disruptor.impact_size", Page::controls, nullptr, 2},
-    {"disruptor.impact_colour", Page::controls, nullptr, 2},
-    {"disruptor.impact_opacity", Page::controls, nullptr, 2},
-    {"disruptor.mouse_wheel_switching", Page::controls, "Weapons and psionics"},
-    {"disruptor.stick_layout", Page::controls, "Gamepad"},
-    {"disruptor.look_speed", Page::controls, nullptr, 1},
-    {"disruptor.look_deadzone", Page::controls, nullptr, 1},
-    {"disruptor.invert_look", Page::controls, nullptr, 1},
-    {"controller.deadzone", Page::controls},
-    {"disruptor.analog_movement", Page::controls},
-    {"disruptor.vibration", Page::controls},
-    {"disruptor.movie_filter", Page::movies},
-    {"disruptor.movie_fill", Page::movies},
-    {"disruptor.hd_movies", Page::movies},
-    {"audio.master_volume", Page::audio},
-    {"disruptor.music_volume", Page::audio},
-    {"disruptor.sound_volume", Page::audio},
-    {"disruptor.bass_cut", Page::audio},
-    {"disruptor.mute_in_background", Page::audio},
-    {"audio.muted", Page::audio},
-    {"disruptor.field_of_view", Page::experimental, "Camera"},
-    {"disruptor.camera_projection", Page::experimental},
-    {"disruptor.shot_lights", Page::experimental, "Dynamic shadows and lighting"},
-    {"disruptor.shot_light_strength", Page::experimental, nullptr, 1},
-    {"disruptor.probe_lighting", Page::experimental, nullptr, 1},
-    {"disruptor.probe_strength", Page::experimental, nullptr, 2},
-    {"disruptor.dynamic_shadows", Page::experimental},
-    {"disruptor.shadow_strength", Page::experimental, nullptr, 1},
-    {"disruptor.shadow_fill", Page::experimental, nullptr, 1},
-    {"disruptor.shadow_underneath", Page::experimental, nullptr, 1},
-    {"disruptor.sun_lighting", Page::experimental, nullptr, 1},
-    {"disruptor.sun_turn", Page::experimental, nullptr, 2},
-    {"disruptor.sun_raise", Page::experimental, nullptr, 2},
-    {"disruptor.air_light", Page::experimental, nullptr, 1},
-    {"disruptor.air_open", Page::experimental, nullptr, 1},
-    {"disruptor.air_haze", Page::experimental, nullptr, 1},
-    {"disruptor.air_sun", Page::experimental, nullptr, 1},
-    {"disruptor.air_lamps", Page::experimental, nullptr, 1},
-    {"disruptor.air_shots", Page::experimental, nullptr, 1},
-    {"disruptor.selection_wheels", Page::experimental, "Controls"},
-    {"disruptor.detailed_logging", Page::troubleshooting, "Logging"},
-    {"disruptor.achievements", Page::achievements, "Unlocks"},
-    {"disruptor.achievements_encore", Page::achievements},
-    {"disruptor.achievements_unofficial", Page::achievements},
-    {"disruptor.achievements_sound", Page::achievements},
-    {"disruptor.achievements_popups", Page::achievements, "Notifications"},
-    {"disruptor.achievements_popup_time", Page::achievements, nullptr, 1},
-    {"disruptor.achievements_corner", Page::achievements},
-    {"disruptor.achievements_progress", Page::achievements},
-};
 
 bool listed(const std::vector<std::string>& discs, const std::string& path) {
     return std::find(discs.begin(), discs.end(), path) != discs.end();
 }
 } // namespace
 
-ControlsTab controls_tab_of(std::string_view section_key) {
-    if (section_key == "disruptor.mouse_aim" || section_key == "disruptor.auto_aim" ||
-        section_key == "disruptor.mouse_wheel_switching") return ControlsTab::mouse;
-    if (section_key == "disruptor.stick_layout") return ControlsTab::gamepad;
-    return ControlsTab::keys;
+ControlsTab controls_tab_of(std::string_view key) {
+    if (key == "disruptor.mouse_aim") return ControlsTab::mouse;
+    if (key == "disruptor.stick_layout") return ControlsTab::gamepad;
+    if (key == "disruptor.auto_aim") return ControlsTab::aiming;
+    return ControlsTab::gameplay;
 }
 
 std::span<const Placement> layout() { return placed; }
 bool row_shown(std::string_view key) {
-    return !settings::always_enabled(key) && !settings::fixed_player_value(key) && !automatic_parent(key) &&
-           (settings::kAirLightControlsVisible || !key.starts_with("disruptor.air_")) &&
-           key != "disruptor.sun_turn" && key != "disruptor.sun_raise" && key != rate_key;
+    return settings::player_row(key) && key != rate_key;
 }
 std::vector<int> interpolation_rate_choices(int top, int retained) {
     top = std::clamp(std::max(top, retained), kDisruptorPresentRateLowest, kDisruptorPresentRateHighest);
@@ -268,7 +162,7 @@ int SettingsFile::highest(const Option& option) const {
 int SettingsFile::shown(const Option& option) const {
     if (settings::always_enabled(option.key)) return 1;
     if (std::string_view(option.key) == "disruptor.sun_lighting")
-        return settings::sky_lighting_enabled(settings_, settings_.dynamic_shadows);
+        return settings::sky_lighting_enabled(settings_, shown(*find_option("disruptor.dynamic_shadows")) != 0);
     if (const char* parent = automatic_parent(option.key)) return shown(*find_option(parent));
     const int value = stored(settings_, option);
     if (option.kind == Kind::toggle) return value != 0;
@@ -315,12 +209,16 @@ bool SettingsFile::set_interpolation_rate(int rate) {
     });
 }
 
-bool SettingsFile::reset(Page page) {
-    return change([page](Settings& settings) {
-        for (const auto& option : options()) {
-            const auto row = std::ranges::find_if(placed, [&](const Placement& one) { return std::string_view(one.key) == option.key; });
-            if (row != std::end(placed) && row->page == page && (row_shown(row->key) || std::string_view(row->key) == rate_key))
-                option.set(settings, option.initial);
+bool SettingsFile::reset(Page page, int tab) {
+    return change([page, tab](Settings& settings) {
+        int current = -1;
+        for (const auto& row : placed) {
+            if (row.page != page) continue;
+            if (row.group) current = static_cast<int>(controls_tab_of(row.key));
+            if (page == Page::controls && tab >= 0 && current != tab) continue;
+            if (!row_shown(row.key) && std::string_view(row.key) != rate_key) continue;
+            const auto& option = *find_option(row.key);
+            option.set(settings, option.initial);
         }
     });
 }

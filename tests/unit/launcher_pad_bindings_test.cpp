@@ -60,6 +60,18 @@ void reading(const fs::path& folder) {
             "the mapping is read with comments cut, case aside, none as nothing and unnamed fields at their defaults");
 }
 
+void menu_controls() {
+    disruptor::settings::MenuPad pad;
+    require(pad.control("b") == "b", "the default cancel button is B");
+    pad.bind("a", "righttrigger");
+    pad.bind("b", "a");
+    pad.bind("y", "b");
+    require(pad.control("a") == "b" && pad.source("b") == "a", "cancel and its prompt follow Jump");
+    require(pad.control("righttrigger") == "a", "a trigger can confirm");
+    for (const auto& button : disruptor::settings::pad_sources)
+        require(pad.control(pad.source(button.source)) == button.source, "each shortcut has a distinct input");
+}
+
 void assigning() {
     PadBindings pads("unused.ini");
     require(pads.uses_defaults(), "a new mapping is the default one");
@@ -197,6 +209,32 @@ void families() {
     event.gbutton.which = 4;
     used.note(event);
     require(used.id() == 0, "a release alone does not change the pad in use");
+    used.start(7);
+    require(used.hide_pointer() && used.pad_last(), "a connected pad starts menus without a pointer");
+    event = {};
+    event.type = SDL_EVENT_MOUSE_MOTION;
+    used.note(event);
+    require(used.hide_pointer(), "stationary pointer events do not steal pad navigation");
+    event.motion.xrel = 2;
+    used.note(event);
+    require(used.mouse_last() && !used.hide_pointer() && !used.pad_last(), "moving the mouse restores the pointer");
+    event = {};
+    event.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+    event.gaxis.which = 7;
+    event.gaxis.value = 700;
+    used.note(event);
+    require(!used.hide_pointer(), "stick drift does not hide the pointer");
+    event.gaxis.value = 23000;
+    used.note(event);
+    require(used.hide_pointer() && !used.mouse_last(), "using the stick hides the pointer");
+    event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    used.note(event);
+    require(!used.hide_pointer(), "a click restores the pointer without motion");
+    used.start(7);
+    event.type = SDL_EVENT_GAMEPAD_REMOVED;
+    event.gdevice.which = 7;
+    used.note(event);
+    require(!used.hide_pointer(), "disconnecting the active controller returns control to the mouse");
 }
 
 void writing(const fs::path& folder) {
@@ -252,6 +290,7 @@ int main() {
         fs::create_directories(folder);
         defaults(folder);
         reading(folder);
+        menu_controls();
         assigning();
         hand_edits(folder);
         printed_names();

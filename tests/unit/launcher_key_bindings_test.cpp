@@ -3,6 +3,7 @@
 #include "game/settings/pick_keys.h"
 #include "game/settings/second_keys.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -191,7 +192,15 @@ void schemes() {
 }
 
 void reserved() {
-    for (const char* name : {"Escape", "esc", "`", "B", "b", "F1", "f12"})
+    const bool lists_menu = std::ranges::any_of(fixed_keys(), [](const FixedKey& key) {
+        return std::string_view(key.keys).starts_with("Backquote");
+    });
+#if DISRUPTOR_DEV_TOOLS
+    require(lists_menu && reserved_key("`"), "developer builds reserve the menu shortcut");
+#else
+    require(!lists_menu && !reserved_key("`"), "players can bind the unused key");
+#endif
+    for (const char* name : {"Escape", "esc", "B", "b", "F1", "f12"})
         require(reserved_key(name), "the game's own keys cannot be bound");
     for (const char* name : {"W", "F", "]", "F13", "Return", "Space", "Right Shift"})
         require(!reserved_key(name), "other keys can");

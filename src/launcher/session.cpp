@@ -440,8 +440,8 @@ void Session::start_settings_over() {
     }
 }
 
-void Session::reset_page(Page page) {
-    if (editable()) saved(settings_.reset(page), L"The settings on this page are those of a new installation again");
+void Session::reset_page(Page page, int tab) {
+    if (editable()) saved(settings_.reset(page, tab), L"Defaults restored");
 }
 
 void Session::visit_movies() {

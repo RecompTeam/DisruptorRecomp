@@ -108,6 +108,11 @@ std::optional<std::string> PadBindings::assign(std::string_view field, const std
     return swapped;
 }
 
+void PadBindings::apply(void (*set)(const char*, const char*)) const {
+    for (std::size_t index = 0; index < field_count; ++index)
+        set(fields[index], sources_[index].c_str());
+}
+
 bool PadBindings::save() const {
     auto lines = read_lines(file_);
     if (!lines) return false;
