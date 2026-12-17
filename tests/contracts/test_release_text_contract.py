@@ -97,17 +97,20 @@ with (
     response_for.side_effect = [
         vt_response(200, "http://www.virustotal.com/_ah/upload/first"),
         vt_response(429),
-        vt_response(200, "https://www.virustotal.com/_ah/upload/second?ticket=2"),
+        vt_response(200, "https://bigfiles.virustotal.com/_ah/upload/second?ticket=2"),
         vt_response(200, {"id": "done"}),
     ]
     client.request(f"{release_virustotal.API}/files", image)
     require(
         [call.args for call in connect.return_value.putrequest.call_args_list]
         == [("POST", "/_ah/upload/first"), ("POST", "/_ah/upload/second?ticket=2")]
-        and all(call.args[0] == "www.virustotal.com" for call in connect.call_args_list),
+        and [call.args[0] for call in connect.call_args_list]
+        == ["www.virustotal.com"] * 3 + ["bigfiles.virustotal.com"],
         "retry with a fresh ticket and keep both uploads on HTTPS",
     )
     for authority in (
+        "bigfiles.virustotal.com.example.org",
+        "other.virustotal.com",
         "virustotal.com.example.org",
         "user@virustotal.com",
         "virustotal.com:8443",

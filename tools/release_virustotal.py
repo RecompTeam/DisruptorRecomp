@@ -17,6 +17,7 @@ from package_release import PLATFORMS, REPOSITORY, check_report_revision
 API = "https://www.virustotal.com/api/v3"
 DIRECT_LIMIT = 32_000_000
 API_HOSTS = {"www.virustotal.com", "virustotal.com"}
+UPLOAD_HOST = "bigfiles.virustotal.com"
 DOWNLOADS = tuple(name for platform in PLATFORMS.values() for name in platform.player_files)
 
 
@@ -67,7 +68,7 @@ class VirusTotal:
             except ValueError:
                 raise ValueError("Invalid VirusTotal endpoint") from None
             host = target.hostname or ""
-            if host not in API_HOSTS:
+            if host not in API_HOSTS and not (large and host == UPLOAD_HOST):
                 raise ValueError("Unexpected VirusTotal upload host")
             # Some tickets specify http. Only connect over HTTPS to the validated authority.
             if (
@@ -178,8 +179,9 @@ def main() -> None:
         except ValueError:
             raise ValueError("Invalid upload service address") from None
         host = destination.hostname or ""
-        if destination.netloc == host and re.fullmatch(r"(?:[a-z0-9-]{1,40}\.){1,6}(?:com|net|org|dev|io|app)", host):
-            print(f"VirusTotal upload service: {host}")
+        if host not in API_HOSTS | {UPLOAD_HOST}:
+            raise ValueError("Unexpected VirusTotal upload host")
+        print(f"VirusTotal upload service: {host}")
         digest = "aa63ffe2e30cd34faf22ca516b73759181f85257c596a9d615317105bd0ab835"
         report = client.file_report(digest)
         if report is None:
