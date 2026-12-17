@@ -938,17 +938,39 @@ def write_linux_archive(destination: Path, payload: dict[str, bytes]) -> None:
             raise SystemExit("Unexpected files after the Linux archive payload")
 
 
+def check_report_revision(commit: str, head: str) -> None:
+    """Allow a signed draft to survive fixes confined to the reporting tools."""
+    if not all(re.fullmatch("[0-9a-f]{40}", revision) for revision in (commit, head)):
+        raise SystemExit("Expected full release and workflow commit IDs")
+    if head == commit:
+        return
+    if subprocess.run(["git", "merge-base", "--is-ancestor", commit, head], cwd=ROOT, check=False).returncode:
+        raise SystemExit("The draft is not an ancestor of the reporting workflow")
+    allowed = {
+        ".github/workflows/virustotal.yml",
+        "tools/release_virustotal.py",
+        "tools/package_release.py",
+        "tests/contracts/test_release_text_contract.py",
+    }
+    changed = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", commit, head], cwd=ROOT
+    )
+    if set(changed.decode().split("\0")) - allowed - {""}:
+        raise SystemExit("Files outside the reporting tools differ from the signed release")
+
+
 def collect_reports(work: Path, repository: str, version: str, commit: str, digests: dict[str, str]) -> dict[str, str]:
     """Run the release workflow and keep its hash-keyed results for previews."""
     downloads = {name: digests[name] for system in PLATFORMS.values() for name in system.player_files}
     snapshot = ROOT / "release" / "notes" / f"{version}.virustotal.json"
-    head = subprocess.check_output(["gh", "api", f"repos/{repository}/commits/main", "--jq", ".sha"], text=True)
-    if head.strip() != commit:
-        raise SystemExit("The release draft and main must point to the same commit before scanning")
+    head = subprocess.check_output(["gh", "api", f"repos/{repository}/commits/main", "--jq", ".sha"], text=True).strip()
+    if head != source_commit():
+        raise SystemExit("The reporting tools must match main before scanning")
+    check_report_revision(commit, head)
     dispatch = {
         "ref": "main",
         "return_run_details": True,
-        "inputs": {"version": version, "digests": json.dumps(downloads)},
+        "inputs": {"version": version, "digests": json.dumps(downloads), "revision": head},
     }
     endpoint = f"repos/{repository}/actions/workflows/virustotal.yml/dispatches"
     response = subprocess.check_output(
@@ -956,6 +978,11 @@ def collect_reports(work: Path, repository: str, version: str, commit: str, dige
     )
     run = str(int(json.loads(response)["workflow_run_id"]))
     print(f"VirusTotal reports: https://github.com/{repository}/actions/runs/{run}", flush=True)
+    actual = subprocess.check_output(
+        ["gh", "api", f"repos/{repository}/actions/runs/{run}", "--jq", ".head_sha"], text=True
+    )
+    if actual.strip() != head:
+        raise SystemExit("The scanner workflow ran on a different revision")
     subprocess.run(["gh", "run", "watch", run, "--repo", repository, "--exit-status", "--interval", "15"], check=True)
     with tempfile.TemporaryDirectory(dir=work) as folder:
         subprocess.run(
@@ -985,6 +1012,8 @@ def add_to_release(
     platform: Platform,
     uploads: list[str],
     linux_digests: dict[str, str],
+    *,
+    resume: bool = False,
 ) -> None:
     """Uploads `platform`'s files to the draft Windows made from the same commit, adds its install lines and
     publishes it."""
@@ -1000,6 +1029,8 @@ def add_to_release(
     if release["targetCommitish"] != commit:
         raise SystemExit(f"{version} was made from {release['targetCommitish']}, this build from {commit}")
     expected = verify_windows_draft(work, repository, version, commit, release["assets"]) | linux_digests
+    if resume and not release["isDraft"]:
+        raise SystemExit("Expected an unpublished draft")
     body = with_install(release["body"].replace("\r\n", "\n"), platform)
     scores = None
     if release["isDraft"]:
@@ -1009,6 +1040,8 @@ def add_to_release(
             raise SystemExit("The draft contains a different Linux asset. Check the original signed packing.")
         missing = [path for path in uploads if Path(path).name not in remote]
         if missing:
+            if resume:
+                raise SystemExit("The signed draft is missing Linux assets")
             verify_draft_assets(repository, version, commit, {name: expected[name] for name in remote})
             subprocess.run(["gh", "release", "upload", version, "--repo", repository, *missing], check=True)
         if all(name in expected for system in PLATFORMS.values() for name in system.player_files):
@@ -1214,12 +1247,26 @@ def verify_windows_draft(work: Path, repository: str, version: str, commit: str,
         return {**content, **downloaded}
 
 
-def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str, *, skip_smoke: bool = False) -> None:
+def publish(
+    work: Path,
+    version: str,
+    platform: Platform,
+    stamp: Path,
+    text: str,
+    *,
+    skip_smoke: bool = False,
+    resume_signed: str | None = None,
+) -> None:
     """Signs and uploads the packing in `work` once it is a clean packing of the checkout's commit, unchanged since,
     passed by the smoke test unless explicitly waived, and the build workflow passed on that commit."""
     if checkout_changed():
         raise SystemExit("The checkout has uncommitted changes: a release names its commit")
     commit = source_commit()
+    if resume_signed is not None:
+        if platform.name != "linux" or skip_smoke:
+            raise SystemExit("Resuming a signed draft requires the final Linux step with smoke checks")
+        check_report_revision(resume_signed, commit)
+        commit = resume_signed
     record = check_packed(work, version, platform, commit)
     player_file = SMOKE_FILES[platform.name]
     if skip_smoke:
@@ -1259,6 +1306,8 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
     signed.append(packages / f"{PACKAGE_ID}-{platform.channel}.intoto.jsonl")
     if platform.name == "linux" and all(item.is_file() for item in signed):
         print("Reusing the Linux signatures for verification in the upload snapshot")
+    elif resume_signed is not None:
+        raise SystemExit("Resuming a draft requires all original signatures")
     else:
         if platform.name == "linux":
             prior = subprocess.run(
@@ -1291,7 +1340,9 @@ def publish(work: Path, version: str, platform: Platform, stamp: Path, text: str
     if platform.name == "linux":
         with tempfile.TemporaryDirectory(prefix=".linux-upload-", dir=work) as folder:
             snapshot, digests = upload_snapshot(platform, Path(folder), uploads, players, selected, version, commit)
-            add_to_release(work, repository, version, commit, platform, snapshot, digests)
+            add_to_release(
+                work, repository, version, commit, platform, snapshot, digests, resume=resume_signed is not None
+            )
         return
     (work / "body.md").write_text(release_body(text), encoding="utf-8", newline="\n")
     if remote_tag_commit(version) is not None:
@@ -1350,11 +1401,14 @@ def main() -> None:
         "--no-delta", action="store_true", help="do not fetch the previous release to build a delta package"
     )
     parser.add_argument("--publish", action="store_true", help="create the GitHub release and upload the packages")
+    parser.add_argument("--resume-signed", metavar="SHA", help="finish a fully uploaded draft after a reporting fix")
     parser.add_argument("--sign", action="store_true", help="sign the packages without publishing them")
     parser.add_argument(
         "--skip-smoke", action="store_true", help="explicitly waive the smoke test and update rehearsal"
     )
     args = parser.parse_args()
+    if args.resume_signed is not None and (not args.publish or args.sign):
+        parser.error("--resume-signed requires --publish without --sign")
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?", args.version):
         parser.error("version must be a release tag such as v0.3.1")
     if args.preview_notes:
@@ -1381,7 +1435,15 @@ def main() -> None:
     work = (args.output / args.version).resolve() / platform.name
     stamp = smoke_stamp(args.output.resolve(), args.version, platform)
     if args.publish:
-        publish(work, args.version, platform, stamp, release_text(args.version), skip_smoke=args.skip_smoke)
+        publish(
+            work,
+            args.version,
+            platform,
+            stamp,
+            release_text(args.version),
+            skip_smoke=args.skip_smoke,
+            resume_signed=args.resume_signed,
+        )
         return
 
     build = args.build.resolve()

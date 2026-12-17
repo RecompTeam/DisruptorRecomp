@@ -12,21 +12,24 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from package_release import PLATFORMS, REPOSITORY
+from package_release import PLATFORMS, REPOSITORY, check_report_revision
 
 API = "https://www.virustotal.com/api/v3"
+DIRECT_LIMIT = 32_000_000
+API_HOSTS = {"www.virustotal.com", "virustotal.com"}
 DOWNLOADS = tuple(name for platform in PLATFORMS.values() for name in platform.player_files)
 
 
 def fetch(directory: Path, version: str, digests: dict[str, str]) -> None:
-    """Download only the expected files from a draft made from the running workflow's commit."""
+    """Download only the expected files from a verified draft."""
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?", version):
         raise SystemExit("Invalid release tag")
     release = ["gh", "release"]
     target = [version, "--repo", REPOSITORY.removeprefix("https://github.com/")]
     draft = json.loads(subprocess.check_output([*release, "view", *target, "--json", "isDraft,targetCommitish,assets"]))
-    if not draft["isDraft"] or draft["targetCommitish"] != os.environ["GITHUB_SHA"]:
-        raise SystemExit("Expected a draft from the current main commit")
+    if not draft["isDraft"]:
+        raise SystemExit("Expected a draft release")
+    check_report_revision(draft["targetCommitish"], os.environ["GITHUB_SHA"])
     remote = {asset["name"]: asset.get("digest") for asset in draft["assets"]}
     patterns = []
     for name in DOWNLOADS:
@@ -53,15 +56,33 @@ class VirusTotal:
 
     def request(self, url: str, file: Path | None = None) -> dict:
         """Pace all calls, including retries, within the public four-requests-per-minute quota."""
-        target = urlsplit(url)
-        if target.scheme != "https" or target.hostname not in {"www.virustotal.com", "virustotal.com"}:
-            raise ValueError("Unexpected VirusTotal upload host")
+        large = file is not None and file.stat().st_size > DIRECT_LIMIT
         for attempt in range(3):
+            # The upload ticket is single-use, including after an interrupted POST.
+            address = self.request(f"{API}/files/upload_url")["data"] if large else url
+            if not isinstance(address, str) or any(ord(char) <= 32 or ord(char) >= 127 for char in address):
+                raise ValueError("Invalid VirusTotal endpoint")
+            try:
+                target = urlsplit(address)
+            except ValueError:
+                raise ValueError("Invalid VirusTotal endpoint") from None
+            host = target.hostname or ""
+            if host not in API_HOSTS:
+                raise ValueError("Unexpected VirusTotal upload host")
+            # Some tickets specify http. Only connect over HTTPS to the validated authority.
+            if (
+                target.netloc.lower() not in {host, f"{host}:443"}
+                or target.scheme not in ({"http", "https"} if large else {"https"})
+                or target.fragment
+                or not target.path.startswith("/")
+                or target.path.startswith("//")
+            ):
+                raise ValueError("Invalid VirusTotal endpoint")
             time.sleep(max(0, self.next_request - time.monotonic()))
             if time.monotonic() >= self.deadline:
                 raise TimeoutError("VirusTotal analysis timed out")
             self.next_request = time.monotonic() + 16
-            connection = http.client.HTTPSConnection(target.hostname, timeout=90)
+            connection = http.client.HTTPSConnection(host, timeout=90)
             path = target.path + ("?" + target.query if target.query else "")
             try:
                 if file is None:
@@ -82,14 +103,18 @@ class VirusTotal:
                         connection.send(stream)
                     connection.send(end)
                 response = connection.getresponse()
-                if response.status == 404 and re.fullmatch(r"/api/v3/files/[a-f0-9]{64}", path):
+                if file is None and response.status == 404 and re.fullmatch(r"/api/v3/files/[a-f0-9]{64}", path):
                     return {}
-                if response.status == 429 and attempt < 2:
-                    self.next_request = time.monotonic() + 60
+                if response.status in {408, 429, 500, 502, 503, 504} and attempt < 2:
+                    if response.status == 429:
+                        self.next_request = time.monotonic() + 60
                     continue
                 if response.status != 200:
                     raise RuntimeError(f"VirusTotal returned HTTP {response.status}")
                 return json.load(response)
+            except (TimeoutError, ConnectionError, http.client.IncompleteRead):
+                if attempt == 2:
+                    raise
             finally:
                 connection.close()
         raise RuntimeError("VirusTotal quota exhausted")
@@ -120,10 +145,7 @@ class VirusTotal:
                     pending[digest] = None
                 continue
             file = directory / name
-            url = f"{API}/files"
-            if file.stat().st_size > 32_000_000:
-                url = self.request(f"{API}/files/upload_url")["data"]
-            pending[digest] = self.request(url, file)["data"]["id"]
+            pending[digest] = self.request(f"{API}/files", file)["data"]["id"]
         while pending:
             for digest, analysis in list(pending.items()):
                 if analysis is None:

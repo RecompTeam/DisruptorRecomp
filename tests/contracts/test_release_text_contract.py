@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from fractions import Fraction
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 CHANGELOG = (
@@ -47,6 +47,82 @@ require(
 )
 package_release = importlib.import_module("package_release")
 release_virustotal = importlib.import_module("release_virustotal")
+
+with patch.object(subprocess, "run") as git_run, patch.object(subprocess, "check_output") as git_files:
+    source, workflow = "a" * 40, "b" * 40
+    git_run.return_value.returncode = 0
+    git_files.return_value = b"tools/release_virustotal.py\0"
+    package_release.check_report_revision(source, workflow)
+    git_files.return_value += b"src/game/host.cpp\0"
+    require(
+        refused(lambda: package_release.check_report_revision(source, workflow)), "game changes require a new build"
+    )
+    git_files.return_value = b""
+    git_run.return_value.returncode = 1
+    require(
+        refused(lambda: package_release.check_report_revision(source, workflow)), "reject unrelated release history"
+    )
+
+
+with (
+    patch.object(package_release, "source_commit", return_value=workflow),
+    patch.object(subprocess, "check_output", side_effect=[workflow, '{"workflow_run_id": 3}', source]) as api,
+    patch.object(subprocess, "run") as gh_run,
+):
+    hashes = dict.fromkeys(release_virustotal.DOWNLOADS, "c" * 64)
+    require(
+        refused(lambda: package_release.collect_reports(ROOT, "owner/repo", "v1.0.0", workflow, hashes)),
+        "refuse a scan dispatched after main moved",
+    )
+    require(json.loads(api.call_args_list[1].kwargs["input"])["inputs"]["revision"] == workflow, "pin the scanner SHA")
+    gh_run.assert_not_called()
+
+
+def vt_response(status: int, data: object = None) -> Mock:
+    response = Mock(status=status)
+    response.read.return_value = json.dumps({"data": data}).encode()
+    return response
+
+
+with (
+    tempfile.TemporaryDirectory() as folder,
+    patch.object(release_virustotal, "DIRECT_LIMIT", 2),
+    patch.object(release_virustotal.time, "sleep"),
+    patch.object(release_virustotal.http.client, "HTTPSConnection") as connect,
+):
+    image = Path(folder) / "test.AppImage"
+    image.write_bytes(b"ELF")
+    client = release_virustotal.VirusTotal("test")
+    response_for = connect.return_value.getresponse
+    response_for.side_effect = [
+        vt_response(200, "http://www.virustotal.com/_ah/upload/first"),
+        vt_response(429),
+        vt_response(200, "https://www.virustotal.com/_ah/upload/second?ticket=2"),
+        vt_response(200, {"id": "done"}),
+    ]
+    client.request(f"{release_virustotal.API}/files", image)
+    require(
+        [call.args for call in connect.return_value.putrequest.call_args_list]
+        == [("POST", "/_ah/upload/first"), ("POST", "/_ah/upload/second?ticket=2")]
+        and all(call.args[0] == "www.virustotal.com" for call in connect.call_args_list),
+        "retry with a fresh ticket and keep both uploads on HTTPS",
+    )
+    for authority in (
+        "virustotal.com.example.org",
+        "user@virustotal.com",
+        "virustotal.com:8443",
+        "[secret-ticket]",
+        "secret-ticket",
+    ):
+        connect.reset_mock()
+        response_for.side_effect = [vt_response(200, f"https://{authority}/_ah/upload/secret-ticket")]
+        try:
+            client.request(f"{release_virustotal.API}/files", image)
+        except ValueError as error:
+            require("secret-ticket" not in str(error), "upload tickets must not reach logs")
+        else:
+            raise AssertionError("untrusted upload destination accepted")
+        connect.return_value.putrequest.assert_not_called()
 
 with tempfile.TemporaryDirectory() as folder:
     directory = Path(folder)
