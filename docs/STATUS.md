@@ -1,58 +1,56 @@
 # Project status
 
-The project is in **Beta**. The whole campaign can be played through.
+[**Disruptor Recompiled 0.24.0**](https://github.com/RecompTeam/DisruptorRecomp/releases/tag/v0.24.0) is the first **Beta**, released on 17 December 2026.
+The campaign is playable from start to finish on Windows. A Steam Deck player reached the first mission on Linux. A full Linux playthrough remains unconfirmed.
 
-The table below records checks made on **21 November 2026** with release build 0.17.0.
+## What you need
 
-| Area | Verified in 0.17.0 |
+Both platforms require a graphics driver with OpenGL 3.3 or newer.
+The release page links to a VirusTotal report for each of the four signed downloads.
+
+| Platform | Downloads | Updates |
+| --- | --- | --- |
+| Windows 10 or 11 x64 | Installer or portable ZIP | Built into both |
+| Linux x64 with glibc 2.35 or newer | AppImage or portable tar.gz | Built into the AppImage. [Update the tar.gz manually](PLAYING.md#install). |
+
+Supply your own [Disruptor (USA, SLUS-00224) disc image](DISC.md). The launcher verifies it before play.
+You can add [French, German or Japanese](PLAYING.md#other-languages) from a matching language disc. The US disc is still required.
+If you [build from source](BUILD.md#generated-game-code), you also need to generate the game code locally.
+
+## Playing the Beta
+
+Open **Options** from the title screen or pause with **Esc** or **P** during a mission.
+The game and launcher share [six settings pages](PLAYING.md#where-to-change-them). Most changes take effect immediately.
+If a new resolution leaves the screen blank, wait 15 seconds for the previous resolution to return.
+
+| Area | Available in 0.24.0 |
 | --- | --- |
-| Release | 0.17.0. Since 0.10.0 the game runs on PSXRecomp v0.3.4-alpha. |
-| Platform and disc | Windows x64 and Linux x64 (glibc 2.35 or newer). Disruptor USA, SLUS-00224 only. Earlier AppImage checks covered the launcher and the game from power-on through the intro under WSLg on Ubuntu 22.04. A level has not been played on Linux yet. |
-| Gameplay | The whole campaign can be played through on Windows. 60 FPS gameplay is on at first. Doors, a ridden lift, enemies and shots move on every frame under it. |
-| Rendering | OpenGL supports 1x–8x resolution and widescreen up to 32:9 or the window's shape, with 4x and 4:3 at first. Exact geometry, perspective textures, gap filling, a depth-sorted world, smooth distance fade and ambient occlusion are on at first. Anti-aliasing (MSAA / SSAA) and sprites that face the camera are optional. Movies show all 320 columns, cleaned of their blocks and scaled smoothly under Movie filter. Minor edge gaps and localized texture wobble can remain. |
-| Motion | 60 FPS gameplay, the render thread and smooth turning are on at first. In-between frames start at 60 FPS and can add frames up to 320 FPS. |
-| Controls | Modern or Classic controls, rebindable keys and gamepad buttons, and keyboard save naming. Gamepads support variable walking speed and optional vibration. Vertical mouse look has an Auto-aim option and a crosshair. Weapon and psionic wheels remain experimental. |
-| Settings | One settings table for the launcher and the in-game menu. The lighting options stay closed in releases while they are tested. |
-| Achievements | RetroAchievements sign-in in the launcher, with a choice of how unlocks show. |
-| Languages | A French, German or Japanese disc of the player's own can give the game its language. USA remains the required game disc. |
-| Save states | A save state loads in a build with the same generated code and memory layout, and in the language it was made in. After an update the launcher tries each older state once and carries over those that load. Memory cards carry across every release, so keep progress there. |
-| Automated checks | CI builds and runs unit tests and source contracts on Linux (GCC) and Windows (MinGW-w64). |
-| Release checks | Publishing requires a successful CI build for the release commit and verifies package digests and signatures. The owner waived the smoke tests and update rehearsal for 0.17.0. |
-| Player package | A Windows installer, a portable Windows ZIP, a Linux AppImage and a portable Linux tar.gz. Each holds the launcher, the game with its own enhancement package, OpenBIOS, the player's guide, the MIT license and dependency licenses. Each is signed with Sigstore. Players supply their own supported disc image. |
-| Launcher | Disc import and verification, direct play from a game manager, a choice of data folder, updates through Velopack for the installer, ZIP and AppImage, the player's guide, and a problem report with an optional detailed log. |
+| [Display](PLAYING.md#display) | The game starts at 4:3 with 4× internal resolution. Choose 1× to 8×, enable dynamic resolution or match the window up to 32:9. The widescreen HUD starts at 50%. |
+| [Motion](PLAYING.md#graphics-and-performance) | **60 FPS Gameplay** and **Frame Interpolation** both start on. The display target defaults to 60 FPS and goes up to 320 FPS. Interpolation adds frames between game updates. Some objects still update at 30 Hz. |
+| [Camera](PLAYING.md#camera-and-lighting) | Vertical mouse look rotates the view about 31° up or down. Panini projection reduces stretching at wide angles. The horizontal field of view ranges from 81° to 103° at 4:3. |
+| [Graphics](PLAYING.md#graphics-and-performance) | OpenGL is the default renderer. Enhanced skies, ambient occlusion, dynamic lighting and dynamic shadows start on. Updates keep your saved settings. Vulkan requires a [separate source build](BUILD.md#experimental-vulkan-renderer). |
+| [Controls](PLAYING.md#controls) | Use a controller or a keyboard and mouse throughout the menus. Remap buttons, save two keyboard and mouse profiles, test both sticks and preview the crosshair. Weapon and psionic selection wheels are optional. |
+| [Audio](PLAYING.md#audio) and [movies](PLAYING.md#movies) | Adjust master, music and effects volume separately. The optional HD pack includes 15 movies at 1080p and three opening logos. The audio comes from your disc. |
+| [RetroAchievements](PLAYING.md#retroachievements) | Sign in through the launcher to earn 52 achievements in casual mode. Hardcore mode is unavailable. |
 
-What changed in each release is in the [changelog](../CHANGELOG.md).
+**Use [memory card saves](PLAYING.md#saves) for long-term progress.** They carry across builds.
+Save states depend on the game build and language. After an update the launcher [tries each older state once](PLAYING.md#save-states-of-an-earlier-build) and keeps the originals in `saves/old-states/`.
+
+## What has been verified
+
+| Platform | Evidence and limits |
+| --- | --- |
+| Windows | [Full campaign playability was documented in 0.17.0](https://github.com/RecompTeam/DisruptorRecomp/blob/v0.17.0/docs/STATUS.md). A full playthrough on 0.24.0 remains unconfirmed. |
+| Linux and Steam Deck | A player [ran the first mission in Practice Mode](https://github.com/RecompTeam/DisruptorRecomp/issues/53#issuecomment-7443853616) on the native AppImage and reported slowdowns. Players later confirmed [HD movie playback in 0.21.0](https://github.com/RecompTeam/DisruptorRecomp/issues/64#issuecomment-7517044164) and [Play, Exit and cursor hiding on SteamOS in 0.23.0](https://github.com/RecompTeam/DisruptorRecomp/issues/70#issuecomment-7805784809). |
+| Both platforms | The [0.24.0 build and tests](https://github.com/RecompTeam/DisruptorRecomp/actions/runs/49948387469) passed on Windows with MinGW-w64 and Linux with GCC. These checks run [without the game](BUILD.md#without-the-game). |
 
 ## Remaining limits
 
-- 0.10.x may still break features that worked in 0.9.0. Please
-  [open an issue](https://github.com/RecompTeam/DisruptorRecomp/issues/new)
-  for anything that works worse.
-- A level has not been played on Linux yet.
-- Broad memory-card regression coverage remains unverified.
-- The source build requires local generation from the verified game executable.
-  Prebuilt release users only need their supported BIN/CUE disc image.
-- 60 FPS gameplay is on at first. Off, the game keeps the retail cadence of
-  about 30 unique world/camera frames per second. In-between frames add
-  presentation frames. Higher render resolution alone does not increase the
-  game cadence.
-- The game steps doors, lifts, enemies and shots on every second tick. Under
-  60 FPS gameplay a door is drawn half a step ahead on the frames in between.
-  A lift, an enemy and a shot are drawn half a step behind on the frames they
-  step, a lift with the view of a player it carries. So all of them move on
-  every frame. The other things the game updates at that rate still step at 30.
-- Enemies and bodies sort a little nearer than the game sorts them, together
-  with the items lying over them, so the floor under them does not cut them.
-  A wall or a shut door standing in front of one keeps it behind, also where
-  the game itself drew a pickup lying under a shut door over the door.
-- The widescreen sky and skyline are checked at 16:9, 21:9 and 32:9 in the
-  first mission only.
-- Vertical mouse look moves the horizon instead of turning the camera, about 31 degrees each way.
-- All eight sky panoramas have prepared upper extensions for vertical look, sampled through their original palettes.
-  Unknown panoramas retain the procedural extension. Mission 10's Earth has a continuous limb and a blended join.
-- 5x–7x resolution settings have automated coverage but have not been
-  individually exercised live.
-- Live volume adjustment and its relaunch persistence need user validation.
+- Small gaps between polygons and occasional texture wobble can still appear. Widescreen sky and skyline checks at 16:9, 21:9 and 32:9 covered the first mission only.
+- Automated tests cover 5×, 6× and 7× resolution. Individual gameplay checks at those scales remain unconfirmed.
+- Broader memory card testing, volume changes across restarts and the new Options menu on a physical controller still need confirmation on 0.24.0.
 
-See [build details](BUILD.md) and [disc requirements](DISC.md) before
-building or reporting a problem.
+If the game hangs at startup, check for a graphics driver update. This [resolved a startup freeze on AMD hardware](https://github.com/RecompTeam/DisruptorRecomp/issues/72) in 0.24.0.
+To [report a problem](PLAYING.md#reporting-a-problem), open **Troubleshooting → Report a problem** in the launcher and attach the ZIP with the mission name and steps to reproduce it.
+
+See the [changelog](../CHANGELOG.md) for changes in each release.
