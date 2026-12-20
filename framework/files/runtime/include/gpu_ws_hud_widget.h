@@ -92,6 +92,12 @@ static inline void psx_ws_hud_widgets_list_end(PsxWsHudWidgets *hud) {
     hud->in_hud_layer = 0;
 }
 
+/* The held weapon shares the HUD layer with animated indicators that also use additive blending. */
+static inline int psx_ws_hud_allows_flash(const PsxWsHudWidgets *hud, uint16_t texpage, int held_x, int held_y) {
+    if (!hud->in_hud_layer || held_x < 0 || held_y < 0) return 1;
+    return (texpage & 15) == held_x && ((texpage >> 4) & 1) == held_y;
+}
+
 /* The widget a primitive with these bounds belongs to: in a HUD layer the one it lies wholly inside, outside only a
  * rectangle may join a widget shown since the last drawing area (a game can print a widget's text as its own list). */
 static inline const PsxWsHudWidget *psx_ws_hud_widgets_take(PsxWsHudWidgets *hud, int32_t x0, int32_t y0,

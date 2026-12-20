@@ -56,6 +56,8 @@ typedef struct {
     SwapRestore *restore;
     int interval, known, recovery_seen;
     unsigned retry_after;
+    uint64_t layout;
+    int visible_width, visible_height, hidden_rows;
 } GlSwapClock;
 static GlSwapClock s_game_clock = {.name = "game", .restore = &s_game_restore};
 static GlSwapClock s_present_clock = {.name = "presenter", .restore = &s_present_restore};
@@ -129,10 +131,15 @@ static int gl_window_swap_timed_checked(GlSwapClock *clock, uint64_t *finished, 
     const uint64_t start = observe || elapsed || expires || submitted ? SDL_GetPerformanceCounter() : 0;
     if (expires && start >= expires) return 0;
 #ifdef PSX_SDL3
-    psx_video_telemetry_present(SDL_GL_SwapWindow(s_win) ? 1 : 0);
+    const int swapped = SDL_GL_SwapWindow(s_win) ? 1 : 0;
+    psx_video_telemetry_present(swapped);
+    if (!swapped) return 0;
 #else
     SDL_GL_SwapWindow(s_win);
     psx_video_telemetry_present(-1);
+#endif
+#ifdef PSX_HAS_GAME_HOST
+    if (clock->layout) psx_game_layout_presented(clock->layout, clock->visible_width, clock->visible_height, clock->hidden_rows);
 #endif
     ddgi_probe_note_swap();
     if (!finished && !observe && !elapsed) {

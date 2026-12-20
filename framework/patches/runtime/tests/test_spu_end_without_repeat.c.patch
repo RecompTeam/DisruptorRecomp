@@ -1,0 +1,56 @@
+diff --git a/runtime/tests/test_spu_end_without_repeat.c b/runtime/tests/test_spu_end_without_repeat.c
+index eafbeea76afe5c71209e87592e2fe52346fc004f..8f26fe277dc08011608044ea83621fa9d9b99016 100644
+--- a/runtime/tests/test_spu_end_without_repeat.c
++++ b/runtime/tests/test_spu_end_without_repeat.c
+@@ -88,7 +88,7 @@
+     fill_block(0x310u, 0x00u, 0x77u);
+     SpuVoice *v = stage_end_boundary(0x01u, repeat_addr);
+ 
+-    int16_t sample = voice_next_sample(0);
++    int16_t sample = voice_next_sample(0, NULL);
+ 
+     CHECK(sample == 0, "END without REPEAT emits silence at the boundary");
+     CHECK(v->env_level == 0, "END without REPEAT forces the envelope to zero");
+@@ -100,12 +100,16 @@
+     CHECK(spu_event_total() == 1, "END stop records exactly one event");
+ 
+     SpuEvent event;
++#if PSX_DETAILED_HISTORY
+     CHECK(spu_event_get(&event, 1) == 1 && event.kind == SPU_EV_END_STOP,
+           "END stop event has the stop kind");
+     CHECK(event.addr == repeat_addr,
+           "END stop event reports the redirected repeat address");
++#else
++    CHECK(spu_event_get(&event, 1) == 0, "the player counts stops without retaining events");
++#endif
+ 
+-    (void)voice_next_sample(0);
++    (void)voice_next_sample(0, NULL);
+     CHECK(spu_event_total() == 1,
+           "an inactive one-shot does not retrigger its END transition");
+ }
+@@ -116,7 +120,7 @@
+     fill_block(repeat_addr, 0x00u, 0x11u);
+     SpuVoice *v = stage_end_boundary(0x03u, repeat_addr);
+ 
+-    int16_t sample = voice_next_sample(0);
++    int16_t sample = voice_next_sample(0, NULL);
+ 
+     CHECK(sample != 0, "END with REPEAT remains audible");
+     CHECK(v->env_level != 0, "END with REPEAT preserves the envelope");
+@@ -125,8 +129,15 @@
+     CHECK(v->active, "END with REPEAT keeps the voice active");
+ 
+     SpuEvent event;
++    CHECK(spu_event_total() == 1, "END with REPEAT counts a loop event");
++#if PSX_DETAILED_HISTORY
+     CHECK(spu_event_get(&event, 1) == 1 && event.kind == SPU_EV_END_LOOP,
+           "END with REPEAT records a loop event");
++#else
++    CHECK(spu_event_get(&event, 1) == 0, "the player counts loops without retaining events");
++#endif
++    spu_event_reset();
++    CHECK(!spu_event_total() && !spu_event_get(&event, 1), "reset hides the previous event");
+ }
+ 
+ static uint32_t overlay_frames;

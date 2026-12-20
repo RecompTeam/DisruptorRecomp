@@ -94,7 +94,7 @@ static inline int psx_view_split_triangle_reuse(const PsxCameraRay points[3], do
         const double u=points[i].x/points[i].z;
         if(!isfinite(u) || fabs(u)>half_x+1.0/grid || fabs(points[i].y/points[i].z)>vertical) {same=0;break;}
         const int next=(int)psx_view_projection_strip(u);
-        if(i==0) cell=next; else if(next!=cell) same=0;
+        if(i==0) cell=next; else if(next!=cell) {same=0;break;}
     }
     if(same) return -1;
     PsxViewCorner vertical_poly[PSX_VIEW_POLYGON_MAX]={{{1.0,0.0,0.0}},{{0.0,1.0,0.0}},{{0.0,0.0,1.0}}};
@@ -120,12 +120,13 @@ static inline int psx_view_split_triangle_reuse(const PsxCameraRay points[3], do
         const double z=original ? zs[i] : psx_view_mix(vertical_poly[i],zs);
         if(z<=1e-8){bounded=0;break;}
         const double u=(original ? xs[i] : psx_view_mix(vertical_poly[i],xs))/z;
-        min_u=fmin(min_u,u);max_u=fmax(max_u,u);
+        if(u<min_u)min_u=u;
+        if(u>max_u)max_u=u;
     }
     if(bounded) {
         if(min_u>(max_cell+1)/grid || max_u<min_cell/grid) return 0;
-        min_cell=(int)fmax(min_cell,floor(min_u*grid));
-        max_cell=(int)fmin(max_cell,floor(max_u*grid));
+        if(min_u*grid>min_cell)min_cell=(int)floor(min_u*grid);
+        if(max_u*grid<max_cell)max_cell=(int)floor(max_u*grid);
     }
     int used=0, prior_fan=0;
     for(int strip=min_cell;strip<=max_cell;++strip) {

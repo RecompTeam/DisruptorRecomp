@@ -240,6 +240,8 @@ require(
     and "s_temp_prev.centre_y,s->centre_y,alpha" in temporal
     and "s->focal_x, s->focal_y, s->camera_mode," in temporal
     and "picture->camera_mode," in temporal
+    and "image == s_interp_cur ? s_interp_captures : 0" in renderer
+    and "s_interp_picture[s_interp_prev].teleport_warp,s_interp_captures,expires);" in temporal
     and "cached=t->cached.picture && !memcmp(&key,&t->cached,sizeof key);" in renderer,
     "the occlusion takes positions back from the depth about the projection's own centre row: the frame's horizon, an "
     "in-between picture's on its way from the frame before",
@@ -254,11 +256,12 @@ require(
     and "glb_wide_clear_view(v[0], v[1], v[2], (uint16_t)v[3], sky, v[18]);" in thread
     and "s_off_y,gpu_scene_flow_clock(),teleport_warp));" in clear
     and "picture->teleport_warp = view.teleport_warp;" in renderer
-    and "view.fx, view.fy, view.mode, view.teleport_warp, 0);" in renderer
+    and "view.fx, view.fy, view.mode, view.teleport_warp, 0, 0);" in renderer
     and "picture->camera_mode, picture->teleport_warp," in renderer
     and temporal.count("->teleport_warp || s_interp_picture[s_interp_prev].teleport_warp") == 2
     and "const int shade = !teleport_warp &&" in shade
     and "if (teleport_warp && !ddgi_wanted()) return 0;" in shade
+    and shade.count("if (temporal_expired(expires)) return -1;") == 3
     and "ddgi_lamp_pass(" in shade
     and "u0, v0, u1, v1, lw, lh, lens, teleport_warp);" in shade,
     "a drawn teleport band carries its warp state through threading, AO, lighting and interpolation",

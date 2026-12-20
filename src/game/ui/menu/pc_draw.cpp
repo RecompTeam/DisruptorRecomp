@@ -747,7 +747,16 @@ void pc_release_atlas() {
 }
 void pc_draw(int width, int height) {
     update();
-    if (page.rows.empty() || !page.font.ready() || width < 64 || height < 64) return;
+    if (page.rows.empty() || !page.font.ready() || width < 64 || height < 64) {
+        page.hits.clear();
+        return;
+    }
+    if (g_menu.backend == PSX_HOST_UI_BACKEND_OPENGL && g_menu.options_hint &&
+        (page.width != width || page.height != height || page.hits.empty())) {
+        static uint64_t next_layout;
+        page.layout = ++next_layout;
+        page.hover_row = -1;
+    }
     page.hits.clear();
     font_for_page();
     Layout layout(width, height);

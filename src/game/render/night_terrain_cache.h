@@ -2,6 +2,7 @@
 #define DISRUPTOR_NIGHT_TERRAIN_CACHE_H
 
 #include "game_host.h"
+#include "gpu_view_projection.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,12 +13,37 @@ typedef struct {
     int area, count, solid_count, source_count;
     float ceiling;
     uint64_t retry_at;
-    int source_warned;
+    int source_warned, fog_coordinates_safe;
 } NightTerrainCache;
 
 typedef const PsxNightVertex *(*NightTerrainLookup)(int area, int *count);
 typedef int (*NightTerrainUpload)(void *context, const PsxNightVertex *vertices, int count);
 typedef void *(*NightTerrainResize)(void *buffer, size_t bytes);
+
+static inline int night_terrain_position_safe(const float point[3]) {
+    return fabsf(point[0]) <= 65536.0f && fabsf(point[1]) <= 65536.0f && fabsf(point[2]) <= 65536.0f;
+}
+
+/* Without a window overlay the sky and opaque terrain both write haze with zero alpha below the fog exit. */
+static inline int night_terrain_fog_covers_horizon(PsxCameraProjection lens, double half_x, double ceiling,
+                                                    double start, double end, float windows) {
+    const double sine = lens.sine, cosine = lens.cosine, d = lens.compression;
+    if (windows != 0.0f || !(d > 0.0 && d <= 0.5 && half_x >= 1.0 && half_x <= 2.0 &&
+        lens.focal_y >= 64.0 && lens.focal_y <= 512.0 && sine >= -0.4 && sine <= 0.0 && cosine >= 0.9 &&
+        start >= 0.0 && end >= start + 1.0 && end <= 65536.0 && ceiling >= 1.0 && ceiling <= end)) return 0;
+    /* Each Panini strip lies below 1 + max(0, |u| - edge), bounding the inverse ray's Z from below. */
+    const double min_z = (1.0 + d - d * half_x) / (1.0 + d - d * PSX_CAMERA_PLANAR_EDGE);
+    /* Below eye level, normalized screen Y >= sine/cosine. Allow four rows for sample positions and rounding. */
+    const double max_rise = -sine * (1.0 - min_z) + 4.0 / lens.focal_y;
+    return max_rise * end < ceiling * cosine * min_z;
+}
+
+static inline int night_terrain_below_eye(const PsxNightVertex *face, float eye_y) {
+    /* Leave three world units between every corner and the horizon, also after strip clipping. */
+    for (int i = 0; i < 3; ++i)
+        if (face[i].page == 0xffffu || !(eye_y - face[i].position[1] > 3.0f)) return 0;
+    return 1;
+}
 
 static inline int night_terrain_source_ready(const NightTerrainCache *mesh) {
     return mesh->count > 0 && mesh->source_count == mesh->count && mesh->source;
@@ -53,8 +79,11 @@ static inline void night_terrain_refresh(NightTerrainCache *mesh, int area, uint
         mesh->solid_count = count;
         while (mesh->solid_count && vertices[mesh->solid_count - 1].page == 0xFFFFu) --mesh->solid_count;
         mesh->ceiling = vertices[0].position[1];
-        for (int i = 1; i < count; ++i)
+        mesh->fog_coordinates_safe = 1;
+        for (int i = 0; i < count; ++i) {
             if (vertices[i].position[1] > mesh->ceiling) mesh->ceiling = vertices[i].position[1];
+            if (!night_terrain_position_safe(vertices[i].position)) mesh->fog_coordinates_safe = 0;
+        }
         mesh->count = count;
     }
     if (mesh->source_count != count) {

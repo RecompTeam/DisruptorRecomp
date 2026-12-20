@@ -328,9 +328,10 @@ static const char *DDGI_COPY_FS =
     "  ivec2 size = textureSize(u_depth, 0);\n" \
     "  return clamp(ivec2(uv*vec2(size)), ivec2(0), size-1); }\n" \
     "float cam(vec2 uv){ float z = texelFetch(u_depth, depth_pixel(uv), 0).r; return (z < 0.00002 || z > 0.99998) ? 0.0 : 16.0/(1.0 - z); }\n" \
-    "float flat_surf(vec2 uv){\n"                                                                                                    \
-    "  float mark = texelFetch(u_tex, clamp(ivec2(uv*vec2(textureSize(u_tex, 0))), ivec2(0), textureSize(u_tex, 0) - 1), 0).a;\n"   \
-    "  return ((mark > 0.4 && mark < 0.6) || (mark > 0.7 && mark < 0.8) || abs(mark - 0.95) < 0.02) ? 0.0 : cam(uv); }\n"          \
+    "bool flat_excluded(float mark){ return (mark > 0.4 && mark < 0.6) || (mark > 0.7 && mark < 0.8) || abs(mark - 0.95) < 0.02; }\n" \
+    "float surface_mark(vec2 uv){\n"                                                                                                    \
+    "  return texelFetch(u_tex, clamp(ivec2(uv*vec2(textureSize(u_tex, 0))), ivec2(0), textureSize(u_tex, 0) - 1), 0).a; }\n"   \
+    "float flat_surf(vec2 uv){ return flat_excluded(surface_mark(uv)) ? 0.0 : cam(uv); }\n"          \
     "bool flat_picture(float mark){ return abs(mark - 0.75) < 0.02 || abs(mark - 0.95) < 0.02; }\n"                                  \
     "vec3 at(vec2 uv, float d){ vec2 p=uv/u_texel.xy-u_proj.zw; return u_view_lens.w>0.5 ? camera_ray(p,u_proj.xy,u_view_lens.xyz)*d : vec3(p/u_proj.xy*d,d); }\n" \
     "vec3 edge(vec2 uv, vec2 step, vec3 p, float d){\n"                                                                              \
@@ -357,12 +358,13 @@ static const char *DDGI_COPY_FS =
     "    if (texelFetch(u_state, state_texel(c), 0).r < 0.5) continue;\n"                                                            \
     "    vec3 probe = vec3(c)*spacing, to_probe = probe - p; float len = length(to_probe);\n"                                        \
     "    vec3 dir = len > 0.001 ? to_probe/len : n;\n"                                                                               \
-    "    float w = (dot(dir, n) + 1.0)*0.5; w = w*w + 0.2;\n"                                                                        \
+    "    float facing = dot(dir, n); if (facing <= -0.015) continue;\n" \
+    "    float w = (facing + 1.0)*0.5; w = w*w + 0.2;\n"                                                                        \
     "    vec3 back = biased - probe; float dist = length(back);\n"                                                                   \
     "    vec2 m = texture(u_dist, tile_uv(c, dist > 0.001 ? back/dist : n, DIST, dist_size)).rg;\n"                                 \
     "    float cheb = 1.0;\n"                                                                                                        \
     "    if (dist > m.x) { float var = max(m.y - m.x*m.x,0.0), dd = dist - m.x; cheb = var/max(var + dd*dd,1e-8); cheb = cheb*cheb*cheb; }\n"    \
-    "    w *= cheb*smoothstep(-0.015,0.08,dot(n,dir));\n" \
+    "    w *= cheb*smoothstep(-0.015,0.08,facing);\n" \
     "    if (w < 0.2) w *= w*w*25.0;\n"                                                                                              \
     "    vec3 w3 = mix(1.0 - f, f, vec3(off)); w *= w3.x*w3.y*w3.z;\n"                                                               \
     "    if (w <= 1e-7) continue; vec3 e = texture(u_irr, tile_uv(c, n, IRR, irr_size)).rgb;\n"                                                               \
@@ -417,8 +419,8 @@ static DdgiGlow ddgi_multisample_glow(GLuint texture, int samples) {
     "uniform sampler2D u_cast;\n" \
     "uniform usampler2D u_mask;\n" \
     "/* Caster i's mask at f over its box, bilinear between its cells. */\n" \
-    "float mask_at(int i, vec2 f){\n" \
-    "  ivec3 m = ivec3(texelFetch(u_cast,ivec2(2,i),0).xyz); int stride = (m.y+31)/32;\n" \
+    "float mask_at(ivec3 m, vec2 f){\n" \
+    "  int stride = (m.y+31)/32;\n" \
     "  vec2 g = f*vec2(m.yz) - 0.5; ivec2 c = ivec2(floor(g)); vec2 w = g - vec2(c); float v = 0.0;\n" \
     "  for (int dy = 0; dy < 2; ++dy) {\n" \
     "    int row = c.y + dy; if (row < 0 || row >= m.z) continue;\n" \
@@ -434,9 +436,10 @@ static DdgiGlow ddgi_multisample_glow(GLuint texture, int samples) {
     "  float z = texelFetch(u_cast,ivec2(1,i),0).w; if (z <= 0.0 || abs(depth-z)>tolerance) return false;\n" \
     "  i += " DDGI_STR(GPU_DDGI_CASTERS) ";\n" \
     "  vec4 a = texelFetch(u_cast,ivec2(0,i),0), b = texelFetch(u_cast,ivec2(1,i),0);\n" \
-    "  vec3 rel = p - vec3(a.w,b.w,texelFetch(u_cast,ivec2(2,i),0).w);\n" \
+    "  vec4 mask = texelFetch(u_cast,ivec2(2,i),0);\n" \
+    "  vec3 rel = p - vec3(a.w,b.w,mask.w);\n" \
     "  vec2 f = 0.5 + vec2(dot(rel,a.xyz),dot(rel,b.xyz));\n" \
-    "  return all(greaterThanEqual(f, vec2(0.0))) && all(lessThanEqual(f, vec2(1.0))) && mask_at(i, f) > 0.35; }\n" \
+    "  return all(greaterThanEqual(f, vec2(0.0))) && all(lessThanEqual(f, vec2(1.0))) && mask_at(ivec3(mask.xyz), f) > 0.35; }\n" \
     "bool mesh_receiver(vec3 eye, vec3 point, float near_span, float far_span, out vec3 albedo){\n" \
     "  vec3 ray = point - eye;\n" \
     "  float ray_length = length(ray);\n" \
@@ -497,7 +500,7 @@ static const char *DDGI_MIX_FS =
     "         (u_lit.w <= 0.5 || all(equal(texelFetch(u_lamp_air,q,0),vec4(0.0)))); }\n"
     "/* The small lamp texture at uv: nine texels round it weighed by distance, depth and how alike their surface faces, so a\n"
     "   wall's light stays off the floor at its foot, where the depths agree and a depth test alone drew the texels' steps. */\n"
-    "vec4 lamp_at(vec2 uv, out vec4 sky_air){\n"
+    "vec4 lamp_at(vec2 uv, float d, out vec4 sky_air){\n"
     "  vec2 size = vec2(textureSize(u_lamps, 0)), span = u_uv_rect.zw - u_uv_rect.xy;\n"
     "  vec2 place = (uv - u_uv_rect.xy)/span*size - 0.5; ivec2 base = ivec2(floor(place + 0.5));\n"
     "  ivec2 most = ivec2(size)-1;\n"
@@ -511,8 +514,7 @@ static const char *DDGI_MIX_FS =
     "    for (int y=-1; y<=1 && clear; ++y) for (int x=-1; x<=1; ++x) {\n"
     "      if ((x!=0 || y!=0) && !neutral_lamp(clamp(base+ivec2(x,y),ivec2(0),most))) { clear=false; break; } }\n"
     "    if (clear) { sky_air=vec4(0.0); return vec4(0.0,0.0,0.0,1.0); } }\n"
-    "  float d = cam(uv);\n"
-    "  float fd = flat_surf(uv);\n"
+    "  float fd = flat_excluded(surface_mark(uv)) ? 0.0 : d;\n"
     "  vec3 n = fd > 0.0 ? surface_normal(uv, fd) : vec3(0.0);\n"
     "  vec4 sum = vec4(0.0); float ws = 0.0, coverage = 0.0; sky_air = vec4(0.0);\n"
     "  for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {\n"
@@ -567,11 +569,13 @@ static const char *DDGI_MIX_FS =
     "  }\n"
     "  /* A flat picture over the world (the weapon in hand, the HUD) is no surface of it: it keeps its colours. */\n"
     "  vec4 sky_air = vec4(0.0);\n"
-    "  vec4 lamp = u_lit.x > 0.5 && !over ? lamp_at(v_uv, sky_air) : vec4(0.0, 0.0, 0.0, 1.0);\n"
+    "  float d = u_lit.x > 0.5 ? cam(v_uv) : 0.0;\n"
+    "  float f = fog_at(v_uv, d);\n"
+    "  bool need_lamp = f < 1.0 || (u_lit.w > 0.5 && u_lit.w <= 1.5) || u_lit.y > 0.5 || u_lit.z > 0.5;\n"
+    "  vec4 lamp = u_lit.x > 0.5 && !over && need_lamp ? lamp_at(v_uv, d, sky_air) : vec4(0.0, 0.0, 0.0, 1.0);\n"
     "  if (u_lit.z > 0.5) { frag = vec4(pow(max(sky_air.rgb, vec3(0.0)), vec3(1.0/2.2)), 1.0); return; }\n"
     "  if (u_lit.y > 0.5) { frag = vec4(vec3(lamp.a*0.5) + pow(max(lamp.rgb + sky_air.rgb, vec3(0.0)), vec3(1.0/2.2)), 1.0); return; }\n"
     "  if (over && u_span.z < 1.5) { frag = seen; return; }\n"
-    "  float f = u_lit.x > 0.5 ? fog_at(v_uv, cam(v_uv)) : 0.0;\n"
     "  if (u_span.z < 0.5 || (!reduced && here.g == 0.0)) {\n"
     "    frag = vec4(u_span.z > 1.5 || u_ddgi.y > 0.5 ? vec3(0.0, 0.0, 0.25) : lamped(seen, vec3(1.0), lamp, f, sky_air), seen.a);\n"
     "    return; }\n"
@@ -589,7 +593,9 @@ static const char *DDGI_MIX_FS =
  * surface's own colour (rgb, linear). A caster is an ellipsoid for the shade under it and its own picture, turned to face the
  * light, for the shadow it throws; a light's share of a pixel is its estimate over all of them. */
 static const char *DDGI_LAMP_FS =
-    "#version 330\n" DDGI_GLSL_COMMON DDGI_GLSL_APPLY DDGI_GLSL_BVH DDGI_GLSL_FITTED DDGI_GLSL_RECEIVER DDGI_GLOW_FROM_MARK
+    "#version 330\n"
+    "#if __VERSION__ < 400 && defined(GL_ARB_gpu_shader5)\n#extension GL_ARB_gpu_shader5 : enable\n#endif\n"
+    DDGI_GLSL_COMMON DDGI_GLSL_APPLY DDGI_GLSL_BVH DDGI_GLSL_FITTED DDGI_GLSL_RECEIVER DDGI_GLOW_FROM_MARK
     DDGI_FLASH_MIX
     "#define CASTERS " DDGI_STR(GPU_DDGI_CASTERS) "\n#define LAMPS " DDGI_STR(GPU_DDGI_RENDER_LAMPS) "\n"
     "layout(location = 0) out vec4 frag;\n"
@@ -599,8 +605,12 @@ static const char *DDGI_LAMP_FS =
     "uniform vec4 u_rect, u_size, u_eye;  /* target size, emitter grid offset and animation phase in u_size */\n"
     "uniform vec4 u_count;   /* casters, lamps, unused, the light every pixel has besides the lamps */\n"
     "uniform vec4 u_caster_grid;\n"
+    "#if __VERSION__ >= 400 || defined(GL_ARB_gpu_shader5)\n"
+    "int low_bit(uint b){ return findLSB(b); }\n"
+    "#else\n"
     "int low_bit(uint b){ int i=0; if((b&65535u)==0u){b>>=16u;i+=16;} if((b&255u)==0u){b>>=8u;i+=8;}\n"
     "  if((b&15u)==0u){b>>=4u;i+=4;} if((b&3u)==0u){b>>=2u;i+=2;} if((b&1u)==0u)++i; return i; }\n"
+    "#endif\n"
     "int next_caster(inout uvec2 bits){\n"
     "  if (bits.x!=0u) { int i=low_bit(bits.x); bits.x &= bits.x-1u; return i; }\n"
     "  int i=low_bit(bits.y); bits.y &= bits.y-1u; return i+32; }\n"
@@ -638,7 +648,8 @@ static const char *DDGI_LAMP_FS =
     "float contact(vec3 p, vec3 n, int i){\n"
     "  vec3 k = caster_scale(i), ps = (p - u_caster[2*i].xyz)*k;\n"
     "  vec3 form = u_caster[2*i + 1].yzw;\n"
-    "  bool weapon = form.z > 2.5;\n"
+    "  bool weapon = form.z > 2.5, lying = form.z < 1.5 || weapon;\n"
+    "  if (form.z > 0.0 && lying && n.y > -0.25) return 0.0;\n"
     "  if (weapon) {\n"
     "    vec2 short_axis = vec2(-form.y, form.x);\n"
     "    ps.xz = 0.88*ps.xz + 0.50*dot(ps.xz, short_axis)*short_axis; }\n"
@@ -646,8 +657,7 @@ static const char *DDGI_LAMP_FS =
     "  float dc = sqrt(d2);\n"
     "  float shade = dc <= 1.0 ? 1.0 : max(0.0, dot(normalize(n/k), -ps/dc))/d2*(1.0 - smoothstep(2.0, 3.5, dc));\n"
     "  if (form.z <= 0.0) return shade;\n"
-    "  bool lying = form.z < 1.5 || weapon;\n"
-    "  if (lying) { if (n.y > -0.25 || shade < 0.005) return 0.0; }\n"
+    "  if (lying) { if (shade < 0.005) return 0.0; }\n"
     "  else if (n.y > -0.65 || shade < 0.015) return shade;\n"
     "  vec3 origin = texelFetch(u_cast, ivec2(1, i), 0).xyz;\n"
     "  if (p.y <= origin.y) return 0.0;\n"
@@ -658,17 +668,18 @@ static const char *DDGI_LAMP_FS =
     "  if (weapon) extent = vec2(half_size.x, max(half_size.y,0.28*half_size.x));\n"
     "  vec2 f = 0.5 + 0.5*(lying ? place.yx : place)/extent;\n"
     "  if (any(lessThan(f, vec2(-0.2))) || any(greaterThan(f, vec2(1.2)))) return lying ? 0.0 : 0.23*shade;\n"
+    "  vec4 info = texelFetch(u_cast,ivec2(2,i),0); if (info.w > 1.5) return shade;\n"
+    "  ivec3 mask = ivec3(info.xyz);\n"
     "  float blur = clamp(0.045 + 0.05*abs(p.y - origin.y)/half_size.x, 0.045, 0.16);\n"
     "  vec2 tap = blur*vec2(0.82, 0.57);\n"
     "  vec2 cross_tap = vec2(-tap.y,tap.x);\n"
-    "  float silhouette = 0.25*(mask_at(i,f-tap)+mask_at(i,f+tap)+mask_at(i,f-cross_tap)+mask_at(i,f+cross_tap));\n"
-    "  if (texelFetch(u_cast,ivec2(2,i),0).w > 1.5) return shade;\n"
+    "  float silhouette = 0.25*(mask_at(mask,f-tap)+mask_at(mask,f+tap)+mask_at(mask,f-cross_tap)+mask_at(mask,f+cross_tap));\n"
     "  if (weapon) return shade*mix(0.30,1.15,silhouette);\n"
     "  if (lying) return min(1.0, 1.25*shade*silhouette*smoothstep(0.005, 0.025, shade));\n"
     "  return min(1.0, shade*mix(0.23, 1.18, silhouette)); }\n"
     "/* What caster i's picture hides from p of a light toward l of angular radius spread, reach away: the picture stands at\n"
     " * the caster turned to face the light, four taps over the penumbra soften its edge. own: p is on a sprite, none of its own. */\n"
-    "float picture_hides(vec3 p, vec3 l, float spread, float reach, int i, bool own){\n"
+    "float picture_hides(vec3 p, vec3 l, float spread, float reach, int i, bool own, ivec3 mask){\n"
     "  vec4 a = texelFetch(u_cast, ivec2(0, i), 0);\n"
     "  vec3 centre = texelFetch(u_cast, ivec2(1, i), 0).xyz; float level = length(l.xz);\n"
     "  if (level < 1e-3 || a.x <= 0.0 || a.y <= 0.0) return 0.0;\n"
@@ -683,17 +694,17 @@ static const char *DDGI_LAMP_FS =
     "  for (int k = 0; k < 4; ++k) {\n"
     "    vec2 f = at + blur*vec2((k & 1) != 0 ? 0.5 : -0.5, (k & 2) != 0 ? 0.5 : -0.5);\n"
     "    if (f.x <= -0.05 || f.x >= 1.05 || f.y <= -0.05 || f.y >= 1.05) continue;\n"
-    "    hide += 0.25*mask_at(i, f); }\n"
+    "    hide += 0.25*mask_at(mask, f); }\n"
     "  return hide; }\n"
     "/* A light straight above has no upright picture to meet: the ellipsoid takes over as the light climbs. */\n"
     "float caster_hides(vec3 p, vec3 q, float size, vec3 l, float dist, int i, bool own){\n"
-    "  if (texelFetch(u_cast,ivec2(2,i),0).w > 1.5) return hidden(p,q,size,i);\n"
+    "  vec4 info = texelFetch(u_cast,ivec2(2,i),0); if (info.w > 1.5) return hidden(p,q,size,i);\n"
     "  float upright = smoothstep(0.2, 0.4, length(l.xz));\n"
-    "  return mix(upright < 1.0 ? hidden(p, q, size, i) : 0.0, upright > 0.0 ? picture_hides(p, l, size/max(dist, 1.0), dist, i, own) : 0.0, upright); }\n"
+    "  return mix(upright < 1.0 ? hidden(p, q, size, i) : 0.0, upright > 0.0 ? picture_hides(p, l, size/max(dist, 1.0), dist, i, own, ivec3(info.xyz)) : 0.0, upright); }\n"
     "float caster_hides_far(vec3 p, vec3 dir, float angle, int i){\n"
-    "  if (texelFetch(u_cast,ivec2(2,i),0).w > 1.5) return hidden_far(p,dir,angle,i);\n"
+    "  vec4 info = texelFetch(u_cast,ivec2(2,i),0); if (info.w > 1.5) return hidden_far(p,dir,angle,i);\n"
     "  float upright = smoothstep(0.2, 0.4, length(dir.xz));\n"
-    "  return mix(upright < 1.0 ? hidden_far(p, dir, angle, i) : 0.0, upright > 0.0 ? picture_hides(p, dir, angle, 1e9, i, false) : 0.0, upright); }\n"
+    "  return mix(upright < 1.0 ? hidden_far(p, dir, angle, i) : 0.0, upright > 0.0 ? picture_hides(p, dir, angle, 1e9, i, false, ivec3(info.xyz)) : 0.0, upright); }\n"
     "uniform sampler2D u_sunmap, u_skymap;\n"
     "uniform vec4 u_sunrow0, u_sunrow1, u_sunrow2, u_sunlook;  /* light, shade, spread, has maps */\n"
     "uniform vec4 u_sky_fill; /* diffuse sky colour and the distant haze fraction */\n"
@@ -934,7 +945,7 @@ static const char *DDGI_LAMP_FS =
     "  vec4 surface = texelFetch(u_tex, clamp(ivec2(uv*vec2(tsize)), ivec2(0), tsize - 1), 0);\n"
     "  float mark = surface.a;\n"
     "  bool sprite = mark > 0.4 && mark < 0.6;\n"
-    "  float d = sprite ? cam(uv) : flat_surf(uv);\n"
+    "  float d = sprite || !flat_excluded(mark) ? cam(uv) : 0.0;\n"
     "  frag = vec4(0.0, 0.0, 0.0, 1.0);\n"
     "  geo = vec4(0.0, 0.0, 0.0, max(d, 0.0));\n"
     "  air = vec4(0.0, 0.0, 0.0, 0.0);\n"
@@ -950,6 +961,7 @@ static const char *DDGI_LAMP_FS =
     "    return; }\n"
     "  float fog = 0.0;\n"
     "  if (u_fog.w > 0.5) fog = clamp((d*(1.0 + u_fog.z*abs(2.0*(uv.x - u_rect.x)/(u_rect.z - u_rect.x) - 1.0)) - u_fog.x)/u_fog.y, 0.0, 1.0);\n"
+    "  if (fog >= 1.0 && !(airy && u_airtint.w > 1.5)) return;\n"
     "  vec2 centre_uv = (vec2(depth_pixel(uv))+0.5)/vec2(textureSize(u_depth,0));\n"
     "  vec3 pc = at(centre_uv, d), p = back_turn(pc - vec3(u_back0.w, u_back1.w, u_back2.w)) + u_offset.xyz, n;\n"
     "  vec3 scattering=vec3(0.0);\n"
@@ -989,7 +1001,7 @@ static const char *DDGI_LAMP_FS =
     "  if (!sprite && (near.x|near.y)!=0u) {\n"
     "    /* Each light fitted to the level's baked light takes its share of it here, the sun too, against what every surface has. */\n"
     "    float shade = 0.0, open = 1.0, total = u_count.w;\n"
-    "    ivec3 list = u_count.z > 0.5 ? fitted_list(p) : ivec3(0);\n"
+    "    ivec3 list = u_count.z > 0.5 && u_shadow.x > 0.0 ? fitted_list(p) : ivec3(0);\n"
     "    if (list.y>0 && fitted_entry(list,0).y<=0.03*total) list.y=0;\n"
     "    for (int i = 0; i < list.y; ++i) { vec4 a; vec3 l; float dist;\n"
     "      total += fitted_give(fitted_base(int(fitted_entry(list,i).x)), p, n, false, a, l, dist); }\n"
@@ -1001,7 +1013,7 @@ static const char *DDGI_LAMP_FS =
     "      if (h > 0.01 && blocked(p + n*8.0, a.xyz, false)) h = 0.0;\n"
     "      shade += share/total*h; }\n"
 
-    "    if (u_shadow.y > 0.0) for (uvec2 scan=near; (scan.x|scan.y)!=0u;) {\n"
+    "    if (u_shadow.y > 0.0) for (uvec2 scan=near; (scan.x|scan.y)!=0u && open>0.0;) {\n"
     "      int id=next_caster(scan); float h=contact(p,n,id);\n"
     "      if (h>0.005 && !blocked(p+n*6.0,u_caster[2*id].xyz,true)) open *= 1.0-min(1.0,h); }\n"
     "    shadow = 1.0 - clamp(u_shadow.x*shade + u_shadow.y*(1.0 - open), 0.0, u_shadow.z); }\n"
@@ -1035,11 +1047,12 @@ static const char *DDGI_LAMP_FS =
     "    } else shadow *= 1.0 + direct - darken; }\n"
     "  vec3 added = vec3(0.0); float strongest=0.0;\n"
     "  for (int i = 0; i < lamps && u_shadow.w > 0.0; ++i) {\n"
-    "    vec4 a = lamp_value(3*i), b = lamp_value(3*i + 1), c = lamp_value(3*i + 2);\n"
+    "    vec4 a = lamp_value(3*i), c = lamp_value(3*i + 2);\n"
     "    if (c.w >= 0.0) continue;\n"
     "    vec3 l = a.xyz - p; float dist = length(l); if (dist >= a.w) continue; l /= max(dist, 1e-3);\n"
     "    float ndl = sprite ? 0.6 + 0.4*dot(n, l) : dot(n, l); if (ndl <= 0.0) continue;\n"
     "    float x = dist/a.w, r = dist/(0.35*a.w), fall = (1.0 - x*x)*(1.0 - x*x)/(1.0 + r*r), vis = 1.0;\n"
+    "    vec4 b = lamp_value(3*i + 1);\n"
     "    float give = u_shadow.w*(b.w/(b.w + 20000.0))*2.0*(-c.w)*fall*ndl;\n"
     "    if (give < 0.002) continue;  /* under half a step of an 8-bit colour: no ray for it */\n"
     "    if (blocked(p + n*8.0, a.xyz, true)) continue;\n"
@@ -1134,6 +1147,8 @@ typedef struct {
     GLint mix_sky_light, mix_sky_fill;
     GLuint lamp_tex, lamp_fbo, cast_tex, mask_tex, geo_tex, air_tex;
     int lamp_w, lamp_h, lamp_ready, lamp_air;
+    int cast_rows;
+    float picture_cache[GPU_DDGI_CASTERS * 12], receiver_cache[GPU_DDGI_CASTERS * 12];
     int mask_valid, mask_words;
     uint32_t mask_cache[GPU_DDGI_SCENE_MASK_WORDS];
     int grid_valid;
@@ -3523,11 +3538,19 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
     p_glActiveTexture(PSXGL_TEXTURE0 + 11);
     glBindTexture(GL_TEXTURE_2D, level >= 0 ? s_ddgi_level_tris_tex[level] : 0);
     p_glActiveTexture(PSXGL_TEXTURE0 + 12);
-    if (!ctx->cast_tex) ctx->cast_tex = make_tex(DDGI_GL_RGBA32F, 3,
-        2 * GPU_DDGI_CASTERS + GPU_DDGI_RENDER_LAMPS - GPU_DDGI_FAST_LAMPS, GL_RGBA, GL_FLOAT);
+    if (!ctx->cast_tex) {
+        ctx->cast_tex = make_tex(DDGI_GL_RGBA32F, 3,
+            2 * GPU_DDGI_CASTERS + GPU_DDGI_RENDER_LAMPS - GPU_DDGI_FAST_LAMPS, GL_RGBA, GL_FLOAT);
+        ctx->cast_rows = 0;
+    }
     glBindTexture(GL_TEXTURE_2D, ctx->cast_tex);
-    if (caster_count) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 3, caster_count, GL_RGBA, GL_FLOAT, pictures);
-    if (caster_count)
+    const size_t cast_bytes = (size_t)caster_count * 12 * sizeof(float);
+    const int refill = s_ddgi_vk_active || caster_count > ctx->cast_rows;
+    const int pictures_changed = caster_count && (refill || memcmp(ctx->picture_cache, pictures, cast_bytes));
+    const int receivers_changed = caster_count && (refill || memcmp(ctx->receiver_cache, receivers, cast_bytes));
+    if (pictures_changed)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 3, caster_count, GL_RGBA, GL_FLOAT, pictures);
+    if (receivers_changed)
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, GPU_DDGI_CASTERS, 3, caster_count, GL_RGBA, GL_FLOAT, receivers);
     if (lamp_count > GPU_DDGI_FAST_LAMPS)
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 2 * GPU_DDGI_CASTERS, 3, lamp_count - GPU_DDGI_FAST_LAMPS,
@@ -3551,10 +3574,13 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
                         DDGI_GL_RED_INTEGER, GL_UNSIGNED_INT, f->grid.cells);
     ddgi_upload_coverage(ctx->la.eye, f, sky);
     if (wide_get_error() != GL_NO_ERROR || !ctx->mask_tex || !ctx->cast_tex) {
-        ctx->mask_valid = ctx->grid_valid = 0;
+        ctx->cast_rows = ctx->mask_valid = ctx->grid_valid = 0;
         complete = 0;
         goto cleanup;
     }
+    ctx->cast_rows = s_ddgi_vk_active ? 0 : caster_count;
+    if (ctx->cast_rows && pictures_changed) memcpy(ctx->picture_cache, pictures, cast_bytes);
+    if (ctx->cast_rows && receivers_changed) memcpy(ctx->receiver_cache, receivers, cast_bytes);
     if (mask_changed) {
         memcpy(ctx->mask_cache, scene->mask_data, mask_bytes);
         ctx->mask_words = scene->mask_words;

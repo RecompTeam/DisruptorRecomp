@@ -238,6 +238,13 @@ void test_the_running_status() {
 }
 
 void test_the_status_line() {
+    const auto hang = game_error_heading(0xCFFFFFFFul);
+    require(starts(hang, L"The game stopped responding (code 0xCFFFFFFF)") && ends(hang, L"Report a problem") &&
+                hang.find(L"Redistributable") == std::wstring::npos,
+            "a hang points to a report without suggesting a missing runtime");
+    const auto missing = game_error_heading(0xC0000135ul);
+    require(starts(missing, L"The game exited with an error (code 0xC0000135)") && ends(missing, L"Visual C++ x64 Redistributable"),
+            "the runtime hint remains for a missing DLL");
     const std::wstring problem = L"Cannot read settings.toml.";
     require(shown_status(L"", L"").empty(), "a game closed as usual leaves no status line");
     require(shown_status(L"", problem) == problem, "an unreadable settings file still shows when nothing else is said");

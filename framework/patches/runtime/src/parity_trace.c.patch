@@ -1,8 +1,19 @@
 diff --git a/runtime/src/parity_trace.c b/runtime/src/parity_trace.c
-index 3b1692b976c6829c6a250eb373889abc4094b90a..6729f3871e96408953273b77a5b6a883d4cc9daa 100644
+index 3b1692b976c6829c6a250eb373889abc4094b90a..9251a5b1548de61ef8b1879d7a1f191d9861e07f 100644
 --- a/runtime/src/parity_trace.c
 +++ b/runtime/src/parity_trace.c
-@@ -11,7 +11,8 @@
+@@ -2,16 +2,16 @@
+  * See parity_trace.h. Self-contained (no runtime internals) so the SAME TU
+  * compiles into both psx-runtime and psx-beetle and they emit identical rows. */
+ #include "parity_trace.h"
++#include "diagnostic_history.h"
+ #include "psx_bss.h"
+ #include <string.h>
+ 
+-#define PARITY_RING_CAP 131072u  /* power of two; ~128K thread1 events of history
+-                                  * so the parked-thread1 divergence is in-window,
+-                                  * not just the wedge tail (~7.5 MB ring). */
++#define PARITY_RING_CAP (PSX_DETAILED_HISTORY ? 131072u : 4096u)
  
  static PSX_BSS ParityEntry s_ring[PARITY_RING_CAP];
  static uint64_t    s_seq      = 0;

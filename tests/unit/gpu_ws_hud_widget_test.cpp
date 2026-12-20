@@ -247,6 +247,21 @@ void test_the_game_says_a_list_opens() {
     psx_ws_hud_widgets_list_end(&hud);
 }
 
+void test_only_the_held_weapon_can_flash_in_the_hud_layer() {
+    PsxWsHudWidgets hud = game();
+    psx_ws_hud_widgets_list(&hud, kTable);
+    psx_ws_hud_widgets_node(&hud, kHudNode);
+    for (int page = 0; page < 32; ++page) {
+        const auto texpage = static_cast<uint16_t>(0xA0 | page);
+        expect(psx_ws_hud_allows_flash(&hud, texpage, 15, 0) == (page == 15),
+               "only the held weapon can light the scene, including while the psionic indicator cycles pages 9 to 11");
+    }
+    expect(psx_ws_hud_allows_flash(&hud, 0xEF, 15, 0) && psx_ws_hud_allows_flash(&hud, 0xAB, -1, -1),
+           "quarter-add weapon flashes and games without a configured weapon page keep their lighting");
+    psx_ws_hud_widgets_node(&hud, kWorldNode);
+    expect(psx_ws_hud_allows_flash(&hud, 0xAB, 15, 0), "the same page in the world remains eligible");
+}
+
 void test_lighting_can_read_panel_ownership_without_changing_the_widgets() {
     PsxWsHudWidgets hud = game();
     hud.widgets[1] = {232, 10, 298, 170, 320, 0};
@@ -427,6 +442,7 @@ int main() {
     test_a_frame_with_the_list_open();
     test_the_next_frame_starts_from_nothing();
     test_the_game_says_a_list_opens();
+    test_only_the_held_weapon_can_flash_in_the_hud_layer();
     test_lighting_can_read_panel_ownership_without_changing_the_widgets();
     test_what_does_not_show_a_widget();
     test_the_table_word_may_run_ahead();

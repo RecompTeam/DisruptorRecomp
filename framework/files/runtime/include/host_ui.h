@@ -51,6 +51,8 @@ int psx_host_ui_register(const PsxHostUiHooks *hooks);
 
 uint32_t psx_host_ui_capture_flags(void);
 int psx_host_ui_game_input_captured(void);
+/* Drawable pixels above the visible screen, sampled on the game thread. */
+int psx_host_ui_hidden_rows(void);
 
 /* A game module's fast-forward. While its query answers non-zero the frontend
  * runs guest frames unpaced, presents nothing and drops the sound it renders.

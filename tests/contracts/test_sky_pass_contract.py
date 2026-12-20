@@ -210,7 +210,9 @@ require(
 require(
     "            s->sky=s_sky;\n" in presenter
     and "    s->sky_frame[1]-=y;  /* the horizon in the band's rows, as the vertices */\n" in presenter
-    and presenter.count("s->sky_frame[3]+s_temp_sky_moved,s->focal_scale);") == 4
+    and "s->sky_frame[3]+s_temp_sky_moved,s->focal_scale);" in presenter
+    and presenter.count("temporal_sky_uniforms(u,s);") == 4
+    and "s_temp_uniforms[1].sky_scene=s_temp_clear_uniforms.sky_scene=NULL;" in presenter
     and "s->focal_scale = presentation_focal_scale();" in presenter
     and "s->sky_frame[3]=s_yaw_center_y_relative-120.0f;" in presenter
     and "        s->sky_back=a->sky_known && s->sky_known ? a->sky_shift-s->sky_frame[3] : 0.0f;" in presenter

@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -65,6 +66,7 @@ static void set_residual(double yaw_units) {
 }
 extern "C" SDL_Window *sdl_window;
 extern "C" int psx_host_ui_game_input_captured(void);
+extern "C" int psx_host_ui_hidden_rows(void);
 extern "C" int psx_netplay_active(void);
 extern "C" void disruptor_name_entry_keys_for_pad(const uint8_t *keys, uint8_t *kept, int count);
 extern "C" int disruptor_name_entry_taking_text(void);
@@ -222,7 +224,9 @@ bool scroll_requested() {
 }
 /* Read by the frame's drawing on another thread: whether the main menu's arrow shows and the pixels of a point. */
 std::atomic<bool> g_menu_pointer_shown{false}, g_hide_mouse_cursor{false}, g_pad_cursor_hidden{false};
-std::atomic<float> g_pixel_scale_x{1.0f}, g_pixel_scale_y{1.0f};
+std::mutex g_pointer_scale_mutex;
+float g_pixel_scale_x = 1.0f, g_pixel_scale_y = 1.0f;
+int g_pointer_hidden_rows = 0;
 
 std::string trim_copy(const std::string& value) {
     size_t first = 0;
@@ -1257,24 +1261,40 @@ extern "C" int disruptor_mouse_cursor_suppressed(void) {
     return disruptor_mouse_cursor_hidden() || g_pad_cursor_hidden.load(std::memory_order_relaxed);
 }
 
-extern "C" int disruptor_mouse_menu_pointer(double *x, double *y, int *width, int *height) {
+extern "C" int disruptor_mouse_menu_position(float at_x, float at_y, double *x, double *y, int *width, int *height) {
 #if defined(PSX_SDL3)
-    if (g_pad_cursor_hidden.load(std::memory_order_relaxed)) return 0;
-    if (!sdl_window || g_mouse.captured || (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) == 0) return 0;
+    if (!sdl_window) return 0;
     int window_w = 0, window_h = 0, pixels_w = 0, pixels_h = 0;
     SDL_GetWindowSize(sdl_window, &window_w, &window_h);
     SDL_GetWindowSizeInPixels(sdl_window, &pixels_w, &pixels_h);
     if (window_w <= 0 || window_h <= 0 || pixels_w <= 0 || pixels_h <= 0) return 0;
+    const int rows = psx_host_ui_hidden_rows();
+    const int hidden = rows > 0 && rows < pixels_h ? rows : 0;
+    {
+        const std::scoped_lock lock(g_pointer_scale_mutex);
+        g_pixel_scale_x = static_cast<float>(pixels_w) / window_w;
+        g_pixel_scale_y = static_cast<float>(pixels_h) / window_h;
+        g_pointer_hidden_rows = hidden;
+    }
+    *x = static_cast<double>(at_x) * pixels_w / window_w;
+    *y = static_cast<double>(at_y) * pixels_h / window_h - hidden;
+    *width = pixels_w;
+    *height = pixels_h - hidden;
+    return 1;
+#else
+    (void)at_x; (void)at_y; (void)x; (void)y; (void)width; (void)height;
+    return 0;
+#endif
+}
+
+extern "C" int disruptor_mouse_menu_pointer(double *x, double *y, int *width, int *height) {
+#if defined(PSX_SDL3)
+    if (g_pad_cursor_hidden.load(std::memory_order_relaxed)) return 0;
+    if (!sdl_window || g_mouse.captured || (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) == 0) return 0;
     float at_x = 0.0f, at_y = 0.0f;
     SDL_GetMouseState(&at_x, &at_y);
-    if (at_x < 0.0f || at_y < 0.0f || at_x >= static_cast<float>(window_w) || at_y >= static_cast<float>(window_h)) return 0;
-    g_pixel_scale_x.store(static_cast<float>(pixels_w) / window_w, std::memory_order_relaxed);
-    g_pixel_scale_y.store(static_cast<float>(pixels_h) / window_h, std::memory_order_relaxed);
-    *x = static_cast<double>(at_x) * pixels_w / window_w;
-    *y = static_cast<double>(at_y) * pixels_h / window_h;
-    *width = pixels_w;
-    *height = pixels_h;
-    return 1;
+    return disruptor_mouse_menu_position(at_x, at_y, x, y, width, height) &&
+           *x >= 0 && *y >= 0 && *x < *width && *y < *height;
 #else
     (void)x;
     (void)y;
@@ -1289,8 +1309,9 @@ extern "C" int disruptor_mouse_menu_pointer_drawn(float *x, float *y) {
     if (disruptor_mouse_cursor_suppressed() || !g_menu_pointer_shown.load(std::memory_order_relaxed)) return 0;
     float at_x = 0.0f, at_y = 0.0f;
     SDL_GetMouseState(&at_x, &at_y);
-    *x = at_x * g_pixel_scale_x.load(std::memory_order_relaxed);
-    *y = at_y * g_pixel_scale_y.load(std::memory_order_relaxed);
+    const std::scoped_lock lock(g_pointer_scale_mutex);
+    *x = at_x * g_pixel_scale_x;
+    *y = at_y * g_pixel_scale_y - g_pointer_hidden_rows;
     return 1;
 #else
     (void)x;

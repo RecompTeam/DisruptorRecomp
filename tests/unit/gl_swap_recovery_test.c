@@ -5,6 +5,16 @@
 #include <stdio.h>
 
 #define PSX_SDL3 1
+#define PSX_HAS_GAME_HOST 1
+static uint64_t shown_layout;
+static bool fail_swap;
+static int shown_width, shown_height, shown_hidden;
+static void psx_game_layout_presented(uint64_t layout, int width, int height, int hidden) {
+    shown_layout = layout;
+    shown_width = width;
+    shown_height = height;
+    shown_hidden = hidden;
+}
 typedef struct { int interval, sets, reject_off, reject_on, reject_adaptive, fail_zero_query; } FakeContext;
 typedef FakeContext *SDL_GLContext;
 typedef void SDL_Window;
@@ -18,7 +28,7 @@ static unsigned swap_calls, swap_receipts;
 static int watch_driver_swaps(void) { return driver; }
 static uint64_t SDL_GetPerformanceCounter(void) { return ticks; }
 static uint64_t SDL_GetPerformanceFrequency(void) { return 1000; }
-static bool SDL_GL_SwapWindow(SDL_Window *window) { (void)window; ++swap_calls; ticks += swap_duration; return true; }
+static bool SDL_GL_SwapWindow(SDL_Window *window) { (void)window; ++swap_calls; ticks += swap_duration; return !fail_swap; }
 void psx_video_telemetry_present(int result) { (void)result; }
 static void ddgi_probe_note_swap(void) { ++swap_receipts; }
 static const char *SDL_GetError(void) { return "test refusal"; }
@@ -206,6 +216,7 @@ int main(void) {
     interval_delay = 10;
     uint64_t expires = ticks + 5, canceled_end = 0, canceled_swap = 0, submitted = 0, prepare_delay = 0;
     const unsigned prior_swaps = swap_calls;
+    s_game_clock.layout = 17;
     CHECK(!gl_window_swap_timed_checked(&s_game_clock, &canceled_end, &canceled_swap, expires,
                                         &submitted, delay_before_swap, &prepare_delay));
     CHECK(swap_calls == prior_swaps && !canceled_end && !canceled_swap && !submitted && ticks > expires && game.interval == 1);
@@ -221,11 +232,24 @@ int main(void) {
     s_game_restore.retry_after = 1;
     interval_delay = 2;
     prepare_delay = 1;
+    CHECK(!shown_layout);
     expires = ticks + 20;
     CHECK(gl_window_swap_timed_checked(&s_game_clock, &canceled_end, &canceled_swap, expires,
                                        &submitted, delay_before_swap, &prepare_delay));
     CHECK(swap_receipts == swap_calls && swap_calls == prior_swaps + 1 && canceled_end == ticks && canceled_swap == swap_duration &&
           submitted + swap_duration == canceled_end);
+    CHECK(shown_layout == 17);
+    s_present_clock.layout = 18;
+    s_present_clock.visible_width = 1280;
+    s_present_clock.visible_height = 740;
+    s_present_clock.hidden_rows = 60;
+    fail_swap = true;
+    CHECK(!gl_window_swap_timed_checked(&s_present_clock, NULL, NULL, 0, NULL, NULL, NULL));
+    CHECK(shown_layout == 17 && swap_receipts == prior_swaps + 1 && !shown_width && !shown_height && !shown_hidden);
+    fail_swap = false;
+    CHECK(gl_window_swap_timed_checked(&s_present_clock, NULL, NULL, 0, NULL, NULL, NULL));
+    CHECK(shown_layout == 18 && swap_calls == prior_swaps + 3 && swap_receipts == prior_swaps + 2);
+    CHECK(shown_width == 1280 && shown_height == 740 && shown_hidden == 60);
     interval_delay = 0;
     puts("GL and software recovery: PASS");
     return 0;

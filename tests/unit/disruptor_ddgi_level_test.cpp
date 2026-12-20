@@ -297,6 +297,37 @@ void sky_occlusion_reads_the_frame_and_skips_the_door() {
     }
 }
 
+void training_grille_closes_the_lit_ceiling() {
+    constexpr uint32_t room = 0x80100000u, mesh = 0x80110000u;
+    one_room();
+    write_room(0, room, mesh, 640, 4600, 0);
+    seed_byte(0x80071354u, 1u);
+    seed_byte(0x80071518u, 1u);
+    seed_word(0x800717B4u, 41u);
+    write_texture(40, 0x3F14, 64, 0, 0x009E, 95, 0);
+    seed_word(mesh, 0x22802u);
+    seed_word(mesh + 0x228u, 0xF7800u);
+    auto ceiling = square();
+    ceiling.corners.resize(580);
+    ceiling.table.resize(40);
+    ceiling.quads.resize(154);
+    write_mesh(mesh + 0x11A0u, {ceiling});
+    seed_word(mesh + 0x1DC8u, 0x6358F114u);
+    seed_word(mesh + 0x1E40u, 0x715C7114u);
+    seed_word(mesh + 0x2090u, 0x561F40A0u);
+    seed_word(mesh + 0x2098u, 0x65DF40A0u);
+    disruptor::ddgi_level::LevelReader reader;
+    std::vector<GpuDdgiTriangle> triangles;
+    uint64_t digest = 0;
+    const auto stock = 2u * ceiling.quads.size();
+    expect(reader.read_level(triangles, digest) && triangles.size() == stock + 4u &&
+               triangles[stock].texpage == 0x009E && corner_is(triangles[stock], 0, -38672.f, -7888.f, 5376.f),
+           "both bevels reach the grille with the original trim material");
+    seed_word(kTable + 8u * 40u, 0u);
+    expect(reader.read_level(triangles, digest) && triangles.size() == stock,
+           "a changed material invalidates the cached bevels");
+}
+
 void training_exit_trim_blocks_light_only_for_the_matching_room() {
     using disruptor::ddgi_level::LevelReader;
     using disruptor::ddgi_level::kRoomOrder;
@@ -647,6 +678,7 @@ int main() {
     malformed_levels();
     sky_occlusion_keeps_the_native_surface_material();
     sky_occlusion_reads_the_frame_and_skips_the_door();
+    training_grille_closes_the_lit_ceiling();
     training_exit_trim_blocks_light_only_for_the_matching_room();
     live_objects_do_not_require_a_draw_packet();
     moving_parts_follow_the_presented_mesh();

@@ -1,0 +1,151 @@
+diff --git a/runtime/src/sio.c b/runtime/src/sio.c
+index e85f8b46df71f0200f9fd89db7e529a08e5724c9..440b98adbf251e66e30ff024f684b5d8db115f78 100644
+--- a/runtime/src/sio.c
++++ b/runtime/src/sio.c
+@@ -13,6 +13,7 @@
+  */
+ 
+ #include "sio.h"
++#include "diagnostic_history.h"
+ #include "psx_bss.h"
+ #include "memcard.h"
+ #include "debug_server.h"
+@@ -458,13 +459,14 @@
+ static uint16_t sio_last_ctrl_on_tx = 0; /* CTRL at last TX write */
+ 
+ /* ---- SIO byte-level trace ring buffer ---- */
+-static PSX_BSS SioTraceEntry sio_trace_buf[SIO_TRACE_CAP];
++static PSX_BSS SioTraceEntry sio_trace_buf[PSX_DETAILED_HISTORY ? SIO_TRACE_CAP : 1];
+ static int sio_trace_idx = 0;       /* next write position */
+ static uint32_t sio_trace_seq = 0;  /* monotonic sequence number */
+ 
+ uint32_t sio_get_trace(const SioTraceEntry **buf_out, int *write_idx_out) {
+     if (buf_out) *buf_out = sio_trace_buf;
+     if (write_idx_out) *write_idx_out = sio_trace_idx;
++    if (!PSX_DETAILED_HISTORY && buf_out) return 0;
+     return sio_trace_seq;
+ }
+ 
+@@ -621,7 +623,7 @@
+ 
+ 
+ /* ---- Card transaction ring buffer ---- */
+-static PSX_BSS SioTxnEntry sio_txn_buf[SIO_TXN_CAP];
++static PSX_BSS SioTxnEntry sio_txn_buf[PSX_DETAILED_HISTORY ? SIO_TXN_CAP : 1];
+ static int       sio_txn_idx = 0;        /* next-write slot */
+ static uint32_t  sio_txn_seq = 0;        /* monotonic id of next-to-close */
+ static int sio_txn_open = 0;
+@@ -631,6 +633,7 @@
+     if (buf_out) *buf_out = sio_txn_buf;
+     if (write_idx_out) *write_idx_out = sio_txn_idx;
+     if (open_out) *open_out = sio_txn_open;
++    if (!PSX_DETAILED_HISTORY && buf_out) return 0;
+     return sio_txn_seq;
+ }
+ 
+@@ -681,14 +684,16 @@
+         s_card_handoff_armed = 1;
+         card_handoff_push(1, 0x52);
+     }
++#if PSX_DETAILED_HISTORY
+     sio_txn_buf[sio_txn_idx]   = sio_txn_cur;
+     sio_txn_idx = (sio_txn_idx + 1) % SIO_TXN_CAP;
++#endif
+     sio_txn_seq++;
+     sio_txn_open = 0;
+ }
+ 
+ /* ---- SIO IRQ #7 delivery ring ---- */
+-static PSX_BSS SioIrqEntry sio_irq_buf[SIO_IRQ_RING_CAP];
++static PSX_BSS SioIrqEntry sio_irq_buf[PSX_DETAILED_HISTORY ? SIO_IRQ_RING_CAP : 1];
+ static int       sio_irq_idx = 0;
+ static uint32_t  sio_irq_seq = 0;
+ 
+@@ -702,6 +707,7 @@
+ uint32_t sio_get_irq_ring(const SioIrqEntry **buf_out, int *write_idx_out) {
+     if (buf_out) *buf_out = sio_irq_buf;
+     if (write_idx_out) *write_idx_out = sio_irq_idx;
++    if (!PSX_DETAILED_HISTORY && buf_out) return 0;
+     return sio_irq_seq;
+ }
+ 
+@@ -1963,10 +1969,12 @@
+ static void sio_process_byte(uint8_t tx_byte) {
+     /* ---- Trace: capture pre-state ---- */
+     extern uint32_t g_debug_current_func_addr;
++#if PSX_DETAILED_HISTORY
+     uint8_t trace_mc_pre = (uint8_t)mc_state;
+     uint8_t trace_dev_pre = (uint8_t)active_device;
+     uint8_t trace_irq_cd = (uint8_t)(sio_irq_countdown > 255 ? 255 : sio_irq_countdown);
+     int trace_abort_before = sio_mc_abort_count;
++#endif
+     int trace_ack_before   = sio_mc_ack_count;
+ 
+     /* ---- Card transaction tracking ----
+@@ -2110,6 +2118,7 @@
+ 
+     /* ---- Trace: capture post-state and record entry ---- */
+     {
++#if PSX_DETAILED_HISTORY
+         SioTraceEntry *e = &sio_trace_buf[sio_trace_idx];
+         e->seq           = sio_trace_seq;
+         e->tx            = tx_byte;
+@@ -2132,6 +2141,7 @@
+         e->slot0_state = (uint8_t)mc_slots[0].state;
+         e->slot1_state = (uint8_t)mc_slots[1].state;
+         sio_trace_idx = (sio_trace_idx + 1) % SIO_TRACE_CAP;
++#endif
+         sio_trace_seq++;
+     }
+ }
+@@ -2702,7 +2712,9 @@
+     sio_pending_ack_irq_en = 0;
+     sio_stat |= SIO_STAT_IRQ;
+ 
++#if PSX_DETAILED_HISTORY
+     uint32_t i_stat_before = i_stat;
++#endif
+     psx_irq_raise(IRQ_SIO0, 0); /* SIO ACK IRQ */
+     event_ring_record_aux(EV_DEQ, (uint8_t)SRC_SIO, 0u); /* SIO ACK IRQ fired */
+     if (card_ack) {
+@@ -2712,6 +2724,7 @@
+ 
+     extern uint32_t g_debug_current_func_addr;
+     extern uint8_t psx_read_byte(uint32_t addr);
++#if PSX_DETAILED_HISTORY
+     SioIrqEntry *e = &sio_irq_buf[sio_irq_idx];
+     e->seq            = sio_irq_seq;
+     e->byte_seq       = sio_irq_pending_byte_seq;
+@@ -2726,6 +2739,7 @@
+     e->slot           = sio_irq_pending_slot;
+     e->delay_applied  = sio_irq_pending_delay;
+     sio_irq_idx = (sio_irq_idx + 1) % SIO_IRQ_RING_CAP;
++#endif
+     sio_irq_seq++;
+     s_pace_ack_fires++;
+     if (!sio_shift_active && !sio_tx_buffered && !sio_pending_ack) {
+@@ -2874,13 +2888,16 @@
+              * This unblocks the BIOS pad polling loop that spins
+              * on TX_RDY before writing the next byte. */
+             sio_stat |= SIO_STAT_TX_RDY | SIO_STAT_TX_EMPTY;
++#if PSX_DETAILED_HISTORY
+             uint32_t i_stat_before = i_stat;
++#endif
+             psx_irq_raise(IRQ_SIO0, 1); /* SIO shift IRQ */
+             event_ring_record_aux(EV_DEQ, (uint8_t)SRC_SIO, 1u); /* SIO shift IRQ fired */
+ 
+             /* SIO IRQ ring capture. */
+             extern uint32_t g_debug_current_func_addr;
+             extern uint8_t psx_read_byte(uint32_t addr);
++#if PSX_DETAILED_HISTORY
+             SioIrqEntry *e = &sio_irq_buf[sio_irq_idx];
+             e->seq            = sio_irq_seq;
+             e->byte_seq       = sio_irq_pending_byte_seq;
+@@ -2895,6 +2912,7 @@
+             e->slot           = sio_irq_pending_slot;
+             e->delay_applied  = sio_irq_pending_delay;
+             sio_irq_idx = (sio_irq_idx + 1) % SIO_IRQ_RING_CAP;
++#endif
+             sio_irq_seq++;
+         }
+     }

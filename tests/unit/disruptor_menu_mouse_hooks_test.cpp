@@ -156,7 +156,15 @@ uint8_t psx_mod_read_byte(uint32_t address) {
 
 int psx_netplay_active(void) { return 0; }
 void psx_mod_write_byte(uint32_t address, uint8_t value) { g_bytes[address] = value; }
-uint16_t gpu_vram_peek(int, int) { return 0x7FFFu; }
+const uint16_t *gpu_get_vram() {
+    static uint16_t vram[1024 * 512]{};
+    vram[177 * 1024 + 512 + 1] = 0x001Fu;
+    return vram;
+}
+uint16_t gpu_vram_peek(int, int y) {
+    expect(y != 177, "the pause font must not force a GPU readback");
+    return 0x7FFFu;
+}
 int savestate_title_blocked(void) { return g_title_blocked; }
 const char *savestate_dir(void) { return "saves"; }
 const char *disruptor_language_disc_name(void) { return ""; }
@@ -630,6 +638,8 @@ void test_pause_row(bool replaying) {
     const CPUState resume = pause_line_at(rows::kResumeDrawn, 106u, "RESUME", 0);
     expect(g_words[resume.gpr[29] + 16u] == 0u && resume.gpr[7] == 106u, "RESUME is not lit while the row is, and stands at 106");
     expect(!g_runs.empty() && g_fonts > 0 && g_runs.front().y >= 120, "the row is given to the host to draw under RESUME in the pause's font");
+    expect(!g_runs.empty() && g_runs.front().r > 0 && g_runs.front().g == 0 && g_runs.front().b == 0,
+           "the pause row uses the uploaded play palette");
     g_words[kPadNow] = kChoice;
     g_words[kPadBefore] = 0u;
     tick();

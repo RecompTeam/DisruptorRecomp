@@ -299,8 +299,8 @@ require(
     "the layer's drawing leaves the window bound even when the helper drew nothing",
 )
 require(
-    re.findall(r"s_layer_next\b[^;]*;", gl)
-    == ["s_layer_next = 0, s_layer_failed = 0;", "s_layer_next;", "s_layer_next = 1 - i;"]
+    re.findall(r"s_layer_next\b[^;]*;", gl) == ["s_layer_next = 0;", "s_layer_next;", "s_layer_next = 1 - i;"]
+    and re.search(r"_Atomic int\s+s_layer_failed;", gl)
     and layer_update.index("const int i = s_layer_next;")
     < layer_update.index("s_layer_shown = i;")
     < layer_update.index("s_layer_next = 1 - i;")
@@ -312,8 +312,28 @@ require(
     "the layer drawn is never the one shown: the two take turns, a shown one is only ever the one just drawn or none",
 )
 render_thread = (ROOT / "psxrecomp/runtime/src/gpu_gl_render_thread.c.inc").read_text(encoding="utf-8")
+prepare_ui = function_body(render_thread, "rth_prepare_ui")
+record_call = function_body(render_thread, "rth_rec_call")
+execute_call = function_body(render_thread, "gl_rth_exec")
+draw_pause = function_body(menu, "psx_game_draw_pause_layer")
 require(
-    "psx_host_ui_allows_render_thread(psx_host_ui_gl_flags())" in function_body(render_thread, "gl_rth_eligible")
+    record_call.index("atomic_fetch_add(&s_rth_ui_pending, 1)")
+    < record_call.index("if (rth_put(")
+    < record_call.index("atomic_fetch_sub(&s_rth_ui_pending, 1)")
+    and execute_call.index("gl_renderer_present_blank();")
+    < execute_call.index("atomic_fetch_sub(&s_rth_ui_pending, 1)")
+    and prepare_ui.index("if (atomic_load(&s_rth_ui_pending))")
+    < prepare_ui.index("rth_group_close();")
+    < prepare_ui.index("rt_drain();")
+    < prepare_ui.index("psx_game_prepare_pause_layer(")
+    and "psx_game_draw_pause_layer(drawable_w, drawable_h);" in host_ui_helper_body
+    and draw_pause.index("data->FramebufferScale = ImVec2(width / data->DisplaySize.x, height / data->DisplaySize.y);")
+    < draw_pause.index("ImGui_ImplOpenGL3_RenderDrawData(data);")
+    < draw_pause.index("data->FramebufferScale = scale;"),
+    "a queued pause present owns the draw lists through retirement and scales them to the actual drawable",
+)
+require(
+    "psx_host_ui_allows_scene_thread(psx_host_ui_gl_flags())" in function_body(render_thread, "gl_rth_eligible")
     and "static uint32_t ctx_ui_flags(void) { return rth_replaying() ? s_rthx_ui : psx_host_ui_gl_flags(); }"
     in render_thread
     and "s_rthx_ui = (uint32_t)v[10];" in render_thread
@@ -344,7 +364,7 @@ require(
     and "disruptor_mouse_crosshair_shown" not in function_body(menu, "render_crosshair_apart")
     and "impact_indicator::shown(" not in function_body(menu, "render_crosshair_apart")
     and menu.count('gl_renderer_render_thread_sync("menu")') == 2
-    and gl.count("    if (rth_record_mode() && !psx_host_ui_allows_render_thread(psx_host_ui_gl_flags()))\n") == 3
+    and gl.count("const uint32_t ui = rth_prepare_ui();") == 3
     and gl.count("!ctx_ui_flags() && !s_ui_drawn) {\n") == 2
     and gl.count("    s_ui_drawn = ctx_ui_flags() != 0;\n") == 2,
     "a layer of the crosshair alone leaves the frame to the render thread, which draws it from what the game's thread "
@@ -380,13 +400,30 @@ presenter = function_body(gl, "interp_present")
 submission = function_body(gl, "interp_submit_picture")
 require(
     presenter.index("interp_draw_quad(")
-    < presenter.index("interp_submit_picture(image, shown < 1.0f, ww, wh);")
+    < presenter.index("interp_submit_picture(image, shown, ww, wh);")
     < presenter.index("shown_capture(1, shown);")
     < presenter.index("gl_window_swap_timed_checked(&s_present_clock, &swapped,")
-    and submission.index("interp_layer_draw(ww, wh);") < submission.index("s_interp_draw_fence = p_glFenceSync("),
+    and submission.index("if (shown >= 0.0f)")
+    < submission.index("interp_layer_draw(ww, wh);")
+    < submission.index("interp_picture_sampled(image);")
+    < submission.index("if (shown < 1.0f) interp_picture_sampled(s_interp_prev);")
+    < submission.index("s_interp_draw_fence = p_glFenceSync("),
     "the presenter lays the layer over its picture before the fence the main thread waits on, the read-back and the swap",
 )
 layer = function_body(gl, "interp_layer_draw")
+layer_update = function_body(gl[gl.index("static void interp_layer_update(") :], "interp_layer_update")
+require(
+    "s_layer_crosshair && s_layer_drawn_w == ww && s_layer_drawn_h == wh" in layer
+    and "s_layer_scissor[2] > 0 && s_layer_scissor[3] > 0" in layer
+    and re.search(
+        r"if \(clip\)\s*\{\s*glEnable\(GL_SCISSOR_TEST\);\s*glScissor\([^)]+\);\s*\}\s*"
+        r"glDrawArrays\([^)]+\);\s*if \(clip\) glDisable\(GL_SCISSOR_TEST\);",
+        layer,
+    )
+    is not None
+    and "psx_game_take_drawn_crosshair(s_layer_scissor)" in layer_update,
+    "only a crosshair at its original drawable size can restrict the blend, and the scissor must not leak",
+)
 require(
     0
     <= layer.find("p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);")
@@ -585,7 +622,10 @@ for forbidden in (
 
 flags_body = function_body(menu, "current_flags")
 require(
-    "PSX_HOST_UI_BACKEND_OPENGL ? PSX_HOST_UI_LAYER : 0u" in flags_body
+    flags_body.index("if (disruptor_selection_wheel_open())")
+    < flags_body.index("const bool replay = !g_menu.open && capsule::replay_options();")
+    < flags_body.index("if (replay) return PSX_HOST_UI_VISIBLE | menu_layer;")
+    and "PSX_HOST_UI_BACKEND_OPENGL ? PSX_HOST_UI_LAYER : 0u" in flags_body
     and "PSX_HOST_UI_CAPTURE_GAMEPAD |\n           PSX_HOST_UI_VISIBLE | menu_layer;" in flags_body,
     "both settings menus must keep the OpenGL presenter and viewport active",
 )

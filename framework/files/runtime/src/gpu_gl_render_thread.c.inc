@@ -52,7 +52,7 @@ static int ctx_depth24(void) { return rth_replaying() ? 0 : gpu_display_is_depth
 static int gl_rth_eligible(void) {
     extern int psx_netplay_active(void);
     return s_raster_ok && s_ctx && !gpu_display_is_depth24() && !psx_netplay_active() &&
-           psx_host_ui_allows_render_thread(psx_host_ui_gl_flags());
+           psx_host_ui_allows_scene_thread(psx_host_ui_gl_flags());
 }
 
 #ifdef PSX_HAS_GAME_HOST
@@ -101,6 +101,32 @@ static int rth_record_mode(void) {
     if (!s_rth_on || !rth_on_emu_thread() || rt_held()) return 0;
     if (gpu_display_is_depth24()) { gl_rth_acquire("depth24"); return 0; }
     return 1;
+}
+
+/* Until these commands retire, the previous ImGui lists or the drawable's hidden rows may still be in use. */
+static _Atomic unsigned s_rth_ui_pending;
+static int rth_uses_ui(uint16_t op) {
+    return op == RTH_PRESENT_WIDE || op == RTH_PRESENT_VRAM || op == RTH_PRESENT_BLANK || op == RTH_HIDDEN_ROWS;
+}
+
+static uint32_t rth_prepare_ui(void) {
+    if (!rth_record_mode()) return 0;
+    const uint32_t flags = psx_host_ui_gl_flags();
+    if (psx_host_ui_allows_render_thread(flags)) return flags;
+#ifdef PSX_HAS_GAME_HOST
+    if (psx_host_ui_allows_scene_thread(flags)) {
+        /* ImGui owns one set of draw lists. Finish the preceding user without moving the GL context. */
+        if (atomic_load(&s_rth_ui_pending)) {
+            rth_group_close();
+            rt_drain();
+        }
+        int width, height;
+        gl_visible_size(&width, &height);
+        if (psx_game_prepare_pause_layer(width, height)) return flags;
+    }
+#endif
+    gl_rth_acquire("host ui");
+    return 0;
 }
 
 static int rth_put(uint16_t op, uint16_t flags, const void *payload, uint32_t bytes) {
@@ -741,6 +767,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
         break;
     default: break;
     }
+    if (rth_uses_ui(c->op)) atomic_fetch_sub(&s_rth_ui_pending, 1);
     if (c->flags & RTHF_PRIM) rth_prim_begin(0, -1, 0);
 }
 
@@ -758,7 +785,14 @@ static void gl_rth_ctx(void *user, int current) {
 }
 
 /* A per-frame setter's call recorded in command order; 0 when it runs here. */
-static int rth_rec_call(uint16_t op, const int32_t *v, int n) { return rth_record_mode() && rth_put(op, 0, v, (uint32_t)n * 4u); }
+static int rth_rec_call(uint16_t op, const int32_t *v, int n) {
+    if (!rth_record_mode()) return 0;
+    const int uses_ui = rth_uses_ui(op);
+    if (uses_ui) atomic_fetch_add(&s_rth_ui_pending, 1);
+    if (rth_put(op, 0, v, (uint32_t)n * 4u)) return 1;
+    if (uses_ui) atomic_fetch_sub(&s_rth_ui_pending, 1);
+    return 0;
+}
 
 int gl_renderer_render_thread_start(int max_frames) {
     if (s_rth_on || !s_ctx || !s_raster_ok || !s_vram) return 0;

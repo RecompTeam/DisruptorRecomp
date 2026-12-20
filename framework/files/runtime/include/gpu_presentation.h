@@ -33,6 +33,7 @@ typedef struct {
 typedef struct {
     uint64_t capture, native_capture, interval, source_interval, remainder;
     unsigned slots, extra;
+    uint64_t draw_ticks;
 } PsxLivePresentation;
 
 typedef struct {
@@ -115,6 +116,7 @@ static inline float psx_live_presentation_sample(PsxLivePresentation *plan, uint
         plan->slots = (unsigned)(budget / display_period);
         plan->remainder = budget % display_period;
         plan->extra = 0;
+        plan->draw_ticks = 0;
         plan->capture = capture;
         plan->interval = display_period;
     }
@@ -186,6 +188,19 @@ static inline uint64_t psx_live_presentation_window(uint64_t period, uint64_t ca
     return age < duration ? duration - age : 0;
 }
 
+/* After a missed slot, limit the native frame's rounding delay without moving the output clock. */
+static inline uint64_t psx_live_presentation_endpoint_target(uint64_t slot, uint64_t last_swap, uint64_t period,
+                                                            uint64_t captured, uint64_t duration) {
+    if (!last_swap || slot <= last_swap || slot - last_swap <= period || slot < captured ||
+        slot - captured <= duration) return slot;
+    const uint64_t late = slot - captured - duration;
+    /* Only the slot straddling the next source tick qualifies. Never catch up a backlog. */
+    if (late <= period / 2u || late >= period) return slot;
+    const uint64_t target = slot - (late - period / 2u);
+    const uint64_t earliest = last_swap + period;
+    return target < earliest ? earliest : target;
+}
+
 /* The next slot follows a late swap by a full period. Do not spend the native slot on extra grace. */
 static inline uint64_t psx_live_presentation_grace(uint64_t window, uint64_t period, uint64_t slack) {
     if (window == UINT64_MAX || window <= period || window - period <= slack) return slack;
@@ -200,6 +215,20 @@ static inline float psx_live_presentation_fit(PsxLivePresentation *plan, float a
     if (slots >= plan->slots) return alpha;
     plan->slots = (unsigned)slots;
     return 1.0f / (float)plan->slots;
+}
+
+/* A signaled fence can still have consumed the minimum submission budget in the driver. */
+static inline float psx_live_presentation_after_poll(float alpha, uint64_t now, uint64_t expires, uint64_t frequency) {
+    return now < expires && expires - now > psx_live_presentation_cost(0, frequency) ? alpha : 1.0f;
+}
+
+/* Estimate the remaining submission time at two thirds of the last draw, capped at half a slot. */
+static inline int psx_live_presentation_redraw_late(const PsxLivePresentation *plan, uint64_t now, uint64_t expires) {
+    const uint64_t half = plan->interval / 2u;
+    if (plan->extra < 2u || !half || plan->draw_ticks < half) return 0;
+    const uint64_t estimate = plan->draw_ticks - plan->draw_ticks / 3u;
+    const uint64_t budget = estimate < half ? estimate : half;
+    return now >= expires || expires - now <= budget;
 }
 
 static inline int psx_live_presentation_optional_on_time(uint64_t now, uint64_t expires) {

@@ -1,0 +1,34 @@
+diff --git a/runtime/src/host_sampler.c b/runtime/src/host_sampler.c
+index aedf69acd5872772f432a999cabcd82996bbe464..5393af9e83b87022d30cfdfbe4bcaf1f784bdbed 100644
+--- a/runtime/src/host_sampler.c
++++ b/runtime/src/host_sampler.c
+@@ -25,12 +25,12 @@
+ extern int g_psx_render_pass_active;
+ extern uint64_t s_frame_count;
+ 
+-static HostSample s_ring[HOST_SAMPLER_CAP];
+ static volatile uint64_t s_seq;
+ static uintptr_t s_image_base;
+ static int s_supported;
+ 
+ #ifndef PSX_NO_DEBUG_TOOLS
++static HostSample s_ring[HOST_SAMPLER_CAP];
+ static void record(uintptr_t pc) {
+     const uint64_t n = s_seq;
+     HostSample *e = &s_ring[n % HOST_SAMPLER_CAP];
+@@ -187,8 +187,14 @@
+ uint64_t host_sampler_image_base(void) { return (uint64_t)s_image_base; }
+ 
+ int host_sampler_get(uint64_t seq, HostSample *out) {
++#ifdef PSX_NO_DEBUG_TOOLS
++    (void)seq;
++    (void)out;
++    return 0;
++#else
+     const uint64_t now = s_seq;
+     if (seq >= now || now - seq > HOST_SAMPLER_CAP) return 0;
+     *out = s_ring[seq % HOST_SAMPLER_CAP];
+     return 1;
+-}
++#endif
++}

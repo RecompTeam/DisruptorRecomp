@@ -103,7 +103,11 @@ require(
 underlay = function_body(temporal, "static void temporal_underlay(float alpha,int covered)")
 require(
     "const int opaque=c->semi<0 || (t && c->semi==4);" in underlay
-    and "if (c->mode!=GL_TRIANGLES || c->check || (!opaque && !covered)) continue;" in underlay,
+    and "if (!opaque && !covered) continue;" in underlay
+    and "if (c->mode==GL_TRIANGLES && !c->check)" in function_body(temporal, "static void temporal_collect_departed(")
+    and "if (p->gone[c->first_tri+j/3]) s_temp_departed[count++]=j;" in temporal
+    and "if (s_temp_departed_scene!=s_temp_published) temporal_collect_departed(p);" in underlay
+    and "const int j=s_temp_departed[at];" in underlay,
     "the underlay must draw the textured batches the renderer keys 4, and translucent batches only in its second pass",
 )
 require(
@@ -142,7 +146,11 @@ require(
 )
 
 prepared_vertices = function_body(temporal, "static void temporal_prepare_command(")
-present = function_body(temporal, "static int temporal_present(float alpha,int lx,int ly,int lw,int lh)")
+batch_view = function_body(temporal, "static void temporal_batch_view(")
+present = function_body(
+    temporal,
+    "static int temporal_present(float alpha,int lx,int ly,int lw,int lh,uint64_t expires,TemporalBatch *batch)",
+)
 require(
     "glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE); glClearDepth(1.0);" in present
     and "glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);" in present
@@ -155,8 +163,8 @@ require(
     "a current face must carry its camera depth, the backdrop the far plane and everything else the near plane",
 )
 require(
-    "last_world=-1;\n    for (int i=s->nc-1;i>=0 && last_world<0;--i) {" in present
-    and "last_world=gpu_temporal_last_ordinary_world(s->triangles,c->first_tri,c->count/3,c->supp);" in present
+    "last_world=-1;\n    for (int i=s->nc-1;i>=0 && last_world<0;--i) {" in batch_view
+    and "last_world=gpu_temporal_last_ordinary_world(s->triangles,c->first_tri,c->count/3,c->supp);" in batch_view
     and "if (s_world_depth && (now->world || ti<last_world))" in prepared_vertices,
     "supplemental commands cannot extend the ordinary world's ordering boundary over the screen overlay",
 )
@@ -168,11 +176,18 @@ require(
 )
 require(
     "            temporal_submit(s,c,s->height,scratch,split);\n"
-    "            temporal_underlay(alpha,0);\n"
-    "            underlaid=1;\n"
-    "            temporal_submit(s,c,s->height,scratch+split*TEXV,c->count-split);"
+    "            if (!temporal_expired(expires)) {\n"
+    "                temporal_underlay(alpha,0);\n"
+    "                underlaid=1;\n"
+    "            }\n"
+    "            if (!temporal_expired(expires)) temporal_submit(s,c,s->height,scratch+split*TEXV,c->count-split);"
     in present
-    and "    if (underlaid) temporal_underlay(alpha,1);" in present,
+    and present.index("if (underlaid && s_world_depth && !temporal_expired(expires))")
+    < present.index("if (underlaid && !temporal_expired(expires)) temporal_underlay(alpha,1);")
+    < present.index("if (temporal_expired(expires)) return temporal_incomplete(1);")
+    < present.index("gz_begin(GZ_BETWEEN_RIMS);")
+    and temporal.count("if (temporal_expired(expires)) return temporal_incomplete(1);\n    gz_begin_at(1,GZ_SHADE);")
+    == 2,
     "departed faces must go under the first world face and once more over what covered them",
 )
 require(
@@ -201,7 +216,7 @@ require(
     "camera_index_append(&s_camera_game_indices,s_tb,nverts,1,TEXV,view," in native_index
     and native_index.index("camera_index_append(") < native_index.index("camera_index_pack(")
     and native_mesh.index("prepared_index=native_camera_index_prepare(")
-    < native_mesh.index("const int queued = page && deferred_batch_upload(page, nverts);")
+    < native_mesh.index("const int queued = page && deferred_batch_upload(page, nverts, checked_index);")
     < native_mesh.index("temporal_draw(s_tb,")
     < native_mesh.index("camera_split_batch(&s_camera_game_batch,")
     and "native_camera_same_view(&prepared_view,&view)" in native_mesh
@@ -212,21 +227,42 @@ require(
     and "picture->camera_mode = view.mode;" in renderer,
     "both displays split the presented curves, not the canonical draw or the matcher's source geometry",
 )
-indexed_scene = function_body(temporal, "static int temporal_index_prepare(")
+stream_write = function_body(renderer, "static int native_stream_write(")
+stream_advance = function_body(renderer, "static void native_stream_advance(")
+stream_retire = function_body(renderer, "static void native_stream_retire(")
 require(
-    indexed_scene.count("p_glBufferData(") == 1
-    and indexed_scene.index("camera_index_append(")
-    < indexed_scene.index("camera_index_pack(")
-    < indexed_scene.index("p_glBufferData(")
+    "prepared_index!=1 || !index_draw.count || index_offset>=0" in native_mesh
+    and "s_camera_game_indices.index_offset+=(size_t)*stream_offset;" in native_index
+    and "batch->stream_offset=allow_stream ? native_stream_write(" in renderer
+    and "if (!--region->references) native_stream_retire(region);" in renderer
+    and stream_retire.index("region->references") < stream_retire.index("p_glFenceSync(")
+    and "if (!region->fence) native_stream_disable();" in stream_retire
+    and "native_stream_disable();" in stream_advance
+    and "wide_transfer_ready();" in function_body(renderer, "static void native_stream_disable(")
+    and stream_write.index("s_native_stream.regions[s_native_stream.slot].submitted") < stream_write.index("memcpy(")
+    and stream_advance.index("if (region->references) continue;")
+    < stream_advance.index("p_glClientWaitSync(region->fence,0,0)")
+    < stream_advance.index("status!=PSXGL_ALREADY_SIGNALED && status!=PSXGL_CONDITION_SATISFIED")
+    < stream_advance.index("*region=(NativeRegion){0};"),
+    "native mapped geometry cannot overwrite deferred draws or reuse a region before its fence signals",
+)
+indexed_scene = function_body(temporal, "static int temporal_build_indices(")
+index_upload = function_body(temporal, "static int temporal_index_upload(")
+require(
+    index_upload.count("p_glBufferData(") == 1
+    and indexed_scene.index("camera_index_append(") < indexed_scene.index("camera_index_pack(")
+    and "p_glBufferData(" not in indexed_scene
+    and indexed_scene.index("if (early) return -1;") < indexed_scene.index("temporal_static_index_prepare(")
+    and present.index("if (batch->indexed<0)") < present.index("temporal_index_upload(batch->bytes)")
     and "s_temp_camera_failed=1;\n        camera_index_release(&s_camera_between_indices);\n        return 0;"
-    in indexed_scene
+    in index_upload
     and "if(split<0){camera_index_release(&s_camera_between_indices);return 0;}" in indexed_scene
     and "camera_index_release(&s_camera_game_indices);\n    return -1;" in native_index
     and "if(!queued && prepared_index>=0)" in native_mesh
     and "count==c->count && vertices==(const float *)s_temp_prepared.data+" in temporal
     and "if(indexed)p_glBindVertexArray(indexed->buffer==&s_temp_static_indices?s_temp_static_camera_vao:" in temporal
     and "indexed->buffer==&s_temp_under_indices?s_temp_under_camera_vao:s_temp_camera_vao);" in temporal
-    and "s_temp_camera_active=temporal_index_prepare(s,first_world);" in temporal
+    and "s_temp_camera_active=batch->indexed && temporal_index_upload(batch->bytes);" in temporal
     and "s_temp_stream_active = 0;\n    s_temp_camera_active=0;" in temporal
     and "tex_batch_draw_passes(nverts, semi,NULL);" in native_mesh,
     "current and departed commands retain distinct checked index streams and never change the canonical draw",
@@ -246,11 +282,36 @@ require(
     < under_indices.index("p_glBufferData(")
     < under_indices.index("wide_transfer_succeeded()")
     and "if(split<0){camera_index_release(&s_temp_under_indices);return 0;}" in under_indices
-    and "if(!range.count || !p->commands[i].textured || p->commands[i].supp)continue;" in under_indices
+    and "if(!range.count || !p->commands[i].textured)continue;" in under_indices
     and "s_temp_under_camera_active=temporal_underlay_index_prepare(p,s);" in underlay
     and "s_temp_under_cached=0;s_temp_under_camera_active=0;" in present
     and "first_vertex==range.first && count==range.count && vertices==s_temp_under_vertices+" in temporal,
     "the exact split of the departed underlay is shared only within the same prepared alpha and range",
+)
+probe = function_body(temporal, "static int temporal_restore_probe(")
+require(
+    "atomicOr(visible,1u)" in temporal
+    and "gl_ClipDistance[0]" in temporal
+    and "const GLuint zero=0;" in function_body(temporal, "static int temporal_probe_reset(")
+    and "s_temp_tex_prog=marked_fs ? temporal_probe_init(" in temporal
+    and "p_glUseProgram(s_temp_tex_prog);" in probe
+    and "p_glUniform1i(s_temp_probe.enabled,2);" in probe
+    and "p_glTextureBarrier();" in probe
+    and "s_temp_samples>=2" in probe
+    and "!temporal_probe_reset()" in probe
+    and "glDepthMask(GL_FALSE);glDepthFunc(GL_LESS);" in probe
+    and "DEPTH_RESTORE_PASS" in probe
+    and probe.index("camera_draw_elements(&s_temp_under_indices")
+    < probe.index("glDrawArrays(GL_TRIANGLES,range.first,range.count)")
+    < probe.index("s_temp_probe.barrier(")
+    < probe.index("p_glUniform1i(s_temp_probe.enabled,0);")
+    < probe.index("if(!wide_transfer_succeeded())return 0;")
+    < probe.index("p_glUniform1i(s_temp_probe.enabled,1);")
+    and underlay.index("temporal_restore_probe(p,s->height)")
+    < underlay.index("temporal_draw_underlay_ranges(p,s->height)")
+    < underlay.index("glDisable(0x3000")
+    < underlay.index("p_glUniform1i(s_temp_probe.enabled,0);"),
+    "only the cached depth restore can use a complete, read-only visibility probe with both kinds of draws",
 )
 require(
     "s_temp_restore_tag_seen=0; temporal_underlay(alpha,0);" in present
@@ -423,7 +484,7 @@ require(
 
 quad_draw = function_body(
     renderer,
-    "static float interp_draw_quad(float alpha, int image, int native, uint64_t deadline, int lx, int ly, int lw, int lh) {",
+    "static float interp_draw_quad(TemporalBatch *batch, float alpha, int image, int native, uint64_t deadline, uint64_t expires, int lx, int ly, int lw, int lh) {",
 )
 require(
     "temporal_dump_alpha(" not in present
@@ -433,8 +494,10 @@ require(
 )
 require(
     "if (!native) alpha = temporal_dump_alpha(alpha);" in quad_draw
-    and "if (scene_current && s_interp_valid >= 2 && !native && alpha < 1.0f && (!deadline || psx_live_presentation_optional_on_time(SDL_GetPerformanceCounter(), deadline)) &&\n"
-    "            temporal_present(alpha, lx, ly, lw, lh)) {"
+    and "if (scene_current && s_interp_valid >= 2 && !native && alpha < 1.0f &&\n"
+    "            (!deadline || psx_live_presentation_optional_on_time(SDL_GetPerformanceCounter(), deadline))) {\n"
+    "            const int rendered = temporal_present(alpha, lx, ly, lw, lh, expires, batch);\n"
+    "            if (rendered < 0 || temporal_expired(expires)) return -1.0f;"
     in quad_draw
     and quad_draw.index("s_ddgi_probe_receipt[1].mode = 2;")
     < quad_draw.index("return alpha;")
@@ -461,8 +524,27 @@ require(
     "live mode keeps the directly presented endpoint and checks the optional deadline again after a retry",
 )
 require(
+    presented.index("TemporalBatch batch={0};")
+    < presented.index("temporal_prepare_batch(&s_temp_curr,")
+    < presented.index("!interp_fence_signaled(")
+    < presented.index("psx_live_presentation_retry(SDL_GetPerformanceCounter(),")
+    < presented.index(
+        "if (a<1.0 && window!=UINT64_MAX)\n"
+        "                a=psx_live_presentation_after_poll((float)a,SDL_GetPerformanceCounter(),expires,freq);"
+    )
+    < presented.index("s_interp_schedule = plan;")
+    < presented.index("interp_draw_quad(&batch,")
+    and present.index("if (batch->alpha!=alpha) *batch=(TemporalBatch){0};")
+    < present.index("if (!batch->prepared) temporal_prepare_batch("),
+    "each attempt owns its preparation and rechecks time after polling and alpha before consuming it",
+)
+require(
     "const uint64_t draw_limit = window == UINT64_MAX ? expires : swap_target;" in presented
-    and "float shown = interp_draw_quad((float)a, image, native, draw_limit, lx, ly, lw, lh);" in presented
+    and "float shown = interp_draw_quad(&batch, (float)a, image, native, draw_limit, optional_expires, lx, ly, lw, lh);"
+    in presented
+    and "const int optional = scheduled && a < 1.0;" in presented
+    and "const uint64_t optional_expires = optional ? expires : 0;" in presented
+    and "optional_expires, &receipt.before_swap" in presented
     and "const double phase = (double)capture + shown;" in presented,
     "the pacing report must take its phase from the alpha that was drawn, not from the alpha asked for",
 )
@@ -485,9 +567,7 @@ require(
     and "native_deadline" not in presented
     and presented.count("interp_window(ww, wh, lx, ly, lw, lh);") == 1
     and presented.index("interp_draw_quad(")
-    < presented.index(
-        "scheduled && shown < 1.0f && !psx_live_presentation_optional_on_time(SDL_GetPerformanceCounter(), expires)) {"
-    )
+    < presented.index("optional_expires && (shown < 0.0f || temporal_expired(optional_expires))) {")
     < presented.index("if (defer_log) *paced_wait += psx_host_wait_until(swap_target, freq, period);")
     < presented.index("const int accepted = gl_window_swap_timed_checked(&s_present_clock, &swapped,")
     < presented.index("s_interp_swap_at = swapped;")
@@ -520,9 +600,43 @@ require(
     < presented.index("s_interp_swap_at = swapped;"),
     "the actual pre-swap timestamp rejects timer, driver or diagnostic overruns before committing a real picture, without leaving ownership blocked",
 )
+drop_optional = "psx_live_presentation_drop_optional(&s_interp_schedule, capture);"
+redraw_path = presented[presented.index("const uint64_t draw_start =") : presented.index("interp_window(")]
+record_draw = function_body(presented, "if (scheduled && shown < 1.0f) {")
+expired = function_body(presented, "if (optional_expires && (shown < 0.0f || temporal_expired(optional_expires))) {")
+rejected = function_body(presented, "if (!accepted) {")
 require(
-    presented.count("psx_live_presentation_drop_optional(&s_interp_schedule, capture);") == 2,
-    "either optional expiry path reserves the next slot for its native endpoint at every interpolation ratio",
+    " ".join(re.sub(r"/\*.*?\*/", "", redraw_path, flags=re.DOTALL).split())
+    == (
+        "const uint64_t draw_start = scheduled && a < 1.0 && window != UINT64_MAX ? SDL_GetPerformanceCounter() : 0; "
+        "if (draw_start && draw_start < swap_target && batch.prepared && batch.alpha == (float)a && "
+        "psx_live_presentation_redraw_late(&s_interp_schedule, draw_start, expires)) { "
+        f"{drop_optional} "
+        "s_interp_optional_ticks = psx_live_presentation_observe_cost(s_interp_optional_ticks, period, period); "
+        "return 0; }"
+    )
+    and presented.index("interp_window(")
+    < presented.index("interp_submit_picture(")
+    < presented.index(record_draw)
+    < presented.index(expired)
+    < presented.index(rejected)
+    and " ".join(record_draw.split())
+    == (
+        "if (scheduled && shown < 1.0f) { const uint64_t submitted = SDL_GetPerformanceCounter(); "
+        "if (draw_start && shown >= 0.0f) s_interp_schedule.draw_ticks = submitted - draw_start; "
+        "const uint64_t used = submitted - now; "
+        "s_interp_optional_ticks = psx_live_presentation_observe_cost(s_interp_optional_ticks, used, period); }"
+    )
+    and " ".join(expired.split())
+    == "if (optional_expires && (shown < 0.0f || temporal_expired(optional_expires))) { "
+    + drop_optional
+    + " return 0; }"
+    and " ".join(rejected.split())
+    == (
+        "if (!accepted) { if (scripted >= 0.0f) { psx_shown_script_missed(&s_script); "
+        "SDL_CondBroadcast(s_script_cond); } " + drop_optional + " return 0; }"
+    ),
+    "a late prepared redraw exits before GL submission and all three expiry paths reserve the native endpoint",
 )
 
 wait_swap = function_body(renderer, "static void interp_wait_swap_locked(void) {")

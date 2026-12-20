@@ -56,6 +56,7 @@ struct Position {
     int cursor = 0, first = 0;
 };
 struct Page {
+    uint64_t layout = 0;
     int category = 0;
     state_browser::TriggerPresses triggers;
     Dialog dialog = Dialog::none;
@@ -121,6 +122,12 @@ struct Page {
     Position &pos() { return positions[category][tab()]; }
 };
 extern Page page;
+struct PresentedLayout {
+    uint64_t id;
+    int width, height, hidden;
+};
+extern std::mutex layout_mutex;
+extern PresentedLayout shown_layout;
 
 std::span<const char *const> tabs_for(int category);
 std::string upper(std::string text);

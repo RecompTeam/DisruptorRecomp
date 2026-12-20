@@ -26,7 +26,7 @@ namespace {
 
 constexpr std::array<const char*, 7> gathered = {"startup.log", "startup.previous.log", "disruptor-mouse-aim.log", "settings.toml",
                                                  "keybinds.ini", "psx_last_run_report.json", "psx_freeze_heartbeat.json"};
-constexpr std::string_view freeze_dump = "psx_freeze_dump_";
+constexpr std::string_view freeze_dump = "psx_freeze_dump_psx-runtime_";
 constexpr size_t most_freeze_dumps = 2;
 constexpr std::string_view started = "launcher: started ";
 constexpr std::streamoff most_bytes = 4 * 1024 * 1024;  // of a log's end: GitHub takes attachments of 25 MB
@@ -176,18 +176,23 @@ std::optional<std::int64_t> run_began(const fs::path& log) {
     return seconds < 0 ? std::nullopt : std::optional(seconds);
 }
 
-// The unix time in a dump's name, which the framework writes as `psx_freeze_dump_<backend>_<seconds>.json`.
+// Older dumps have only the Unix timestamp. The runtime now adds a sequence number within the process.
 std::optional<std::int64_t> dump_time(std::string_view name) {
     constexpr std::string_view ending = ".json";
     if (!name.starts_with(freeze_dump) || !name.ends_with(ending)) return std::nullopt;
-    const size_t end = name.size() - ending.size(), under = name.rfind('_', end);
-    if (under < freeze_dump.size() || end - under < 2 || end - under > 13) return std::nullopt;
-    std::int64_t seconds = 0;
-    for (size_t at = under + 1; at < end; ++at) {
-        if (name[at] < '0' || name[at] > '9') return std::nullopt;
-        seconds = seconds * 10 + (name[at] - '0');
+    name.remove_prefix(freeze_dump.size());
+    name.remove_suffix(ending.size());
+    const char* end = name.data() + name.size();
+    std::uint64_t seconds = 0;
+    const auto time = std::from_chars(name.data(), end, seconds);
+    if (time.ec != std::errc{} || time.ptr - name.data() > 12) return std::nullopt;
+    if (time.ptr != end) {
+        if (*time.ptr != '_') return std::nullopt;
+        std::uint32_t sequence = 0;
+        const auto number = std::from_chars(time.ptr + 1, end, sequence);
+        if (number.ec != std::errc{} || number.ptr != end) return std::nullopt;
     }
-    return seconds;
+    return static_cast<std::int64_t>(seconds);
 }
 
 // The newest dumps made since the last run began: an older run's would be read as this one's.

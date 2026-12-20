@@ -16,6 +16,8 @@ extern "C" {
 int  disruptor_mouse_aim_enabled(void);
 /* The pointer while the mouse is free over the focused window: in the drawable's pixels, with its size. */
 int  disruptor_mouse_menu_pointer(double *x, double *y, int *width, int *height);
+/* Convert SDL window coordinates to pixels in the visible drawable, including positions outside during drags. */
+int  disruptor_mouse_menu_position(float at_x, float at_y, double *x, double *y, int *width, int *height);
 int  disruptor_mouse_cursor_hidden(void);
 void disruptor_mouse_cursor_set_hidden(int hidden);
 /* Automatic suppression follows the active device without changing the saved setting. */

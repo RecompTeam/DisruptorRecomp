@@ -199,7 +199,10 @@ private:
     bool read_additions(uint32_t sector, uint32_t room, uint32_t mesh, const int32_t origin[3], uint32_t textures,
                         std::vector<GpuDdgiTriangle> &out, uint64_t &digest) {
         const Guest guest;
-        if (sector == room_surfaces::kPillars || sector == training_exit_trim::kSector) {
+        if (sector == room_surfaces::kTrainingStart) {
+            const uint32_t tile = textures + 8u * room_surfaces::kGrilleTrim;
+            if (in_ram(tile, 8u)) retain(tile, 8u);
+        } else if (sector == room_surfaces::kPillars || sector == training_exit_trim::kSector) {
             for (const uint32_t tile : {8u, training_exit_trim::kJambMaterial, training_exit_trim::kCeilingMaterial})
                 if (in_ram(textures + 8u * tile, 8u)) retain(textures + 8u * tile, 8u);
         }

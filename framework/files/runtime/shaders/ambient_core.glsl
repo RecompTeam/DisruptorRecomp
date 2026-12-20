@@ -68,15 +68,23 @@ void main(){
   if (u_span.z > 4.5) { frag.rb = vec2(clear); return; }
   if (clear <= 0.0) return;
   if (u_span.z > 2.5 && u_span.z < 3.5) { frag.rb = vec2(fract(d/256.0), d/4096.0); return; }
+  if (ao_unshaded(ao_mark(v_uv)) && u_span.z < 3.5) return;
+  float reach = min(u_ao.x*u_proj.x/d, u_ao.z);
+  if (u_span.z <= 3.5 && (u_ao.y <= 0.0 || reach < u_ao.w)) return;
   vec3 p = at(v_uv, d);
   vec3 n = cross(edge(step_y, p, d, depth_y), edge(step_x, p, d, depth_x));
   if (dot(n, n) < 1e-12) return;
   n = normalize(n); if (dot(n, p) > 0.0) n = -n;
-  if (ao_unshaded(ao_mark(v_uv)) && u_span.z < 3.5) return;
   if (u_span.z > 3.5) { frag = vec4(n*0.5 + 0.5, 1.0); return; }
-  if (u_ao.y <= 0.0) return;
-  float reach = min(u_ao.x*u_proj.x/d, u_ao.z);
-  if (reach < u_ao.w) return;
+  // Reciprocal depth is affine on a projected plane. Scale by d*a*b to avoid dividing by missing neighbours.
+  vec2 a = vec2(depth_x.x,depth_y.x), b = vec2(depth_x.y,depth_y.y);
+  vec2 product = a*b;
+  vec2 bend = 2.0*product - d*(a+b);
+  vec2 slope = d*abs(a-b);
+  vec2 ridge = (bend - 0.18*slope)/max(slope + 0.001*product,vec2(1e-6));
+  ridge = mix(vec2(0.0),ridge,greaterThan(product,vec2(0.0)));
+  float support = 1.0 - clamp(max(ridge.x,ridge.y)*2.0,0.0,1.0);
+  if (support <= 0.0) return;
   ivec2 cell = ivec2(gl_FragCoord.xy) & 1;
   vec2 axis = vec2(1-2*cell.x, 1-2*cell.y)*0.70710678;
   mat2 rotation = mat2(axis, vec2(-axis.y, axis.x));
@@ -91,12 +99,4 @@ void main(){
     float vv = dot(v, v), fall = max(r2 - vv, 0.0);
     sum += min(limit,fall*fall*fall*max(((dot(v, n) - u_fade.z*sqrt(vv))/(1.0 - u_fade.z) - 0.012*u_ao.x - 0.0015*d)/(vv + 0.0001*r2), 0.0));
   }
-  // Reciprocal depth is affine on a projected plane. Scale by d*a*b to avoid dividing by missing neighbours.
-  vec2 a = vec2(depth_x.x,depth_y.x), b = vec2(depth_x.y,depth_y.y);
-  vec2 product = a*b;
-  vec2 bend = 2.0*product - d*(a+b);
-  vec2 slope = d*abs(a-b);
-  vec2 ridge = (bend - 0.18*slope)/max(slope + 0.001*product,vec2(1e-6));
-  ridge = mix(vec2(0.0),ridge,greaterThan(product,vec2(0.0)));
-  float support = 1.0 - clamp(max(ridge.x,ridge.y)*2.0,0.0,1.0);
   frag.r = mix(1.0, max(0.4, 1.0 - u_ao.y*5.0*u_ao.x*sum/(r2*r2*r2*16.0)), clear*support); }

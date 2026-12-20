@@ -180,6 +180,17 @@ int main() {
     disruptor_adaptive_resolution_set_enabled(0);
     g_weight = 1.0;
 
+    expect(disruptor_adaptive_resolution_set_scale(1), "select Native");
+    disruptor_adaptive_resolution_set_enabled(1);
+    frames(60);
+    expect(!g_busy_wanted, "a Native ceiling never needs GPU timestamps");
+    g_refuse = 1;
+    expect(!disruptor_adaptive_resolution_set_scale(3) && !g_busy_wanted, "a refused ceiling keeps timing off");
+    g_refuse = 0;
+    expect(disruptor_adaptive_resolution_set_scale(3) && g_busy_wanted, "a higher ceiling starts timing");
+    expect(disruptor_adaptive_resolution_set_scale(1) && !g_busy_wanted, "returning to Native stops timing");
+    disruptor_adaptive_resolution_set_enabled(0);
+
     if (g_failures) return 1;
     std::cout << "adaptive resolution hooks: PASS\n";
     return 0;

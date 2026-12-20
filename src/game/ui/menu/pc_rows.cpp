@@ -252,6 +252,7 @@ static void restore_defaults() {
 }
 void finish_mode(bool keep) {
     if (!page.preview) return;
+    gl_renderer_render_thread_sync("display preview");
     invalidate();
     const Option &option = *page.preview;
     page.preview = nullptr;
@@ -289,6 +290,7 @@ void finish_mode(bool keep) {
     save();
 }
 void change(const Option &option, int requested) {
+    gl_renderer_render_thread_sync("option change");
     if (!g_preferences.loaded) {
         page.message = "CANNOT READ SETTINGS";
         return;
@@ -343,6 +345,7 @@ void change(const Option &option, int requested) {
     if (page.drag < 0 && page.repeat == Action::none) save();
 }
 void reset() {
+    gl_renderer_render_thread_sync("options reset");
     if (!g_preferences.loaded) {
         page.message = "CANNOT READ SETTINGS";
         return;

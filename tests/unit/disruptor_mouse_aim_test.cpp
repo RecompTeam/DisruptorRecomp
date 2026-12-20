@@ -113,6 +113,9 @@ void disruptor_name_entry_keys_for_pad(const std::uint8_t *keys, std::uint8_t *k
     for (int key = 0; key < count; ++key) kept[key] = g_typed_with[static_cast<std::size_t>(key)] ? std::uint8_t{0} : keys[key];
 }
 
+int g_hidden_rows = 0;
+int psx_host_ui_hidden_rows(void) { return g_hidden_rows; }
+
 int psx_host_ui_game_input_captured(void) {
     return g_host_ui_captured;
 }
@@ -714,6 +717,12 @@ void test_menu_pointer() {
     int width = 0, height = 0;
     expect(disruptor_mouse_menu_pointer(&x, &y, &width, &height) == 1 && width == 2560 && height == 1440,
            "the free pointer is given in the drawable's pixels");
+    g_hidden_rows = 60;
+    expect(disruptor_mouse_menu_position(300, 200, &x, &y, &width, &height) && x == 600 && y == 340 && height == 1380,
+           "menu events remove hidden rows after scaling to drawable pixels");
+    expect(!disruptor_mouse_menu_pointer(&x, &y, &width, &height), "a hidden row cannot hover a menu item");
+    g_hidden_rows = 0;
+    expect(disruptor_mouse_menu_pointer(&x, &y, &width, &height) && y == 0, "the visible top is restored after leaving borderless");
     mouse_aim_frame();
     expect(!g_mouse.captured, "and does not take it back while the menu runs");
     g_pad_buttons = 0xFFFFu;

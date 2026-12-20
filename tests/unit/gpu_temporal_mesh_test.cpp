@@ -1854,6 +1854,35 @@ void point_groups_match_the_sorted_weld() {
            "exact point groups and a partially completed fast path preserve sorted roots and rider groups");
 }
 
+void largest_mesh_keeps_the_last_corner_and_full_group_size() {
+    constexpr int count = GPU_TEMPORAL_MAX_TRIANGLES * 3;
+    std::vector<GpuTemporalMeshNode> nodes(count);
+    std::vector<uint64_t> position(count, 1), depth(count, UINT32_MAX);
+    std::vector<int> order(count), trusted(GPU_TEMPORAL_MAX_TRIANGLES);
+    for (int corner = 0; corner < count; ++corner) {
+        nodes[corner].parent = corner;
+        nodes[corner].size = 1;
+        order[corner] = count - 1 - corner;
+    }
+    GpuTemporalBuffer storage{};
+    expect(gpu_temporal_mesh_weld_points(nodes.data(), position.data(), depth.data(), order.data(), trusted.data(),
+                                         count, &storage) && nodes[gpu_temporal_mesh_root(nodes.data(), 0)].size == count,
+           "the highest one-based corner index and a full group both fit");
+    for (int corner = 0; corner < 2; ++corner) {
+        nodes[corner].parent = order[corner] = corner;
+        nodes[corner].size = 1;
+    }
+    depth[0] = 42;
+    depth[1] = (UINT64_C(1) << 32) | 42;
+    int spare[2];
+    expect(!gpu_temporal_mesh_weld_points(nodes.data(), position.data(), depth.data(), order.data(), trusted.data(),
+                                          2, &storage),
+           "a wider depth key must fall back to sorting without truncation");
+    gpu_temporal_mesh_weld_sorted_points(nodes.data(), position.data(), depth.data(), order.data(), spare, trusted.data(), 2);
+    expect(nodes[0].parent != nodes[1].parent, "wide keys with identical low bits stay distinct");
+    free(storage.data);
+}
+
 void point_probe_exhaustion_keeps_partial_welds() {
     constexpr int count = GPU_TEMPORAL_MAX_PROBES + 4;
     unsigned capacity = 1;
@@ -1910,6 +1939,7 @@ int main() {
     supplemental_faces_do_not_advance_the_overlay_boundary();
     the_sort_answers_as_a_stable_comparison();
     point_groups_match_the_sorted_weld();
+    largest_mesh_keeps_the_last_corner_and_full_group_size();
     point_probe_exhaustion_keeps_partial_welds();
     the_face_index_answers_as_the_scan();
     twins_move_the_static_world();

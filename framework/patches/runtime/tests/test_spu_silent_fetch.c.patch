@@ -1,0 +1,22 @@
+diff --git a/runtime/tests/test_spu_silent_fetch.c b/runtime/tests/test_spu_silent_fetch.c
+index 5cbf2c5a05854c40186bdd7507c7dc37e0751977..d2e5b60f0107e8eec33238ec3ff89d563cf55bce 100644
+--- a/runtime/tests/test_spu_silent_fetch.c
++++ b/runtime/tests/test_spu_silent_fetch.c
+@@ -79,7 +79,7 @@
+     uint32_t count = spu_event_get(events, 64), irq = 0;
+     for (uint32_t i = 0; i < count; ++i)
+         if (events[i].kind == SPU_EV_IRQ && events[i].addr == 0x2040) ++irq;
+-    CHECK(irq == 1);
++    CHECK(PSX_DETAILED_HISTORY ? irq == 1 : count == 0);
+ }
+ int main(void) {
+     silent_irq(0); /* exercises the previously all-silent fast path */
+@@ -102,7 +102,7 @@
+     voices[SPU_VOICE_COUNT].active = 0;
+     voices[SPU_VOICE_COUNT].cur_addr = 0x1234;
+     voices[SPU_VOICE_COUNT].sample_idx = SPU_BLOCK_SAMPLES;
+-    CHECK(!voice_next_sample(SPU_VOICE_COUNT));
++    CHECK(!voice_next_sample(SPU_VOICE_COUNT, NULL));
+     CHECK(voices[SPU_VOICE_COUNT].cur_addr == 0x1234);
+     spu_init(); stage(18, 0x1000, 0);
+     spu_regs[reg_index(0x1F801DAA)] = 0xC000; /* silent clock runs with IRQ off */

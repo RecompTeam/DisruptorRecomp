@@ -10,6 +10,7 @@ static PsxCameraProjection view_lens(int mode,float width,float horizon,float fx
                                  psx_camera_compression(mode,width*0.5,fx));
 }
 
+#define TEMPORAL_CUT_IDENTITY UINT64_C(0x1000000000000000)
 #include "gpu_gl_view_projection.c.inc"
 
 static void require(int condition,const char *message) {
@@ -108,6 +109,86 @@ static void require_indexed_vertices(const CameraIndexDraw *draw,const float *ex
     }
 }
 
+static void test_temporal_cut_points(void) {
+    CameraBatchView view=camera_batch_view(PSX_CAMERA_PANINI,320,160,0,120,96,128,0,1,1,1);
+    CameraBatchBuffer expanded={0};
+    CameraIndexBuffer compact={0};
+    CameraIndexDraw draw={0};
+    float source[9*30];
+    for(int i=0;i<9;++i){
+        float *v=source+i*30;
+        vertex(v,161,120,0.8f+(float)i*0.02f,(float)i,0,1);
+        v[23]=0.999999f;
+    }
+    source[30+27]=1.0f;  /* Sky columns move in the vertex shader. */
+    source[8*30]=source[8*30+20]=161.001f;
+    int count=9;
+    const float *kept=camera_split_batch(&expanded,source,&count,1,30,&view);
+    require(count==6 && !memcmp(kept,source,90*sizeof(float)) && !memcmp(kept+90,source+180,90*sizeof(float)),
+            "retain sky and distinct positions around a collapsed temporal triangle");
+    require(camera_index_append(&compact,source,9,1,30,&view,2,INT_MAX,&draw)==1,
+            "collapsed points are omitted from indexed draws too");
+    require_indexed_vertices(&draw,kept,count);
+    float *point=source+90;
+    view.temporal=0;
+    require(camera_index_append(&compact,point,3,1,30,&view,0,0,&draw)==0,"leave native geometry unchanged");
+    uint64_t ids[9]={0,0,0,TEMPORAL_CUT_IDENTITY,TEMPORAL_CUT_IDENTITY,TEMPORAL_CUT_IDENTITY,0,0,0};
+    view.native_ids=ids;
+    point[23]=240.0f;
+    point[0]=175.0f;
+    float original[9*30], expected[6*30];
+    memcpy(original,source,sizeof original);
+    memcpy(expected,original,90*sizeof(float));
+    memcpy(expected+90,original+180,90*sizeof(float));
+    count=9;
+    kept=camera_split_batch(&expanded,source,&count,1,30,&view);
+    require(count==6 && !memcmp(kept,expected,sizeof expected),"omit only the native cut copy");
+    require(camera_index_append(&compact,source,9,1,30,&view,1,INT_MAX,&draw)==1,"native indexed cut");
+    require_indexed_vertices(&draw,expected,6);
+    require(!memcmp(source,original,sizeof original),"both camera paths preserve every canonical attribute");
+    view.native_ids=ids+3;
+    require(camera_index_append(&compact,point,3,1,30,&view,1,INT_MAX,&draw)==1 && draw.count==0,"empty native draw");
+    ids[4]=0;
+    require(camera_index_append(&compact,point,3,1,30,&view,1,INT_MAX,&draw)==0,"preserve mixed identities");
+    view.temporal=1;
+    point[23]=0.5f;
+    require(camera_index_append(&compact,point,3,1,30,&view,0,0,&draw)==0,"retain a corner with real depth");
+    point[23]=0.999999f;
+    point[30+19]=4.0f;
+    require(camera_index_append(&compact,point,3,1,30,&view,0,0,&draw)==0,"retain mixed near-face flags");
+    camera_index_release(&compact);
+    camera_batch_release(&expanded);
+}
+
+static void test_native_cut_depth_order(void) {
+    CameraBatchView view=camera_batch_view(PSX_CAMERA_PANINI,320,160,0,120,96,128,0,1,1,0);
+    CameraBatchBuffer expanded={0};
+    CameraIndexBuffer compact={0};
+    CameraIndexDraw draw={0};
+    uint64_t ids[12]={TEMPORAL_CUT_IDENTITY,TEMPORAL_CUT_IDENTITY,TEMPORAL_CUT_IDENTITY};
+    float source[12*30];
+    const float depth[]={100,500,350,300};
+    for(int i=0;i<12;++i){
+        const int face=i/3;
+        const float width=face==2?140.0f:face==0?0.0f:3.0f;
+        float *v=source+i*30;
+        vertex(v,160.0f+width*(i%3-1),120.0f+(i%3==1?width:0.0f),80.0f/depth[face],0,(float)face,0);
+        v[23]=depth[face];
+    }
+    int count=12;
+    const float *reference=camera_split_batch(&expanded,source,&count,1,30,&view);
+    require(count>12,"the interior face crosses Panini strips");
+    require(camera_index_append(&compact,source,12,1,30,&view,1,INT_MAX,&draw)==1 && draw.reverse_index==SIZE_MAX,
+            "the uncut prefix selects forward depth order");
+    require_indexed_vertices(&draw,reference,count);
+    view.native_ids=ids;
+    require(camera_index_append(&compact,source,12,1,30,&view,1,INT_MAX,&draw)==1 && draw.reverse_index!=SIZE_MAX,
+            "the surviving endpoints select reversed depth order");
+    require_indexed_vertices(&draw,reference+90,count-3);
+    camera_index_release(&compact);
+    camera_batch_release(&expanded);
+}
+
 static void test_direct_indexed(int temporal) {
     float source[9*30];
     const CameraBatchView view=camera_batch_view(PSX_CAMERA_PANINI,320,160,0,120,96,128,0,1,1,temporal);
@@ -140,15 +221,35 @@ static void test_direct_indexed(int temporal) {
     require(!camera_index_room(&compact,CAMERA_INDEX_WORD_LIMIT,0,30),
             "the bounded arena rejects excessive memory requests");
     const size_t bytes=camera_index_pack(&compact,30);
-    require(bytes==compact.vertex_count*30*sizeof(float)+compact.index_count*sizeof(uint32_t) &&
-            !memcmp((const char *)compact.storage.vertices+compact.index_offset,compact.indices,
-                    compact.index_count*sizeof(uint32_t)),
-            "one upload packs the exact compact vertex data and index stream at a stable offset");
+    require(compact.index_size==sizeof(uint16_t) && compact.index_offset==compact.vertex_count*30*sizeof(float) &&
+            bytes==compact.index_offset+compact.index_count*sizeof(uint16_t),"small draws use narrow GPU indices");
+    const uint16_t *packed=(const uint16_t *)((const char *)compact.storage.vertices+compact.index_offset);
+    for(size_t i=0;i<compact.index_count;++i)
+        require(packed[i]==compact.indices[i],"packing preserves absolute indices including the reverse depth pass");
     require_indexed_vertices(&first,expected,count);
     require_indexed_vertices(&second,expected,count);
+    float mixed[21*30];
+    for(int i=0;i<7;++i)memcpy(mixed+i*90,source+((i==1 || i==4)?90:0),90*sizeof(float));
+    int mixed_count=21;
+    const float *mixed_vertices=camera_split_batch(&expanded,mixed,&mixed_count,1,30,&view);
+    CameraIndexDraw runs={0};
+    require(camera_index_append(&compact,mixed,21,1,30,&view,0,0,&runs)==1,
+            "uncut runs surround two split faces");
+    require_indexed_vertices(&runs,mixed_vertices,mixed_count);
     camera_index_reset(&compact);
     require(!compact.vertex_count && !compact.index_count && compact.storage.capacity,
             "reset recycles the allocation instead of discarding capacity");
+    compact.vertex_count=UINT16_MAX;
+    compact.index_count=1;
+    compact.indices[0]=UINT16_MAX-1;
+    require(camera_index_pack(&compact,1) && compact.index_size==2,"the largest narrow index avoids primitive restart");
+    compact.vertex_count++;
+    compact.indices[0]=UINT16_MAX;
+    const size_t wide_bytes=camera_index_pack(&compact,1);
+    require(wide_bytes==compact.index_offset+sizeof(uint32_t) && compact.index_size==4 &&
+            !memcmp((const char *)compact.storage.vertices+compact.index_offset,compact.indices,sizeof(uint32_t)),
+            "a large buffer keeps 32-bit indices even for a short draw");
+    camera_index_reset(&compact);
     for(int i=0;i<3;++i){source[i*30+19]=4.0f;source[i*30+22]=-1.0f;}
     int clipped_count=3;
     (void)camera_split_batch(&expanded,source,&clipped_count,1,30,&view);
@@ -349,12 +450,60 @@ static void test_terrain_retry(void) {
     free(mesh.source);
 }
 
+static void test_terrain_fog(void) {
+    const float large[3] = {65537.0f,0,0};
+    require(!night_terrain_position_safe(large) && night_terrain_position_safe(terrain_vertices[0].position),
+            "fall back outside the precision range of the terrain transform");
+    const double half_x = 213.0 / 128.0;
+    PsxCameraProjection lens = view_lens(PSX_CAMERA_PANINI,426,104,128,128);
+    PsxNightVertex triangle[3] = {0};
+    require(night_terrain_fog_covers_horizon(lens,half_x,316,256,1280,0) &&
+            night_terrain_below_eye(triangle,3.01f),"a solid face entirely inside the haze is redundant");
+    require(!night_terrain_below_eye(triangle,3.0f) && !night_terrain_below_eye(triangle,2.99f),
+            "keep the exact three-unit margin and everything nearer the horizon");
+    triangle[2].position[1] = 1.0f;
+    require(!night_terrain_below_eye(triangle,4.0f),"one corner at the boundary keeps the face");
+    triangle[2].page = 0xffffu;
+    require(!night_terrain_below_eye(triangle,12.0f),"translucent portals are never removed");
+    require(!night_terrain_fog_covers_horizon(lens,half_x,316,256,1280,1.0f) &&
+            !night_terrain_fog_covers_horizon(lens,half_x,316,256,1280,-0.01f) &&
+            !night_terrain_fog_covers_horizon(lens,half_x,316,1280,1280,0) &&
+            !night_terrain_fog_covers_horizon(lens,2.5,316,256,1280,0) &&
+            !night_terrain_fog_covers_horizon(lens,half_x,1,256,1280,0),
+            "window transitions, invalid fog, unsupported projections and visible sky keep the mesh");
+    const double min_z = (1.0 + lens.compression * (1.0 - half_x)) /
+                         (1.0 + lens.compression * (1.0 - PSX_CAMERA_PLANAR_EDGE));
+    const double threshold = 1280.0 * (4.0/lens.focal_y - lens.sine*(1.0-min_z)) / (lens.cosine*min_z);
+    require(!night_terrain_fog_covers_horizon(lens,half_x,threshold-0.001,256,1280,0) &&
+            night_terrain_fog_covers_horizon(lens,half_x,threshold+0.001,256,1280,0),
+            "keep the four-row margin on both sides of the fog threshold");
+    int checked = 0;
+    for (int width = 288; width <= 512; width += 32) {
+        for (int horizon = 40; horizon <= 200; horizon += 8) {
+            lens = view_lens(PSX_CAMERA_PANINI,(float)width,(float)horizon,128,128);
+            for (int height = 32; height <= 1280; height += 64) {
+                if (!night_terrain_fog_covers_horizon(lens,width/256.0,height,256,1280,0)) continue;
+                const double top = lens.focal_y * lens.sine / lens.cosine;
+                for (int x = 0; x <= width / 2; x += 4) {
+                    const PsxCameraRay ray = psx_camera_ray(lens,x,top-4.0);
+                    const double up = -ray.y / fmax(ray.z,0.0001) * 128.0;
+                    require(height*128.0/fmax(up,0.0001) >= 1280.0,"four rows above the cut have zero sky visibility");
+                    ++checked;
+                }
+            }
+        }
+    }
+    require(checked>10000,"exercise active cuts across Panini strips and camera pitches");
+}
+
 int main(void) {
     test_shared_edge(0,228);test_shared_edge(1,228);test_near_flow_coordinates(228);
     test_shared_edge(0,264);test_shared_edge(1,264);test_near_flow_coordinates(264);
+    test_temporal_cut_points();
+    test_native_cut_depth_order();
     test_direct_indexed(0);test_direct_indexed(1);
     test_fill_depth_proof();
     test_auxiliary();test_translucent_auxiliary();test_msaa_depth_plane();
-    test_terrain_retry();
+    test_terrain_retry();test_terrain_fog();
     return 0;
 }

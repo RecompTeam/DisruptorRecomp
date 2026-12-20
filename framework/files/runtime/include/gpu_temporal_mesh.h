@@ -41,10 +41,16 @@ typedef struct GpuTemporalMeshStats {
 
 #define GPU_TEMPORAL_MESH_VOTE_EPSILON (1.0 / 64.0)
 
+/* A group holds at most three corners per triangle. Zero denotes an empty one-based corner slot. */
+#if GPU_TEMPORAL_MAX_TRIANGLES * 3 > UINT16_MAX || GPU_TEMPORAL_MAX_TRIANGLES > INT16_MAX
+#error Temporal mesh indices need wider storage
+#endif
+
 typedef struct GpuTemporalMeshNode {
-    int parent, size, first, next, votes, conflict, held, pending, pending_next;
-    int link, statics, camera, near_anchor;
+    int parent, first, next, pending_next, link;
     float depth;
+    uint16_t size, votes, statics;
+    uint8_t conflict, held, pending, camera, near_anchor;
     double min_dx, max_dx, min_dy, max_dy, dx, dy;
     double nx, ny, weight; /* a camera corner's previous position, homogeneous */
 } GpuTemporalMeshNode;
@@ -744,7 +750,9 @@ static inline GpuTemporalCornerEntry *gpu_temporal_corner_find(GpuTemporalCorner
 
 typedef struct GpuTemporalTwinEntry {
     uint64_t key;
-    int index, count, claim, spent;
+    uint16_t index, count;
+    int16_t claim;  /* -1 for an ambiguous source, otherwise a triangle number or a candidate pass */
+    uint16_t spent;
 } GpuTemporalTwinEntry;
 
 /* An ordered triangle's shape and material are invariant under a translation of its GTE input origin. */
@@ -997,7 +1005,8 @@ static inline int gpu_temporal_mesh_pairs_with_storage(const GpuTemporalTriangle
                                           const int *matches, int *pairs, int *trusted,
                                           int *shift, const int *fog_shift, GpuTemporalBuffer *storage,
                                           const int *source_pairs) {
-    typedef struct { uint64_t material; int before, now, index, used; } Entry;
+    typedef struct { uint64_t material; uint16_t before, now, index, used; } Entry;
+    if (prev_n > GPU_TEMPORAL_MAX_TRIANGLES || curr_n > GPU_TEMPORAL_MAX_TRIANGLES) return 0;
     static const int zero[3] = {0, 0, 0};
     Entry *table;
     GpuTemporalTwinEntry *faces;
@@ -1617,8 +1626,9 @@ static inline void gpu_temporal_mesh_union(GpuTemporalMeshNode *nodes,
 }
 
 typedef struct GpuTemporalPointGroup {
-    uint64_t position, depth;
-    int last[2];
+    uint64_t position;
+    uint32_t depth;
+    uint16_t last[2];
 } GpuTemporalPointGroup;
 
 /* Point groups are disjoint before edge welding, so only the order within each exact group matters. */
@@ -1636,7 +1646,9 @@ static inline int gpu_temporal_mesh_weld_points(GpuTemporalMeshNode *nodes, cons
     const unsigned mask = capacity - 1u;
     for (int point = 0; point < count; ++point) {
         const int corner = order[point];
-        const uint64_t xy = position[corner], z = depth[corner];
+        if ((unsigned)corner >= UINT16_MAX || depth[corner] > UINT32_MAX) return 0;
+        const uint64_t xy = position[corner];
+        const uint32_t z = (uint32_t)depth[corner];
         unsigned slot = (unsigned)gpu_temporal_face_bucket(xy, (int64_t)z, 0) & mask;
         int probes = 0;
         GpuTemporalPointGroup *group = &groups[slot];
@@ -1649,7 +1661,7 @@ static inline int gpu_temporal_mesh_weld_points(GpuTemporalMeshNode *nodes, cons
         group->depth = z;
         const int rides = trusted[corner / 3] == 3;
         if (group->last[rides]) gpu_temporal_mesh_union(nodes, group->last[rides] - 1, corner);
-        group->last[rides] = corner + 1;
+        group->last[rides] = (uint16_t)(corner + 1);
     }
     return 1;
 }
@@ -1948,9 +1960,8 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
     const int parallel = curr_n >= 2048 && work->dispatch_camera && work->join_camera;
     if (parallel) work->dispatch_camera(&job);
     else gpu_temporal_camera_job_run(&job);
-    memset(nodes, 0, (size_t)vertex_count * sizeof(*nodes));
-
     for (int corner = 0; corner < vertex_count; ++corner) {
+        memset(&nodes[corner], 0, sizeof(nodes[corner]));
         nodes[corner].parent = corner;
         nodes[corner].size = 1;
         nodes[corner].first = -1;

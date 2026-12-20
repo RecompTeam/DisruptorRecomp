@@ -107,7 +107,9 @@ void test_a_report_takes_logs_and_settings_only() {
     fs::remove_all(root);
     const long long began = static_cast<long long>(std::time(nullptr));
     const std::string heading = started_line();
-    const auto dump = [](long long seconds) { return "psx_freeze_dump_psx-runtime_" + std::to_string(seconds) + ".json"; };
+    const auto dump = [](long long seconds, std::string suffix = "") {
+        return "psx_freeze_dump_psx-runtime_" + std::to_string(seconds) + suffix + ".json";
+    };
     put(root / "startup.log", heading + R"(psxrecomp: loaded C:\Users\Alice\Games\game.toml)" "\n");
     put(root / "startup.previous.log", "the run before\n");
     put(root / "disruptor-mouse-aim.log", "event=ready\n");
@@ -198,6 +200,11 @@ void test_a_report_takes_logs_and_settings_only() {
                "a log that does not begin with a whole start line tells no run: no dump is taken, and the note says why");
     }
     put(root / "startup.log", heading + "the last run\n");
+    put(root / dump(began - 1, "_0"), "earlier run");
+    put(root / dump(began + 20, "_0"), "first");
+    put(root / dump(began + 20, "_1"), "second");
+    for (const auto* suffix : {"_", "_-1", "_1_extra", "_4294967296"}) put(root / dump(began + 30, suffix), "invalid");
+    put(root / ("psx_freeze_dump_private_" + std::to_string(began + 30) + "_0.json"), "unrelated");
 
     expect(without_user_names("/home/alice/.local/share/x and /HOME/bob/y") == "/home/<user>/.local/share/x and /HOME/<user>/y",
            "a Linux home folder's name is cut out as well");
@@ -210,6 +217,10 @@ void test_a_report_takes_logs_and_settings_only() {
     const Report repeated = make_report(root, "later system", "packed", false);
     expect(repeated.path != folder && read(packed.path) == original_archive, "a second report in the same second preserves the first ZIP");
     const std::map<std::string, std::string> entries = unzipped(original_archive);
+    const std::string prefix = "disruptor-report-packed/";
+    expect(entries.contains(prefix + dump(began + 20, "_0")) && entries.contains(prefix + dump(began + 20, "_1")) &&
+               !entries.contains(prefix + dump(began + 10)),
+           "both runtime dumps from the same second reach the ZIP ahead of the older dump");
     std::map<std::string, std::string> expected;
     for (const auto& entry : fs::directory_iterator(same.path))
         if (entry.path().filename() != "system.txt")

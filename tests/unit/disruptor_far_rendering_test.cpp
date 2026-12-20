@@ -2949,6 +2949,37 @@ void test_io_railing_materials() {
     g_geometry_correction = 1;
 }
 
+void test_training_floor_at_sloping_wall() {
+    constexpr uint32_t mesh = 0x80090000u, room = 0x80098000u, corner = mesh + 0x274u;
+    const AllowedWrites allowed{__func__, {word_at(corner)}};
+    reset_state();
+    g_geometry_correction = 0;
+    CPUState cpu{};
+    cpu.read_word = psx_mod_read_word;
+    cpu.write_word = psx_mod_write_word;
+    cpu.gpr[4] = mesh;
+    seed_byte(0x80071354u, 1u);
+    seed_byte(0x80071518u, 1u);
+    seed_word(disruptor::sector_reach::kSectors + 4u * 150u, room);
+    seed_word(room + 16u, mesh);
+    seed_word(room + 24u, 4176u);
+    seed_word(room + 28u, 1952u);
+    seed_word(room + 32u, 610u);
+    seed_word(mesh, 0xA012u);
+    seed_word(mesh + 0x174u, 0x490FFu);
+    seed_word(mesh + 0x410u, 0x08021120u);
+    seed_word(mesh + 0x414u, 0x05C16240u);
+    seed_word(mesh + 0x518u, 0x1A869074u);
+    seed_word(corner, 0x0A01800Fu);
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.empty(), "the floor stays intact without the matching wall");
+    seed_word(mesh + 0x51Cu, 0x14C19300u);
+    g_sector_callback(&cpu, kDrawSector);
+    g_sector_callback(&cpu, kDrawSector);
+    expect(g_writes.size() == 1u && load_word(corner) == 0x0A01880Fu, "only the projecting floor corner moves once");
+    g_geometry_correction = 1;
+}
+
 void test_training_alcove_seam() {
     constexpr uint32_t mesh = 0x80090000u, room = 0x80098000u;
     constexpr std::array<std::pair<uint32_t, uint32_t>, 15> originals{{
@@ -3045,6 +3076,7 @@ int main() {
     test_fortress_wall_bases();
     test_fortress_door_jamb();
     test_io_railing_materials();
+    test_training_floor_at_sloping_wall();
     test_training_alcove_seam();
     test_training_opposite_ceiling_seam();
     test_a_sector_span_reaches_past_the_frame_edge();

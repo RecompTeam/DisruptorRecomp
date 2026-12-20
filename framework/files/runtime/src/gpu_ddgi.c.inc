@@ -149,7 +149,9 @@ void gpu_ddgi_set_hud_widget_page(int page_x, int page_y) {
     s_ddgi_hud_widget_page = page_x >= 0 && page_x < 16 && page_y >= 0 && page_y < 2 ? page_x | (page_y << 4) : -1;
 }
 
-static int ddgi_hud_widgets_wanted(void) { return s_ddgi_hud_widget_page >= 0 && ddgi_capturing(); }
+static int ddgi_hud_widgets_wanted(void) {
+    return (s_ddgi_hud_widget_page >= 0 || ws_hud_held_page_x >= 0) && ddgi_capturing();
+}
 
 static int ddgi_project(const GteCameraPose *pose, const float world[3], double *sx, double *sy, double *depth) {
     const double v[3] = {world[0] - pose->offset[0], world[1] - pose->offset[1], world[2] - pose->offset[2]};
@@ -394,6 +396,7 @@ static void ddgi_note_flash(int x, int y, int w, int h, int left_u, int top_v, i
                             uint16_t texpage, uint32_t colour, int raw, float share) {
     const int abr = (texpage >> 5) & 3;
     if (!ddgi_capturing() || w <= 0 || h <= 0 || (abr != 1 && abr != 3)) return;
+    if (!psx_ws_hud_allows_flash(&ws_hud, texpage, ws_hud_held_page_x, ws_hud_held_page_y)) return;
     DdgiList *list = &s_ddgi_lists[s_ddgi_now];
     const int rows = (int)list->area[3] - (int)list->area[1] + 1, columns = (int)list->area[2] - (int)list->area[0] + 1;
     if (!list->pose || list->area[1] != draw_area_top || rows <= 0 || columns <= 0) return;

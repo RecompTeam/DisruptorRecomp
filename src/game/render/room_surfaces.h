@@ -11,6 +11,7 @@
 namespace disruptor::room_surfaces {
 
 inline constexpr uint32_t kPillars = 132u;
+inline constexpr uint32_t kTrainingStart = 0u, kGrilleTrim = 40u;
 inline constexpr uint32_t kMission = 0x80071354u, kLoaded = 0x80071518u;
 
 inline bool valid_main_ram_pointer(uint32_t address, uint32_t trailing) {
@@ -106,6 +107,29 @@ struct Panel {
 
 constexpr uint32_t corner(uint32_t x, uint32_t z, uint32_t y) {
     return ((x / 2u) << 20) | ((z / 2u) << 10) | (y / 2u);
+}
+
+inline const std::array<uint32_t, 18> *grille_end(const Guest &guest, uint32_t room, uint32_t mesh, uint32_t textures) {
+    if (((room | mesh | textures) & 3u) || !valid_main_ram_pointer(room, 35u) || guest.word(room + 16u) != mesh ||
+        guest.word(room + 24u) != 640u || guest.word(room + 28u) != 4600u || guest.word(room + 32u) != 0u ||
+        !valid_main_ram_pointer(mesh, 0x209Fu) || guest.word(mesh) != 0x22802u ||
+        guest.word(mesh + 0x11A0u) != 0x1084FFu || guest.word(mesh + 0x1DC8u) != 0x6358F114u ||
+        guest.word(mesh + 0x1E40u) != 0x715C7114u || guest.word(mesh + 0x2090u) != 0x561F40A0u ||
+        guest.word(mesh + 0x2098u) != 0x65DF40A0u || guest.word(training_exit_trim::kTextureCountAddress) <= kGrilleTrim ||
+        !valid_main_ram_pointer(textures, 8u * kGrilleTrim + 7u) ||
+        guest.word(textures + 8u * kGrilleTrim) != 0x3F140040u ||
+        guest.word(textures + 8u * kGrilleTrim + 4u) != 0x009E005Fu) return nullptr;
+    // Mirror the two bevels at x=960 with their grille and wall lights.
+    constexpr uint32_t flags = quad_visibility::kBothTriangles | quad_visibility::kTwoSided;
+    static constexpr std::array<uint32_t, 18> trim{
+        0x44FFu, 12u, 0x81808080u, 0x00008181u, 0x4FF32DEBu,
+        corner(32, 234, 986), corner(32, 296, 986), corner(32, 358, 986),
+        corner(0, 216, 960), corner(0, 296, 960), corner(0, 376, 960), 0xFFFFFFFFu,
+        (1u << 12) | (kGrilleTrim << 2), (4u << 22) | (3u << 12) | flags,
+        (2u << 22) | (1u << 12) | (kGrilleTrim << 2), (4u << 22) | (5u << 12) | flags,
+        0xFFFFFFFFu, 0xFFFFFFFFu,
+    };
+    return &trim;
 }
 
 template <size_t N>
@@ -265,10 +289,13 @@ bool balcony(const Guest &guest, uint32_t sector, uint32_t room, uint32_t mesh, 
 template <class Visit>
 bool visit(const Guest &guest, uint32_t sector, uint32_t room, uint32_t mesh, uint32_t textures, Visit &&submit) {
     const bool doorway = sector == 189u || sector == 190u || sector == 254u;
-    if (!doorway && sector != kPillars && sector != training_exit_trim::kSector && (sector < 208u || sector > 245u)) return true;
+    if (!doorway && sector != kTrainingStart && sector != kPillars && sector != training_exit_trim::kSector &&
+        (sector < 208u || sector > 245u)) return true;
     const uint32_t mission = guest.byte(kMission);
     if (mission != guest.byte(kLoaded)) return true;
-    if (mission == 1u && sector == kPillars) {
+    if (mission == 1u && sector == kTrainingStart) {
+        if (const auto *trim = grille_end(guest, room, mesh, textures)) return submit(*trim);
+    } else if (mission == 1u && sector == kPillars) {
         if (const auto *strips = pillar_seams(guest, room, mesh, textures)) return submit(*strips);
     } else if (mission == 1u && sector == training_exit_trim::kSector) {
         if (training_exit_trim::matches(guest, room, mesh, textures)) return submit(training_exit_trim::kMesh);

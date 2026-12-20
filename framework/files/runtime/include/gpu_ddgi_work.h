@@ -88,18 +88,28 @@ static inline void psx_ddgi_caster_grid(DdgiCasterGrid *grid, const GpuDdgiScene
         if (paired && caster->previous >= 0 && caster->previous < before->casters)
             previous = &before->caster[caster->previous];
         int lo[3], hi[3];
+        double distance2[3][DDGI_CASTER_GRID_X];
         for (int axis = 0; axis < 3; ++axis) {
             const float a = caster->centre[axis], b = previous->centre[axis];
             if (!isfinite(a) || !isfinite(b) || fabsf(a) > 1e9f || fabsf(b) > 1e9f) return;
-            const double margin = 4016.0 + 1e-6 * (fabs((double)a) + fabs((double)b) + fabs((double)eye[axis]));
-            lo[axis] = (int)floor(((double)fminf(a, b) - margin) / DDGI_CASTER_GRID_CELL) - grid->origin[axis];
-            hi[axis] = (int)floor(((double)fmaxf(a, b) + margin) / DDGI_CASTER_GRID_CELL) - grid->origin[axis];
+            const double padding = 16.0 + 1e-6 * (fabs((double)a) + fabs((double)b) + fabs((double)eye[axis]));
+            const double low = fminf(a, b) - padding, high = fmaxf(a, b) + padding;
+            lo[axis] = (int)floor((low - 4000.0) / DDGI_CASTER_GRID_CELL) - grid->origin[axis];
+            hi[axis] = (int)floor((high + 4000.0) / DDGI_CASTER_GRID_CELL) - grid->origin[axis];
             if (lo[axis] < 0) lo[axis] = 0;
             if (hi[axis] >= dims[axis]) hi[axis] = dims[axis] - 1;
+            /* Minimum separation from the padded box swept by both endpoints, including every interpolated centre. */
+            for (int cell = lo[axis]; cell <= hi[axis]; ++cell) {
+                const double start = (double)(grid->origin[axis] + cell) * DDGI_CASTER_GRID_CELL;
+                const double end = start + DDGI_CASTER_GRID_CELL;
+                const double gap = start > high ? start - high : low > end ? low - end : 0.0;
+                distance2[axis][cell] = gap * gap;
+            }
         }
         for (int z = lo[2]; z <= hi[2]; ++z)
             for (int y = lo[1]; y <= hi[1]; ++y)
                 for (int x = lo[0]; x <= hi[0]; ++x) {
+                    if (distance2[0][x] + distance2[1][y] + distance2[2][z] > 4000.0 * 4000.0) continue;
                     const int at = (x + DDGI_CASTER_GRID_X * (y + DDGI_CASTER_GRID_Y * z)) * 2 + index / 32;
                     grid->cells[at] |= 1u << (index & 31);
                 }

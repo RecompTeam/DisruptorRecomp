@@ -54,6 +54,14 @@ int main() {
     const int middle = (-grid.origin[0] + DDGI_CASTER_GRID_X * (-grid.origin[1] - DDGI_CASTER_GRID_Y * grid.origin[2])) * 2;
     expect((grid.cells[middle + 1] & (1u << 5)) != 0, "a caster crossing the cell is kept over the full native pair");
     expect(grid.cells[middle] == 0u, "distant casters are absent");
+    for (int axis = 0; axis < 3; ++axis) {
+        before.caster[0].centre[axis] = after.caster[0].centre[axis] = -3000.0f;
+        before.caster[1].centre[axis] = after.caster[1].centre[axis] = axis == 0 ? -4000.0f : 0.0f;
+    }
+    psx_ddgi_caster_grid(&grid, &after, &before, eye);
+    expect(!(grid.cells[middle] & 1u), "the corner of the old box lies beyond the spherical shader reach");
+    expect(grid.cells[middle] & 2u, "rounding near the 4000-unit boundary retains the caster");
+    expect(grid.cells[middle + 1] & (1u << 5), "a swept caster may be close only midway between endpoints");
     after.casters = 1;
     psx_ddgi_caster_grid(&grid, &after, &before, eye);
     expect(grid.active == 0, "small scenes avoid the grid overhead");

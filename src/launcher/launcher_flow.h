@@ -65,6 +65,7 @@ struct Step {
 Step after(const Outcome& outcome, bool cancelled);
 // The status while the game runs.
 std::wstring running_text(const std::wstring& overriding);
+std::wstring game_error_heading(unsigned long code);
 // What the status line shows: what was said, then a settings problem under it. Empty shows no line.
 std::wstring shown_status(std::wstring_view said, std::wstring_view problem);
 

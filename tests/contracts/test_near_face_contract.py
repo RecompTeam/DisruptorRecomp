@@ -237,7 +237,9 @@ require(
     "                    psx_near_towards(before,alpha,&v[20]);\n"
     "                else psx_near_between(nx[k],ny[k],weight[k],alpha,&v[20]);\n"
     in presenter
-    and "            if (!show) continue;\n            if (t && source[19]>3.5f && source[19]<4.5f) {\n" in presenter
+    and "if (p->gone[c->first_tri+j/3]) s_temp_departed[count++]=j;" in presenter
+    and "const int j=s_temp_departed[at];\n            const int ti=c->first_tri+j/3;" in presenter
+    and "int show=p->gone[ti];\n            if (t && source[19]>3.5f && source[19]<4.5f) {\n" in presenter
     and "if (!(c->semi<0 || (c->textured && c->semi==4)) || !s->onward_ok) return 0;" in presenter
     and "if(!gpu_temporal_camera_project_h(&s->onward,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]))return 0;"
     in presenter

@@ -224,6 +224,21 @@ void test_high_rate_immediate_window() {
            "the next sample keeps the established step and the final slot stays native");
 }
 
+void test_late_endpoint_preserves_the_next_slot() {
+    constexpr uint64_t captured = 100000, duration = 16667, period = 4166, slot = 120000;
+    const auto endpoint = [&](uint64_t previous, uint64_t deadline) {
+        return psx_live_presentation_endpoint_target(deadline, previous, period, captured, duration);
+    };
+    const auto target = endpoint(111667, slot);
+    expect(target == 118750 && psx_live_presentation_next_slot(slot, target, target, period, 3500, 520) == slot + period,
+           "an overdue endpoint can use part of a vacant slot without shifting the next phase");
+    expect(endpoint(115500, slot) == 115500 + period && endpoint(116000, slot) == slot,
+           "a preceding swap still reserves its complete period");
+    expect(endpoint(0, slot) == slot && endpoint(110000, 118750) == 118750 &&
+               endpoint(110000, 120833) == 120833 && endpoint(90000, 99999) == 99999,
+           "startup, timely frames, a full interval of backlog and stale targets retain their deadlines");
+}
+
 void test_live_display_prepares_and_retries_inside_the_same_slot() {
     constexpr uint64_t freq = 1000000, period = 8333;
     const uint64_t slack = psx_live_presentation_slack(period, freq);
@@ -232,6 +247,34 @@ void test_live_display_prepares_and_retries_inside_the_same_slot() {
     expect(psx_live_presentation_lead(period, 2000, slack) == 3000 &&
                psx_live_presentation_lead(period, 10000, slack) == period - slack,
            "preparation lead is bounded even when the optional GPU work grows expensive");
+    expect(psx_live_presentation_after_poll(0.5f, 108999, 110000, freq) == 0.5f &&
+               psx_live_presentation_after_poll(0.5f, 109000, 110000, freq) == 1.0f &&
+               psx_live_presentation_after_poll(0.5f, 109001, 110000, freq) == 1.0f &&
+               psx_live_presentation_after_poll(0.5f, 110001, 110000, freq) == 1.0f,
+           "a ready fence with at most one millisecond left must select the current endpoint");
+    PsxLivePresentation plan{};
+    psx_live_presentation_sample(&plan, 1, 16668, 4167, 1);
+    plan.draw_ticks = 2400;
+    expect(!psx_live_presentation_redraw_late(&plan, 109000, 110000), "the first phase has no earlier draw");
+    psx_live_presentation_sample(&plan, 1, 16668, 4167, 1);
+    expect(!psx_live_presentation_redraw_late(&plan, 108399, 110000) &&
+               psx_live_presentation_redraw_late(&plan, 108400, 110000) &&
+               psx_live_presentation_redraw_late(&plan, 110001, 110000),
+           "a prepared redraw needs time for the remaining work of this pair");
+    plan.draw_ticks = UINT64_MAX;
+    expect(!psx_live_presentation_redraw_late(&plan, 107916, 110000) &&
+               psx_live_presentation_redraw_late(&plan, 107917, 110000),
+           "a stall reserves at most half a slot");
+    plan.draw_ticks = 1200;
+    expect(!psx_live_presentation_redraw_late(&plan, 109500, 110000), "a cheap draw keeps the existing deadline");
+    psx_live_presentation_drop_optional(&plan, 1);
+    expect(psx_live_presentation_sample(&plan, 1, 16668, 4167, 1) == 1.0f, "the native endpoint remains due");
+    psx_live_presentation_shown(&plan, 1, 1.0f);
+    psx_live_presentation_sample(&plan, 2, 16668, 4167, 1);
+    expect(!plan.draw_ticks, "a new pair starts without an estimate");
+    plan.draw_ticks = 2400;
+    psx_live_presentation_sample(&plan, 2, 16668, 4000, 1);
+    expect(!plan.draw_ticks, "changing the display period discards the old estimate");
     expect(psx_live_presentation_retry(100000, 103000, 101500, 500) == 101500,
            "a predicted capture can wake the presenter before its existing deadline");
     expect(psx_live_presentation_retry(100000, 103000, 104000, 500) == 0 &&
@@ -436,6 +479,7 @@ int main() {
     test_live_display_preserves_endpoints_when_the_source_rate_changes();
     test_live_display_clock_keeps_slots_and_never_catches_up();
     test_high_rate_immediate_window();
+    test_late_endpoint_preserves_the_next_slot();
     test_live_display_prepares_and_retries_inside_the_same_slot();
     test_live_display_keeps_a_ready_pairs_endpoint_at_the_next_slot();
     test_live_display_rechecks_expiry_after_wait_and_leads_synchronized_swaps();

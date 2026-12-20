@@ -53,11 +53,14 @@ require(
     "to the screen again when it is restored",
 )
 require(
+    "static _Atomic int s_hidden_rows;\n"
     "void gl_renderer_set_hidden_rows(int rows) {\n    const int32_t v[] = {rows};\n    if (rth_rec_call(RTH_HIDDEN_ROWS, v, 1)) return;\n    s_hidden_rows = rows > 0 ? rows : 0;\n}\n"
-    "static void gl_visible_size(int *w, int *h) {\n    SDL_GL_GetDrawableSize(s_win, w, h);\n"
-    "    if (*h > s_hidden_rows) *h -= s_hidden_rows;\n}\n"
+    "static int gl_visible_size(int *w, int *h) {\n    SDL_GL_GetDrawableSize(s_win, w, h);\n"
+    "    const int hidden = atomic_load(&s_hidden_rows);\n    if (*h <= hidden) return 0;\n    *h -= hidden;\n    return hidden;\n}\n"
     in renderer
-    and renderer.count("    int ww = 0, wh = 0; gl_visible_size(&ww, &wh);\n") == 5
+    and "clock->hidden_rows = gl_visible_size(w, h);" in renderer
+    and renderer.count("gl_swap_size(&s_game_clock, &ww, &wh);") == 4
+    and renderer.count("gl_swap_size(&s_present_clock, &ww, &wh);") == 1
     and renderer.count("SDL_GL_GetDrawableSize(") == 1
     and "void gl_renderer_set_hidden_rows(int rows) { (void)rows; }\n" in renderer,
     "every present of the OpenGL renderer fits its picture to the rows that are on the screen",

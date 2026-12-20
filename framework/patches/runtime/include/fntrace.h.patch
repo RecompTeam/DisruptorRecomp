@@ -1,0 +1,24 @@
+diff --git a/runtime/include/fntrace.h b/runtime/include/fntrace.h
+index 2519d6f672cc9d221d46277c37eb26d3d4110606..2e65a54b63a15891a3b4f124a2aacac2abf1172a 100644
+--- a/runtime/include/fntrace.h
++++ b/runtime/include/fntrace.h
+@@ -22,17 +22,13 @@
+ 
+ #include <stdint.h>
+ #include "cpu_state.h"
++#include "diagnostic_history.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+ 
+-/* 4M entries × 32 bytes = 128 MB RAM.  At ~580K dispatches/s peak (boot)
+- * that's ~7s; at ~10K/s during modal idle, ~400s.  Sized for press-
+- * window retrospectives without per-second eviction.
+- * Definition uses PSX_BSS so the zeros stay out of the PE image (MinGW+LTO
+- * otherwise stuffed this into .rdata and bloated Windows .exe by ~144MiB). */
+-#define FNTRACE_RING_CAP (1u << 22)
++#define FNTRACE_RING_CAP (PSX_DETAILED_HISTORY ? (1u << 22) : 4096u)
+ 
+ typedef struct {
+     uint32_t frame;     /* s_frame_count at dispatch */

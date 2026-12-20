@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cwchar>
 #include <exception>
+#include <format>
 #include <stdexcept>
 #include <utility>
 
@@ -115,6 +116,13 @@ std::wstring running_text(const std::wstring& overriding) {
         text += L"\nPSX_ environment variables are set, and the game lets some of them replace settings for this "
                 L"run: " + overriding;
     return text;
+}
+
+std::wstring game_error_heading(unsigned long code) {
+    if (code == 0xCFFFFFFFul)
+        return L"The game stopped responding (code 0xCFFFFFFF)\nOpen Troubleshooting and select Report a problem";
+    return std::format(L"The game exited with an error (code 0x{:08X})\n"
+                       L"If a runtime DLL is missing, install the Visual C++ x64 Redistributable", code);
 }
 
 LanguageList language_list(const std::vector<std::string>& discs, const Regions& regions, const std::string& spoken) {

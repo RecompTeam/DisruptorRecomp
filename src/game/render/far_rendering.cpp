@@ -711,6 +711,19 @@ void repair_io_railing(CPUState *cpu, uint32_t mesh, const disruptor::Guest &gue
 void repair_sector_mesh(CPUState *cpu, uint32_t mesh, const disruptor::Guest &guest) {
     if ((mesh & 3u) || !valid_main_ram_pointer(mesh, 3u)) return;
     const uint32_t header = cpu->read_word(mesh);
+    // At x=320 the wall crosses z=194.33. Moving the floor corner from 192 to 196 keeps it behind the wall.
+    if (header == 0xA012u && guest.byte(0x80071354u) == 1u && guest.byte(0x80071518u) == 1u &&
+        !comparator_active() && !psx_netplay_active()) {
+        const uint32_t room = guest.word(disruptor::sector_reach::kSectors + 4u * 150u);
+        if (!(room & 3u) && valid_main_ram_pointer(room, 35u) && guest.word(room + 16u) == mesh &&
+            guest.word(room + 24u) == 4176u && guest.word(room + 28u) == 1952u && guest.word(room + 32u) == 610u &&
+            valid_main_ram_pointer(mesh, 0x51Fu) && guest.word(mesh + 0x174u) == 0x490FFu &&
+            guest.word(mesh + 0x410u) == 0x08021120u && guest.word(mesh + 0x414u) == 0x05C16240u &&
+            guest.word(mesh + 0x518u) == 0x1A869074u && guest.word(mesh + 0x51Cu) == 0x14C19300u &&
+            guest.word(mesh + 0x274u) == 0x0A01800Fu)
+            cpu->write_word(mesh + 0x274u, 0x0A01880Fu);
+        return;
+    }
     // Both rooms draw the floor behind the crate. Match the shared corner to its shaded neighbours.
     if ((header == 0x2C1Bu || header == 0xB825u) && guest.byte(0x80071354u) == 3u &&
         guest.byte(0x80071518u) == 3u && !comparator_active() && !psx_netplay_active()) {

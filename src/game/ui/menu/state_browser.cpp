@@ -897,6 +897,12 @@ bool state_browser_captures() {
     return g_ui.phase != Phase::closed || screen::opening();
 }
 
+bool pause_row_only() {
+    std::scoped_lock lock(g_mutex);
+    return g_ui.phase == Phase::closed && !g_ui.fade.active() && !g_ui.leaving &&
+           std::none_of(g_ui.textures.begin(), g_ui.textures.end(), [](unsigned texture) { return texture != 0; });
+}
+
 bool state_browser_shown() {
     if (capsule::replay_slots().selected) return true;
     if (state_browser_captures()) return true;

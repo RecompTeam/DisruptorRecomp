@@ -28,6 +28,9 @@ enum PsxHostUiFlags {
     /* The layer's output may be drawn on the render thread: render_gl then draws only what the provider last took on
      * the emulation thread when it answered the flags, and psx_host_ui_render_apart() tells it which thread it is on. */
     PSX_HOST_UI_APART = 1u << 6,
+
+    /* The game can prepare this paused world's UI before queuing its present. */
+    PSX_HOST_UI_PAUSED_WORLD = 1u << 7,
 };
 
 /* Whether the UI stops the interpolation: asked to, or visible outside the layer, since render_gl needs the main context. */
@@ -43,7 +46,13 @@ static inline int psx_host_ui_in_layer(uint32_t flags) {
 
 /* Whether a frame with this UI may be drawn on the render thread: nothing visible, or a layer drawn apart. */
 static inline int psx_host_ui_allows_render_thread(uint32_t flags) {
-    return (flags & PSX_HOST_UI_VISIBLE) == 0 || (psx_host_ui_in_layer(flags) && (flags & PSX_HOST_UI_APART) != 0);
+    return (flags & PSX_HOST_UI_VISIBLE) == 0 ||
+           (psx_host_ui_in_layer(flags) && (flags & (PSX_HOST_UI_APART | PSX_HOST_UI_PAUSED_WORLD)) == PSX_HOST_UI_APART);
+}
+
+static inline int psx_host_ui_allows_scene_thread(uint32_t flags) {
+    return psx_host_ui_allows_render_thread(flags) ||
+           (psx_host_ui_in_layer(flags) && (flags & PSX_HOST_UI_PAUSED_WORLD) != 0);
 }
 
 #ifdef __cplusplus

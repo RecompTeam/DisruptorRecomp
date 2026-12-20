@@ -4,6 +4,8 @@
 namespace disruptor::menu {
 namespace pc {
 Page page;
+std::mutex layout_mutex;
+PresentedLayout shown_layout{};
 constexpr int trigger_release = 8000, trigger_press = 16384;
 bool controller_tab() {
     return page.category == int(settings::Page::controls) && page.tab() == 2;
@@ -173,6 +175,7 @@ void act(Action action) {
         else if (action == Action::enter) {
             const int choice = std::exchange(page.mode_choice, -1);
             page.repeat = Action::none;
+            gl_renderer_render_thread_sync("fullscreen change");
             if (psx_host_video_set_fullscreen_mode(choice)) {
                 mark_fullscreen(choice);
                 page.changed = true;
@@ -284,13 +287,32 @@ void scroll_drag() {
             int(std::lround((page.y - page.list.y - page.scroll_offset) * double(int(page.rows.size()) - page.visible) / range)));
 }
 void point(float x, float y, bool click) {
+    // Event coordinates must never select a row in a replacement layout still waiting for its first swap.
     int w = 0, h = 0;
-    SDL_GetWindowSize(g_menu.window, &w, &h);
 #if defined(PSX_SDL3)
-    if (!page.width || !page.height) SDL_GetWindowSizeInPixels(g_menu.window, &page.width, &page.height);
-#endif
+    double px = 0, py = 0;
+    if (!disruptor_mouse_menu_position(x, y, &px, &py, &w, &h)) return;
+    const int hidden = psx_host_ui_hidden_rows();
+    {
+        const std::scoped_lock lock(layout_mutex);
+        if (page.layout && (page.layout != shown_layout.id || w != shown_layout.width ||
+                            h != shown_layout.height || hidden != shown_layout.hidden)) return;
+    }
+    if (!page.width || !page.height) {
+        page.width = w;
+        page.height = h;
+    }
+    page.x = int(px * page.width / w);
+    page.y = int(py * page.height / h);
+#else
+    SDL_GetWindowSize(g_menu.window, &w, &h);
+    {
+        const std::scoped_lock lock(layout_mutex);
+        if (page.layout && page.layout != shown_layout.id) return;
+    }
     page.x = int(x * page.width / std::max(1, w));
     page.y = int(y * page.height / std::max(1, h));
+#endif
     page.device = Device::mouse;
     page.cursor_visible = true;
     const int previous_hover = std::exchange(page.hover_row, -1);

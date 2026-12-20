@@ -297,6 +297,7 @@ void draw_arrow_at(float x, float y, int width, int height);
  * row, a key, button or click it takes, and its drawing inside the frame in progress. */
 bool state_browser_captures();
 bool state_browser_shown();
+bool pause_row_only();
 void remember_held_triggers(state_browser::TriggerPresses &triggers, int deadzone);
 bool state_browser_event(const SDL_Event *event, bool allow_actions);
 void draw_state_browser(int width, int height);

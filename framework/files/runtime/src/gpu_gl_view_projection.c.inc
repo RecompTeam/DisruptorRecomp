@@ -9,7 +9,7 @@ static CameraBatchBuffer s_camera_game_batch, s_camera_between_batch;
 typedef struct {
     CameraBatchBuffer storage;
     uint32_t *indices;
-    size_t index_capacity, index_count, vertex_count, index_offset;
+    size_t index_capacity, index_count, vertex_count, index_offset, index_size;
 } CameraIndexBuffer;
 
 typedef struct CameraIndexDraw {
@@ -26,13 +26,14 @@ typedef struct {
     PsxCameraProjection lens;
     double cx, cy, fx, fy, yaw_sine, yaw_cosine, half_x, half_y;
     int full_yaw, temporal;
+    const uint64_t *native_ids;
 } CameraBatchView;
 
 static CameraBatchView camera_batch_view(int mode, float width, float cx, float top, float horizon, float fx, float fy,
                                           float yaw_sine, float yaw_cosine, int full_yaw, int temporal) {
     if(fabsf(yaw_sine)<=0.0000001f){yaw_sine=0.0f;yaw_cosine=1.0f;}
     return (CameraBatchView){view_lens(mode,width,horizon,fx,fy),cx,top+horizon,fx,fy,yaw_sine,yaw_cosine,
-                             width/(2.0*fx),120.0/fy,full_yaw,temporal};
+                             width/(2.0*fx),120.0/fy,full_yaw,temporal,NULL};
 }
 
 static void camera_batch_release(CameraBatchBuffer *buffer) {
@@ -56,6 +57,17 @@ static int camera_batch_room(CameraBatchBuffer *buffer, size_t values) {
 
 static int camera_batch_points(const float *triangle,int stride,int position,int near_face,const CameraBatchView *view,
                                PsxCameraRay points[3],PsxCameraRay turned[3]) {
+    if(view->yaw_sine==0.0 && view->yaw_cosine==1.0) {
+        for(int i=0;i<3;++i) {
+            const float *vertex=triangle+i*stride;
+            const double w=near_face?vertex[22]:1.0;
+            points[i]=(PsxCameraRay){(vertex[position]-view->cx)/view->fx*w,
+                                     (vertex[position+1]-view->cy)/view->fy*w,w};
+            turned[i]=psx_camera_turn(view->lens,points[i]);
+            if(!isfinite(turned[i].x+turned[i].y+turned[i].z))return 0;
+        }
+        return 1;
+    }
     for(int i=0;i<3;++i) {
         const float *vertex=triangle+i*stride;
         const double x=(vertex[position]-view->cx)/view->fx, y=(vertex[position+1]-view->cy)/view->fy;
@@ -136,9 +148,22 @@ static void camera_batch_vertex(float *out,const float *triangle,int stride,int 
     out[depth]=(float)camera_batch_value(triangle,stride,depth,corner);
 }
 
-static int camera_batch_split_triangle(const float *triangle,int stride,int textured,int flags,int position,
+static int camera_batch_split_triangle(const float *triangle,int first,int stride,int textured,int flags,int position,
                                        const CameraBatchView *view,PsxCameraRay points[3],int *near_face,
                                        PsxViewCorner pieces[PSX_VIEW_PIECES_MAX],int reuse[PSX_VIEW_PIECES_MAX]) {
+    /* Only the presentation copy collapses. Native depth is not a cut marker, and TEX_VS can move sky columns. */
+    if (textured && stride >= 28 && triangle[19] == 3.0f) {
+        const float *second = triangle + stride, *third = second + stride;
+        const int cut = view->temporal
+            ? triangle[23] == 0.999999f && second[23] == triangle[23] && third[23] == triangle[23]
+            : view->native_ids && view->native_ids[first] == TEMPORAL_CUT_IDENTITY &&
+              view->native_ids[first+1] == TEMPORAL_CUT_IDENTITY && view->native_ids[first+2] == TEMPORAL_CUT_IDENTITY;
+        if (cut && second[19] == 3.0f && third[19] == 3.0f &&
+            second[20] == triangle[20] && third[20] == triangle[20] && second[21] == triangle[21] && third[21] == triangle[21] &&
+            triangle[27] == 0.0f && second[27] == 0.0f && third[27] == 0.0f &&
+            isfinite(triangle[20]) && isfinite(triangle[21]))
+            return 0;
+    }
     *near_face=textured && triangle[flags]>3.5f && triangle[flags]<4.5f;
     PsxCameraRay turned[3];
     if(triangle[flags]>0.5f && camera_batch_points(triangle,stride,position,*near_face,view,points,turned))
@@ -157,7 +182,7 @@ static const float *camera_split_batch(CameraBatchBuffer *buffer,const float *so
         const float *triangle=source+(size_t)first*stride;
         int near_face;
         PsxCameraRay points[3];
-        const int produced=camera_batch_split_triangle(triangle,stride,textured,flags,position,view,points,&near_face,pieces,reuse);
+        const int produced=camera_batch_split_triangle(triangle,first,stride,textured,flags,position,view,points,&near_face,pieces,reuse);
         if(!changed && produced<0)continue;
         if(!changed) {
             if(!camera_batch_room(buffer,(size_t)*count*stride))return source;
@@ -186,7 +211,7 @@ static const float *camera_split_batch(CameraBatchBuffer *buffer,const float *so
 
 /* The index fan is emitted once, in the same triangle/corner order as the expanded mesh. */
 static void camera_index_reset(CameraIndexBuffer *buffer) {
-    buffer->index_count=buffer->vertex_count=buffer->index_offset=0;
+    buffer->index_count=buffer->vertex_count=buffer->index_offset=buffer->index_size=0;
 }
 
 static void camera_index_release(CameraIndexBuffer *buffer) {
@@ -219,6 +244,18 @@ static const float *camera_draw_vertex(const CameraIndexDraw *draw,const float *
                 : vertices+(size_t)corner*stride;
 }
 
+/* Uncut runs retain their original corner order even between two clipped faces. */
+static int camera_index_copy_run(CameraIndexBuffer *buffer,const float *vertices,int count,int stride) {
+    if(!count)return 1;
+    if(!camera_index_room(buffer,(size_t)count,(size_t)count,stride))return 0;
+    memcpy(buffer->storage.vertices+buffer->vertex_count*(size_t)stride,vertices,(size_t)count*stride*sizeof(float));
+    uint32_t *indices=buffer->indices+buffer->index_count;
+    for(int i=0;i<count;++i)indices[i]=(uint32_t)buffer->vertex_count+(uint32_t)i;
+    buffer->index_count+=(size_t)count;
+    buffer->vertex_count+=(size_t)count;
+    return 1;
+}
+
 /* 0: unchanged, 1: split (possibly fully clipped), -1: allocation failure, with the earlier spans intact. */
 static int camera_index_append(CameraIndexBuffer *buffer,const float *source,int count,int textured,int stride,
                                const CameraBatchView *view,int reverse_depth,int reverse_limit,CameraIndexDraw *draw) {
@@ -226,29 +263,19 @@ static int camera_index_append(CameraIndexBuffer *buffer,const float *source,int
     if(view->lens.compression==0.0 || count<=0 || count%3!=0)return 0;
     const size_t start_vertex=buffer->vertex_count,start_index=buffer->index_count;
     const int flags=textured?19:6,position=textured?20:7;
-    int changed=0;
+    int run=0;
     PsxViewCorner pieces[PSX_VIEW_PIECES_MAX];
     int reuse[PSX_VIEW_PIECES_MAX];
     for(int first=0;first<count;first+=3){
         const float *triangle=source+(size_t)first*stride;
         PsxCameraRay points[3];
         int near_face;
-        const int produced=camera_batch_split_triangle(triangle,stride,textured,flags,position,view,points,&near_face,pieces,reuse);
-        if(!changed && produced<0)continue;
-        if(!changed){
-            if(!camera_index_room(buffer,(size_t)count,(size_t)count,stride))goto fail;
-            memcpy(buffer->storage.vertices+buffer->vertex_count*(size_t)stride,source,(size_t)first*stride*sizeof(float));
-            for(int corner=0;corner<first;++corner)
-                buffer->indices[buffer->index_count++]=(uint32_t)buffer->vertex_count++;
-            changed=1;
-        }
-        const size_t requested=(size_t)(produced<0?3:produced);
-        if(!camera_index_room(buffer,requested,requested,stride))goto fail;
-        if(produced<0){
-            memcpy(buffer->storage.vertices+buffer->vertex_count*(size_t)stride,triangle,(size_t)3*stride*sizeof(float));
-            for(int corner=0;corner<3;++corner)
-                buffer->indices[buffer->index_count++]=(uint32_t)buffer->vertex_count++;
-        }else if(produced>0){
+        const int produced=camera_batch_split_triangle(triangle,first,stride,textured,flags,position,view,points,&near_face,pieces,reuse);
+        if(produced<0)continue;
+        if(!camera_index_copy_run(buffer,source+(size_t)run*stride,first-run,stride))goto fail;
+        run=first+3;
+        if(produced>0){
+            if(!camera_index_room(buffer,(size_t)produced,(size_t)produced,stride))goto fail;
             const size_t base=buffer->index_count;
             const CameraBatchFace face=camera_batch_face(triangle,stride,textured,near_face,view,points);
             for(int corner=0;corner<produced;++corner){
@@ -262,7 +289,8 @@ static int camera_index_append(CameraIndexBuffer *buffer,const float *source,int
             }
         }
     }
-    if(!changed)return 0;
+    if(!run)return 0;
+    if(!camera_index_copy_run(buffer,source+(size_t)run*stride,count-run,stride))goto fail;
     const size_t logical=buffer->index_count-start_index;
     if(logical>INT_MAX)goto fail;
     *draw=(CameraIndexDraw){buffer,start_index,SIZE_MAX,(int)logical,0,0};
@@ -313,17 +341,22 @@ static const CameraIndexDraw *camera_grown_draw(const CameraIndexDraw *draw, Cam
     return range;
 }
 
-/* One GL buffer contains the compact float vertices followed by the ordered uint32 indices. */
+/* All ranges in a packed buffer share an absolute index space. Keep the restart sentinel unused. */
 static size_t camera_index_pack(CameraIndexBuffer *buffer,int stride) {
     if(sizeof(float)!=sizeof(uint32_t))return 0;
     if(!buffer->index_count || stride<=0 || buffer->vertex_count>CAMERA_INDEX_WORD_LIMIT/(size_t)stride)return 0;
     const size_t values=buffer->vertex_count*(size_t)stride;
     if(buffer->index_count>CAMERA_INDEX_WORD_LIMIT-values ||
        !camera_batch_room(&buffer->storage,values+buffer->index_count))return 0;
-    const size_t bytes=(values+buffer->index_count)*sizeof(float);
+    const size_t width=buffer->vertex_count<=UINT16_MAX ? sizeof(uint16_t) : sizeof(uint32_t);
+    const size_t bytes=values*sizeof(float)+buffer->index_count*width;
     if(bytes>PTRDIFF_MAX)return 0;
     buffer->index_offset=values*sizeof(float);
-    memcpy(buffer->storage.vertices+values,buffer->indices,buffer->index_count*sizeof(uint32_t));
+    buffer->index_size=width;
+    if(width==sizeof(uint16_t)){
+        uint16_t *packed=(uint16_t *)(buffer->storage.vertices+values);
+        for(size_t i=0;i<buffer->index_count;++i)packed[i]=(uint16_t)buffer->indices[i];
+    }else memcpy(buffer->storage.vertices+values,buffer->indices,buffer->index_count*width);
     return bytes;
 }
 

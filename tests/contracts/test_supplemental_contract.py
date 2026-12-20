@@ -69,8 +69,7 @@ require(
     and "glStencilMask(HELD_BACK_WON_STENCIL | SUPPLEMENTAL_DEPTH_STENCIL);" in renderer
     and "    const GLint within = s_supp_stencil ? SUPPLEMENTAL_STENCIL | (s_won_stencil ? HELD_BACK_WON_STENCIL : 0) : 0;\n"
     in renderer
-    and "    const GLint within=s_temp_supp ? SUPPLEMENTAL_STENCIL|(s_temp_won ? HELD_BACK_WON_STENCIL : 0) : 0;\n"
-    in presenter
+    and "    const GLint within=s_temp_supp|(s_temp_won ? HELD_BACK_WON_STENCIL : 0);\n" in presenter
     and "glStencilMask(HELD_BACK_WON_STENCIL|SUPPLEMENTAL_DEPTH_STENCIL);" in presenter
     and "        if (c->supp) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.0f,1.0f); s_temp_won=s_temp_supp; }\n"
     in presenter
@@ -138,25 +137,65 @@ require(
 
 submit = presenter[presenter.rindex("static void temporal_submit_faces(") :]
 submit = submit[: submit.index("\n}\n") + 1]
+bounds = between(presenter, "static void temporal_extend_supplemental_bounds(", "\n}\n")
+require(
+    bounds.index("camera_draw_vertex(indexed,vertices,i,TEXV)")
+    < bounds.index("if (projected && !full)")
+    < bounds.index("psx_camera_rect_bound(lens,s->width*0.5,s_temp_view_horizon,fx,fy,&rect)")
+    < bounds.index("if (full) {")
+    < bounds.index("if (clipped_left < bounds->left)")
+    and "!(flags > 1.5f && flags <= 3.5f)" in bounds
+    and "left=0.0f; right=(float)s->width;" in bounds
+    and "top=(float)y; bottom=(float)(y+height);" in bounds,
+    "bound the actual split geometry at the interpolated horizon and retain the full scissor on unsafe projections",
+)
+marking = between(submit, "    if (supp) {", "    if(depth_first){")
+require(
+    [line.strip() for line in marking.splitlines() if line.strip().endswith(";")]
+    == [
+        "const int nearest=(c->filter&15)==3 && s->sky_known && s->sky.rows==0;",
+        "const int coverage_filter=nearest ? 0 : c->filter&~16;",
+        "if (coverage_filter!=c->filter) p_glUniform1i(u->filter,coverage_filter);",
+        "temporal_supp_mark(s,c,u,first,count,depth_after,write_after,indexed);",
+        "if (coverage_filter!=c->filter) p_glUniform1i(u->filter,c->filter);",
+    ]
+    and "int mode = v_material_animation.x==12. ? 1 : g_filter & 15;" in renderer
+    and "else if ((g_filter & 16) != 0) rgb = lod_sample(sample_uv, stp, rgb);" in renderer,
+    "stencil marks retain bilinear coverage and restore the full filter for colour",
+)
 presenter_mark = between(presenter, "static void temporal_supp_mark(", "\n}\n")
+clear_tags = between(presenter, "static void temporal_clear_supp_tags(", "\n}\n")
 require(
     "    c->supp=textured ? s_draw_supp : 0;\n" in presenter
-    and "    const GLint within=s_temp_supp ? SUPPLEMENTAL_STENCIL|(s_temp_won ? HELD_BACK_WON_STENCIL : 0) : 0;\n"
-    in presenter
-    and "    p_glUniform4f(u->options,0,0,s->tint,set && c->supp==2 ? PAST_SPAN_COPY_PASS : SUPPLEMENTAL_MARK_PASS);\n"
-    in presenter_mark
-    and "    glDepthFunc(set?GL_LESS:GL_ALWAYS); glDepthMask(GL_FALSE);\n" in presenter_mark
+    and "const GLuint compare=within ? TEMP_SUPP_MASK|(s_temp_won ? HELD_BACK_WON_STENCIL : 0) : 0;" in presenter
+    and "GL_EQUAL,within,(check?1:0)|compare" in presenter
+    and "check ? 1|compare : within ? compare : 1" in presenter
+    and "glStencilMask(TEMP_SUPP_MASK|HELD_BACK_WON_STENCIL);" in presenter_mark
+    and "glStencilFunc(GL_ALWAYS,s_temp_supp,TEMP_SUPP_MASK);" in presenter_mark
+    and "c->supp==2 ? PAST_SPAN_COPY_PASS : SUPPLEMENTAL_MARK_PASS" in presenter_mark
+    and "glDepthFunc(GL_LESS); glDepthMask(GL_FALSE);" in presenter_mark
     and "glDepthFunc(depth_after); glDepthMask(write_after);" in presenter_mark
     and "    p_glUniform4f(u->options,0,0,s->tint,s_temp_underlaying ? -1.0f : 0.0f);\n" in presenter_mark
-    and submit.index(
-        "    if (supp) { temporal_supp_mark(s,c,u,first,count,1,depth_after,write_after); s_temp_supp=1; }\n"
-    )
+    and submit.index("temporal_supp_mark(s,c,u,first,count,depth_after,write_after,indexed);")
     < submit.index("    if (fill && s_crack_fill>0.0f) {")
-    < submit.index("        temporal_supp_mark(s,c,u,first,count,0,depth_after,write_after);\n")
-    and "    else clear_transient_stencil();" in presenter_mark
-    and "        } else if (s_temp_supp) { glEnable(GL_STENCIL_TEST); glStencilMask(0); glStencilFunc(GL_EQUAL,SUPPLEMENTAL_STENCIL,SUPPLEMENTAL_STENCIL); }\n"
-    in submit,
-    "an in-between frame draws such a command the same way: marked, kept within the mark, the mark taken back",
+    < submit.index("glStencilFunc(GL_EQUAL,s_temp_supp|HELD_BACK_WON_STENCIL|")
+    < submit.index("s_temp_supp=0;")
+    < submit.index("if(s_temp_supp_serial==TEMP_SUPP_LAST)temporal_clear_supp_tags();")
+    and presenter_mark.count("camera_draw_arrays(indexed,GL_TRIANGLES,first,count);") == 2
+    and "glStencilFunc(GL_EQUAL,s_temp_supp,TEMP_SUPP_MASK);" in submit,
+    "the mark replaces the previous winner and the colour and depth tests compare the complete batch tag",
+)
+require(
+    "TEMP_SUPP_MASK=SUPPLEMENTAL_STENCIL|0xe0, TEMP_SUPP_LAST=15" in presenter
+    and "s_temp_supp=((serial>>1)<<5)|((serial&1)*SUPPLEMENTAL_STENCIL);" in presenter_mark
+    and clear_tags.index("temporal_scissor(0,0,s->width*s->scale,s->height*s->scale);")
+    < clear_tags.index("glStencilMask(TEMP_SUPP_MASK|HELD_BACK_WON_STENCIL);")
+    < clear_tags.index("clear_transient_stencil();")
+    < clear_tags.index("s_temp_supp_serial=0;")
+    and presenter.index("temporal_underlay(alpha,1);")
+    < presenter.index("temporal_clear_supp_tags();", presenter.index("temporal_underlay(alpha,1);"))
+    < presenter.index("gz_end(GZ_BETWEEN_DRAW);"),
+    "transient tags clear across the active redraw before reuse and before resolve without touching persistent bits",
 )
 
 require(
@@ -259,10 +298,10 @@ require(
     )
     == 1
     and "    s_fill_pass = set && kind == 2 ? PAST_SPAN_COPY_PASS : SUPPLEMENTAL_MARK_PASS;\n" in renderer
-    and "    p_glUniform4f(u->options,0,0,s->tint,set && c->supp==2 ? PAST_SPAN_COPY_PASS : SUPPLEMENTAL_MARK_PASS);\n"
+    and "    p_glUniform4f(u->options,0,0,s->tint,c->supp==2 ? PAST_SPAN_COPY_PASS : SUPPLEMENTAL_MARK_PASS);\n"
     in presenter
     and "    c->supp=textured ? s_draw_supp : 0;\n" in presenter
-    and "    if (set && c->supp==2) { p_glUniform4f(u->options,0,0,s->tint,PAST_SPAN_MARK_PASS); glDepthFunc(GL_GREATER);"
+    and "    if (c->supp==2) { p_glUniform4f(u->options,0,0,s->tint,PAST_SPAN_MARK_PASS); glDepthFunc(GL_GREATER);"
     in presenter,
     "regular span pieces use the kind-2 depth rule while near faces and triangles extending beyond both opening edges use kind 1",
 )

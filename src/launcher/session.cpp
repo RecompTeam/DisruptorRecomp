@@ -10,7 +10,6 @@
 #include "game/settings/user_folder.h"
 #include "game/movies/codec_library.h"
 
-#include <cwchar>
 #include <exception>
 #include <format>
 #include <stdexcept>
@@ -340,12 +339,10 @@ void Session::game_ended(unsigned long code) {
         show({});
         activity_.add("Game closed");
     } else {
-        wchar_t heading[160];
-        swprintf(heading, 160, L"The game exited with an error (code 0x%08lX)\n"
-                 L"If a runtime DLL is missing, install the Visual C++ x64 Redistributable", code);
+        const std::wstring heading = game_error_heading(code);
         const std::wstring tail = log_tail(data_ / "startup.log", log_lines);
-        say(tail.empty() ? std::wstring(heading) + L"\nHelp in the side bar has the troubleshooting steps"
-                         : std::wstring(heading) + L"\nThe end of startup.log:\n" + tail);
+        say(tail.empty() ? heading + L"\nHelp in the side bar has the troubleshooting steps"
+                         : heading + L"\nThe end of startup.log:\n" + tail);
     }
     note_exit(data_ / "startup.log", code, seconds);
     look();

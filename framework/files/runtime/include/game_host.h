@@ -39,7 +39,15 @@ uint64_t psx_game_crosshair_snapshot(void);
 uint64_t psx_game_crosshair_present_snapshot(int display_y);
 uint64_t psx_game_crosshair_scale_snapshot(uint64_t snapshot, int picture_width, int picture_height, int drawable_height);
 void psx_game_crosshair_use_snapshot(uint64_t snapshot, int active);
-uint64_t psx_game_take_drawn_crosshair(void);
+/* On the drawing thread, consume the last crosshair and optionally its GL scissor (x, y, width, height).
+ * A zero width means that the entire layer must be composited. */
+uint64_t psx_game_take_drawn_crosshair(int *scissor);
+/* The game builds one set of ImGui lists after the previous user retires. Only the GL owner submits it. */
+int psx_game_prepare_pause_layer(int width, int height);
+void psx_game_draw_pause_layer(int width, int height);
+/* Carry the menu's hit layout with the composited layer until a successful swap. */
+uint64_t psx_game_take_drawn_layout(void);
+void psx_game_layout_presented(uint64_t layout, int width, int height, int hidden);
 /* Optional visual query over precise opaque world triangles, with no gameplay writes. */
 extern int psx_game_impact_active;
 void psx_game_impact_begin_list(void);

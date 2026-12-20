@@ -55,9 +55,12 @@ require(
     and "psx_ws_hud_widgets_owns(&ws_hud, x0, y0, x1, y1," in panel_packet
     and "constexpr int kPanelPage[2] = {15, 1};" in read("src/game/render/hud_widgets.cpp")
     and "gpu_ddgi_set_hud_widget_page(kPanelPage[0], kPanelPage[1]);" in read("src/game/render/hud_widgets.cpp")
-    and flat_flash.index("if (ddgi_hud_panel_packet(texpage)) return;")
+    and flat_flash.index(
+        "if (!psx_ws_hud_allows_flash(&ws_hud, texpage, ws_hud_held_page_x, ws_hud_held_page_y)) return;"
+    )
+    < flat_flash.index("if (ddgi_hud_panel_packet(texpage)) return;")
     < flat_flash.index("psx_ddgi_card_look(vram, &card, 1, 0);"),
-    "flat flashes exclude only the HUD panel's configured atlas through the original packet and actual layer ownership",
+    "flat flashes check the held weapon page in the HUD layer and retain the panel filter for separate lists",
 )
 
 normal = function_body(lighting, "vec3 surface_normal(vec2 uv, float d)")
@@ -168,9 +171,6 @@ require(
 casters = function_body(
     scene, "static void ddgi_scene_casters(const DdgiLightingCards *objects, const float eye[3], GpuDdgiScene *scene)"
 )
-picture = function_body(
-    lighting, '    "float picture_hides(vec3 p, vec3 l, float spread, float reach, int i, bool own){\\n"'
-)
 require(
     '#include "gpu_ddgi_mask.h"\n' in capture
     and "    ddgi_card_look(card, semi, !(card->flags & 20));\n" in note
@@ -184,8 +184,7 @@ require(
     and "memcpy(scene->mask_data + scene->mask_words, native_kept ? native->bits" in casters
     and "        psx_ddgi_box_picture(card, wide, tall, c->picture, &c->half_width, &c->half_height);\n" in casters
     and '"uniform usampler2D u_mask;\\n"' in lighting
-    and "mask_at(i, f)" in picture
-    and "texel(" not in picture,
+    and "texel(" not in function_body(lighting, "float picture_hides("),
     "a sprite's look and silhouette are taken from VRAM as it is drawn and travel with its caster: by the next present the "
     "game has streamed the next animation frames into the texels they came from",
 )
@@ -437,6 +436,34 @@ def glsl_of(code: str) -> str:
 def program_source(name: str) -> str:
     start = lighting.index(f"static const char *{name} =")
     return glsl_of(lighting[start : lighting.index(";\n", start)])
+
+
+lamp_shader = re.sub(r"/\*.*?\*/|//[^\n]*", "", program_source("DDGI_LAMP_FS"), flags=re.DOTALL)
+for signature, call in (
+    ("float caster_hides(", "picture_hides(p, l, size/max(dist, 1.0), dist, i, own, ivec3(info.xyz))"),
+    ("float caster_hides_far(", "picture_hides(p, dir, angle, 1e9, i, false, ivec3(info.xyz))"),
+):
+    shadow = function_body(lamp_shader, signature)
+    require(
+        "vec4 info = texelFetch(u_cast,ivec2(2,i),0); if (info.w > 1.5)" in shadow
+        and call in shadow
+        and len(re.findall(r"\binfo\b", shadow)) == 3,
+        f"{signature} uses info only for the mask offset and dimensions fetch, offscreen check and silhouette call",
+    )
+
+picture = function_body(lamp_shader, "float picture_hides(")
+taps = function_body(picture, "for (int k = 0; k < 4; ++k)")
+expected_taps = """
+    for (int k = 0; k < 4; ++k) {
+        vec2 f = at + blur*vec2((k & 1) != 0 ? 0.5 : -0.5, (k & 2) != 0 ? 0.5 : -0.5);
+        if (f.x <= -0.05 || f.x >= 1.05 || f.y <= -0.05 || f.y >= 1.05) continue;
+        hide += 0.25*mask_at(mask, f);
+    }
+    """
+require(
+    taps.split() == expected_taps.split(),
+    "the four-tap loop retains its offsets, bounds check and equal weights when sharing mask metadata",
+)
 
 
 def declared(source: str) -> set[str]:

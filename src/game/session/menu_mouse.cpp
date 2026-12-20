@@ -26,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -234,8 +235,13 @@ screen::Font font_of(uint32_t glyphs_word, uint32_t widths, int wide, int high, 
     for (size_t at = 0; at < font.glyphs.size(); ++at) font.glyphs[at] = psx_mod_read_byte(glyphs + static_cast<uint32_t>(at));
     for (size_t glyph = 0; glyph < font.widths.size(); ++glyph)
         font.widths[glyph] = static_cast<int8_t>(psx_mod_read_byte(widths + static_cast<uint32_t>(glyph)));
-    for (size_t entry = 0; entry < font.palette.size(); ++entry)
-        font.palette[entry] = gpu_vram_peek(clut_x + static_cast<int>(entry), clut_y);
+    if (clut_x == kPlayClutX && clut_y == kPlayClutY) {
+        // The pause palette is uploaded texture data. A framebuffer peek would pull all of VRAM back from GL.
+        std::copy_n(gpu_get_vram() + kPlayClutY * 1024 + kPlayClutX, font.palette.size(), font.palette.begin());
+    } else {
+        for (size_t entry = 0; entry < font.palette.size(); ++entry)
+            font.palette[entry] = gpu_vram_peek(clut_x + static_cast<int>(entry), clut_y);
+    }
     return font;
 }
 
@@ -445,7 +451,7 @@ void pause_draw_entry(CPUState *cpu, uint32_t) {
 }
 
 /* The pause's SAVE STATES in its small font: lit full and dim by turns while chosen, dim else, as the game's lines are. */
-std::vector<screen::Run> pause_row_runs(bool lit) {
+std::vector<screen::Run> pause_row_runs(bool lit, const screen::Font &font) {
     std::vector<screen::Run> runs;
     const std::string_view word = states_word();
     const uint32_t glyphs = psx_mod_read_word(kSmallFont);
@@ -462,7 +468,7 @@ std::vector<screen::Run> pause_row_runs(bool lit) {
             for (int column = 0; column < 8; ++column) {
                 const uint8_t index = psx_mod_read_byte(glyphs + static_cast<uint32_t>(glyph * 88 + row * 8 + column));
                 if (index == 0u) continue;
-                const uint16_t entry = gpu_vram_peek(kPlayClutX + index, kPlayClutY);
+                const uint16_t entry = font.palette[index];
                 if ((entry & 0x7FFFu) == 0u) continue;
                 const auto channel = [shade](uint32_t five) {
                     return static_cast<uint8_t>(std::min<uint32_t>(255u, ((five << 3) * shade) / 128u));
@@ -534,8 +540,10 @@ void pause_states(CPUState *cpu, bool pointer_changed) {
         return;
     }
     screen::note_context(browser::Place::pause);
-    publish_font(kPlayClutX, kPlayClutY);
-    screen::publish_pause_row(asking ? std::vector<screen::Run>{} : pause_row_runs(g_pause_states && step.cursor == states::kResume));
+    auto font = font_of(kTinyFont, kTinyWidths, 8, 8, 4, false, kPlayClutX, kPlayClutY);
+    auto runs = asking ? std::vector<screen::Run>{} : pause_row_runs(g_pause_states && step.cursor == states::kResume, font);
+    screen::publish_font(std::move(font));
+    screen::publish_pause_row(std::move(runs));
 }
 
 /* The tick reads the pause menu's buttons and its lines are drawn after: a press's row or the one the pointer moved onto

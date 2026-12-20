@@ -18,6 +18,7 @@ typedef struct {
     int projected_area, projected_count, projected_solid;
     float projected_eye[3], projected_yaw;
     double projected_x, projected_y;
+    int projected_fog_cull;
     PsxCameraProjection projected_lens;
     GLint transform, projection, geometry_lens;
     float outdoor_exposure;
@@ -159,7 +160,8 @@ static int night_block_hidden(const NightBlock *block, const float eye[3], doubl
            fabs(centre.y) > ry + 1.0 + fmax(0.0,far_z)*(half_y+0.02);
 }
 
-static int night_terrain_mesh(NightRenderer *night,const float eye[3],float yaw,PsxCameraProjection lens,double half_x,double half_y,int *solid) {
+static int night_terrain_mesh(NightRenderer *night,const float eye[3],float yaw,PsxCameraProjection lens,
+                              double half_x,double half_y,int fog_cull,int *solid) {
     const NightTerrainCache *mesh = &night->terrain;
     if(!night_terrain_source_ready(mesh) || mesh->count%3 || mesh->solid_count%3)return -1;
     const float sine=sinf(yaw),cosine=cosf(yaw);
@@ -173,6 +175,7 @@ static int night_terrain_mesh(NightRenderer *night,const float eye[3],float yaw,
             first += NIGHT_BLOCK_VERTICES - 3;
             continue;
         }
+        if(fog_cull && first<mesh->solid_count && night_terrain_below_eye(mesh->source+first,eye[1]))continue;
         float triangle[3*9];PsxCameraRay points[3];
         for(int i=0;i<3;++i){
             const PsxNightVertex *v=&mesh->source[first+i];
@@ -194,7 +197,7 @@ typedef struct {
 } NightTerrainFrame;
 
 static int night_prepare_terrain_frame(NightRenderer *night, const float eye[3], float yaw, PsxCameraProjection lens,
-                                       double half_x, double half_y, int has_windows, int needs_terrain,
+                                       double half_x, double half_y, int fog_cull, int has_windows, int needs_terrain,
                                        GLuint vram, NightTerrainFrame *frame) {
     if (needs_terrain && (!vram || !night->geometry || !night->mesh_vao || !night->buffer)) return 0;
     frame->window_count = has_windows ? 30 : 0;
@@ -210,6 +213,7 @@ static int night_prepare_terrain_frame(NightRenderer *night, const float eye[3],
     if (needs_terrain) {
         /* Only the window buffer can change between uses of this terrain VAO. */
         if (night->projected_area == night->terrain.area && night->projected_area > 0 &&
+            night->projected_fog_cull == fog_cull &&
             !memcmp(eye, night->projected_eye, sizeof night->projected_eye) && yaw == night->projected_yaw &&
             half_x == night->projected_x && half_y == night->projected_y && !memcmp(&lens, &night->projected_lens, sizeof lens)) {
             frame->terrain_count = night->projected_count;
@@ -217,7 +221,7 @@ static int night_prepare_terrain_frame(NightRenderer *night, const float eye[3],
             return 1;
         }
         night->projected_area = 0;
-        frame->terrain_count = night_terrain_mesh(night, eye, yaw, lens, half_x, half_y, &frame->solid_count);
+        frame->terrain_count = night_terrain_mesh(night, eye, yaw, lens, half_x, half_y, fog_cull, &frame->solid_count);
         if (frame->terrain_count < 0 || (frame->terrain_count && !night_aux_bind(night, frame->terrain_count, 9, 2))) return 0;
         night->projected_area = night->terrain.area;
         night->projected_count = frame->terrain_count;
@@ -226,6 +230,7 @@ static int night_prepare_terrain_frame(NightRenderer *night, const float eye[3],
         night->projected_yaw = yaw;
         night->projected_x = half_x;
         night->projected_y = half_y;
+        night->projected_fog_cull = fog_cull;
         night->projected_lens = lens;
     }
     return 1;
@@ -380,15 +385,16 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             "void main(){ vec2 p=gl_FragCoord.xy/frame.w-vec2(frame.x,frame.y);"
             "float up=frame.z-p.y;"
             "vec3 ray=vec3(p.x/camera.y,-up/focal_y,1.);"
-            "float u=camera.x+atan(p.x/camera.y)/6.2831853;"
-            "float elev=atan(up/(focal_y*length(vec2(1.,p.x/camera.y))));"
             "float source_depth_scale=1.;"
             "if(view_lens.w>0.5){ray=camera_ray(vec2(p.x,p.y-120.0),view_focal.xy,view_lens.xyz);"
-            "u=camera.x+atan(ray.x,ray.z)/6.2831853; elev=atan(-ray.y,length(ray.xz)); up=-ray.y/max(ray.z,0.0001)*focal_y;source_depth_scale=ray.z;}"
+            "up=-ray.y/max(ray.z,0.0001)*focal_y;source_depth_scale=ray.z;}"
             "vec3 haze=" TRITON_FOG_COLOR ";"
+            "float exitDepth=max(fog.z,1.)*focal_y/max(up,0.0001);"
+            "if(camera.w<=0. && fog.y>fog.x && exitDepth>=fog.y){frag=vec4(haze,0.);return;}"
+            "float elev=view_lens.w>0.5?atan(-ray.y,length(ray.xz)):atan(up/(focal_y*length(vec2(1.,p.x/camera.y))));"
+            "float u=camera.x+(view_lens.w>0.5?atan(ray.x,ray.z):atan(p.x/camera.y))/6.2831853;"
             "float outdoors=camera.w==0.?fog.w:0.;"
             "float above_fog=sky_share(elev,outdoors);"
-            "float exitDepth=max(fog.z,1.)*focal_y/max(up,0.0001);"
             "float visible=above_fog*(1.-smoothstep(fog.x,fog.y,exitDepth));"
             "if(camera.w<0.) visible*=1.+camera.w;"
             "vec3 rgb=haze;"
@@ -415,8 +421,9 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             TRITON_SKY_SHARE
             "int word(int x,int y){return int(texelFetch(vram,ivec2(x&1023,y&511),0).r);}"
             "void main(){vec3 haze=" TRITON_FOG_COLOR ";"
+            "if(tile.y==65535){"
             "float open=project.w>0.?project.w*sky_share(atan(ray.y/max(length(ray.xz),0.01)),project.w):0.;"
-            "if(tile.y==65535){float clear=max(smoothstep(0.5,1.,texel.y),open);"
+            "float clear=max(smoothstep(0.5,1.,texel.y),open);"
             "frag=vec4(haze,(1.-clear)*smoothstep(0.,0.08,min(texel.x,1.-texel.x)));return;}"
             "ivec2 uv=ivec2(floor(texel))&255;int page=tile.y, depth=(page>>7)&3;"
             "int shift=depth==0?2:depth==1?1:0;"
@@ -621,9 +628,12 @@ static int night_draw(NightRenderer *night, NightView current, NightView prior, 
                                             :horizon*end>ceiling*focal_y;
             const int has_windows = windows > 0.0f;
             const int needs_terrain = has_windows || outside > 0.0f || reaches_sky;
+            const double half_x = width / (2.0 * focal_x);
+            const int fog_cull = night_terrain_fog_covers_horizon(lens, half_x, ceiling, start, end, windows) &&
+                                 night->terrain.fog_coordinates_safe && night_terrain_position_safe(eye);
             NightTerrainFrame frame;
             // Keep the guest clear and its original fog if any required part of the replacement fails to prepare.
-            if (night_prepare_terrain_frame(night, eye, yaw, lens, width / (2.0 * focal_x), 120.0 / focal_y,
+            if (night_prepare_terrain_frame(night, eye, yaw, lens, half_x, 120.0 / focal_y, fog_cull,
                                              has_windows, needs_terrain, vram, &frame)) {
                 night->outdoor_exposure = fmaxf(outside, basin);
                 if (lens.compression > 0.0) p_glBindVertexArray(night->vao);

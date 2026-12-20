@@ -41,7 +41,15 @@ int main() {
                !psx_host_ui_allows_render_thread(kCard | PSX_HOST_UI_APART | PSX_HOST_UI_SUSPEND_INTERPOLATION),
            "a layer not drawn apart, an open menu or a suspension keep the frame on the emulation thread");
 
-    for (std::uint32_t flags = 0; flags < 128u; ++flags) {
+    constexpr auto paused = kCard | PSX_HOST_UI_PAUSED_WORLD;
+    expect(psx_host_ui_allows_scene_thread(paused) && psx_host_ui_allows_scene_thread(paused | kCapture) &&
+               !psx_host_ui_allows_render_thread(paused) && !psx_host_ui_allows_render_thread(paused | kCapture),
+           "pause and options may queue the world but require a prepared UI");
+    expect(!psx_host_ui_allows_scene_thread(kCard) &&
+               !psx_host_ui_allows_scene_thread(paused | PSX_HOST_UI_SUSPEND_INTERPOLATION),
+           "other overlays and suspended layers retain the context");
+
+    for (std::uint32_t flags = 0; flags < 256u; ++flags) {
         const bool visible = (flags & PSX_HOST_UI_VISIBLE) != 0;
         const bool stops = psx_host_ui_stops_interpolation(flags) != 0;
         const bool layer = psx_host_ui_in_layer(flags) != 0;

@@ -1,4 +1,5 @@
 #include "game/ui/menu/menu.h"
+#include "game/ui/menu/pc_page.h"
 
 #ifdef PSX_HAVE_VULKAN
 #include "gpu_vk_ui.h"
@@ -543,11 +544,15 @@ std::uint32_t crosshair_apart();
 void take_crosshair();
 
 uint32_t current_flags(void *) {
-    // Opening either menu must keep the OpenGL presenter and its viewport active.
-    const uint32_t menu_layer = g_menu.backend == PSX_HOST_UI_BACKEND_OPENGL ? PSX_HOST_UI_LAYER : 0u;
-    if (capsule::replay_options()) return PSX_HOST_UI_VISIBLE | menu_layer;
     if (disruptor_selection_wheel_open())
         return PSX_HOST_UI_VISIBLE;
+    const bool replay = !g_menu.open && capsule::replay_options();
+    // Opening either menu must keep the OpenGL presenter and its viewport active.
+    uint32_t menu_layer = g_menu.backend == PSX_HOST_UI_BACKEND_OPENGL ? PSX_HOST_UI_LAYER : 0u;
+    if (menu_layer && g_menu.imgui_ready && (replay || g_menu.options_hint) &&
+        disruptor_pc_paused() && !pc::page.preview && pc::page.repeat == pc::Action::none && !achievements_overlay_shown())
+        menu_layer |= PSX_HOST_UI_PAUSED_WORLD;
+    if (replay) return PSX_HOST_UI_VISIBLE | menu_layer;
     if (!g_menu.open || !g_menu.imgui_ready) {
         if (state_browser_captures())
             return PSX_HOST_UI_CAPTURE_KEYBOARD | PSX_HOST_UI_CAPTURE_MOUSE | PSX_HOST_UI_CAPTURE_GAMEPAD | PSX_HOST_UI_VISIBLE | PSX_HOST_UI_LAYER;
@@ -555,6 +560,9 @@ uint32_t current_flags(void *) {
         const bool pointing = disruptor_menu_pointing() != 0 || password_hint_shown() || state_browser_shown();
         const bool crosshair = disruptor_mouse_crosshair_shown() != 0;
         if (crosshair && !achievements && !pointing && !disruptor_capsule_notice()) return crosshair_apart();
+        if (menu_layer && g_menu.imgui_ready && pointing && !crosshair && !achievements && !disruptor_capsule_notice() &&
+            !password_hint_shown() && !capsule::replay_slots().selected && disruptor_pc_paused() && pause_row_only())
+            return PSX_HOST_UI_VISIBLE | menu_layer | PSX_HOST_UI_PAUSED_WORLD;
         if (crosshair) take_crosshair();
         return disruptor_capsule_notice() || achievements || pointing || crosshair ? PSX_HOST_UI_VISIBLE | PSX_HOST_UI_LAYER : 0u;
     }
@@ -570,7 +578,8 @@ namespace {
 disruptor::crosshair::Style g_crosshair_style{.size = PSXRecompV4::kDisruptorCrosshairSizeDefault};
 disruptor::crosshair::ImpactStyle g_impact_style;
 std::atomic<std::uint64_t> g_crosshair_taken{0};  /* the crosshair as the game's thread last answered the flags for it */
-std::atomic<std::uint64_t> g_crosshair_drawn{0};
+thread_local std::uint64_t g_crosshair_drawn = 0;
+thread_local int g_crosshair_scissor[4];
 thread_local std::uint64_t g_crosshair_presented = 0;
 thread_local bool g_crosshair_presenting = false;
 
@@ -616,8 +625,11 @@ extern "C" void psx_game_crosshair_use_snapshot(std::uint64_t snapshot, int acti
     g_crosshair_presenting = active != 0;
 }
 
-extern "C" std::uint64_t psx_game_take_drawn_crosshair(void) {
-    return g_crosshair_drawn.exchange(0, std::memory_order_acq_rel);
+extern "C" std::uint64_t psx_game_take_drawn_crosshair(int *scissor) {
+    const std::uint64_t drawn = g_crosshair_drawn;
+    g_crosshair_drawn = 0;
+    if (drawn && scissor) std::copy_n(g_crosshair_scissor, 4, scissor);
+    return drawn;
 }
 
 void set_crosshair_style(int shape, int size, int colour, int opacity) {
@@ -699,8 +711,8 @@ void renderer_new_frame() {
 }
 
 /* Without the SDL backend's frame: that one reads and captures the mouse, which is the game's while the menu is closed. */
-void begin_plain_frame(int width, int height) {
-    renderer_new_frame();
+void begin_plain_frame(int width, int height, bool prepared = false) {
+    if (!prepared) renderer_new_frame();
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
@@ -719,6 +731,37 @@ void end_frame() {
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
+// Include the actual anti-aliased fringe, impact marker and any other ImGui geometry in this layer.
+void capture_crosshair_scissor(int width, int height) {
+    g_crosshair_scissor[2] = 0;
+    const ImDrawData *data = ImGui::GetDrawData();
+    if (!data || !data->Valid || data->DisplayPos.x != 0 || data->DisplayPos.y != 0 ||
+        data->DisplaySize.x != width || data->DisplaySize.y != height ||
+        data->FramebufferScale.x != 1 || data->FramebufferScale.y != 1) return;
+    float left = static_cast<float>(width), top = static_cast<float>(height), right = 0, bottom = 0;
+    for (const ImDrawList *list : data->CmdLists) {
+        for (const ImDrawCmd &cmd : list->CmdBuffer)
+            if (cmd.UserCallback) return;
+        for (const ImDrawVert &vertex : list->VtxBuffer) {
+            const ImVec2 point = vertex.pos;
+            if (!std::isfinite(point.x) || !std::isfinite(point.y)) return;
+            left = std::min(left, point.x);
+            right = std::max(right, point.x);
+            top = std::min(top, point.y);
+            bottom = std::max(bottom, point.y);
+        }
+    }
+    if (left >= right || top >= bottom) return;
+    const int x0 = static_cast<int>(std::max(0.0f, std::floor(left) - 2));
+    const int x1 = static_cast<int>(std::min(static_cast<float>(width), std::ceil(right) + 2));
+    const int y0 = static_cast<int>(std::max(0.0f, std::floor(top) - 2));
+    const int y1 = static_cast<int>(std::min(static_cast<float>(height), std::ceil(bottom) + 2));
+    g_crosshair_scissor[0] = x0;
+    g_crosshair_scissor[1] = height - y1;
+    g_crosshair_scissor[2] = x1 - x0;
+    g_crosshair_scissor[3] = y1 - y0;
+}
+
 /* On the render thread: the crosshair as it was taken with the flags. */
 void render_crosshair_apart(int width, int height) {
     begin_plain_frame(width, height);
@@ -731,7 +774,8 @@ void render_crosshair_apart(int width, int height) {
         draw_impact_marker(draw, middle, width, height, style, taken);
     }
     end_frame();
-    g_crosshair_drawn.store(taken, std::memory_order_release);
+    if (taken) capture_crosshair_scissor(width, height);
+    g_crosshair_drawn = taken;
 }
 
 void render_notices(const char *word, int width, int height) {
@@ -757,8 +801,53 @@ void render_notices(const char *word, int width, int height) {
     end_frame();
 }
 
+static uint64_t prepared_layout;
+static thread_local uint64_t drawn_layout;
+
+extern "C" uint64_t psx_game_take_drawn_layout(void) { return std::exchange(drawn_layout, 0); }
+
+extern "C" void psx_game_layout_presented(uint64_t layout, int width, int height, int hidden) {
+    const std::scoped_lock lock(pc::layout_mutex);
+    pc::shown_layout = {layout, width, height, hidden};
+}
+
+extern "C" int psx_game_prepare_pause_layer(int width, int height) {
+    if (width <= 0 || height <= 0 || !g_menu.imgui_ready || (g_menu.open && !g_menu.options_hint) ||
+        disruptor_selection_wheel_open()) return 0;
+#if DISRUPTOR_DEV_TOOLS
+    if (g_asked_tab) return 0;
+#endif
+    const bool replay = !g_menu.open && capsule::replay_options();
+    if (replay && !g_menu.replay_shown) pc_open(ReturnTo::pause, true);
+    g_menu.replay_shown = replay;
+    begin_plain_frame(width, height, true);
+    if (replay) draw_pause_row_behind_menu(width, height);
+    if (replay || g_menu.options_hint) {
+        pc_draw(width, height);
+    } else {
+        draw_pause_row_behind_menu(width, height);
+        draw_menu_pointer(width, height);
+    }
+    ImGui::Render();
+    prepared_layout = g_menu.options_hint ? pc::page.layout : 0;
+    return 1;
+}
+
+extern "C" void psx_game_draw_pause_layer(int width, int height) {
+    g_crosshair_drawn = 0;
+    ImDrawData *data = ImGui::GetDrawData();
+    if (!data || width <= 0 || height <= 0 || data->DisplaySize.x <= 0 || data->DisplaySize.y <= 0) return;
+    // A resize in the queue must scale both viewport and clips until the game rebuilds the layout.
+    const ImVec2 scale = data->FramebufferScale;
+    data->FramebufferScale = ImVec2(width / data->DisplaySize.x, height / data->DisplaySize.y);
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplOpenGL3_RenderDrawData(data);
+    data->FramebufferScale = scale;
+    drawn_layout = prepared_layout;
+}
+
 void render_menu(void *, int width, int height) {
-    g_crosshair_drawn.store(0, std::memory_order_release);
+    g_crosshair_drawn = 0;
     if (psx_host_ui_render_apart()) {
         if (g_menu.imgui_ready) render_crosshair_apart(width, height);
         return;
@@ -799,6 +888,7 @@ void render_menu(void *, int width, int height) {
         pc_draw(width, height);
         draw_achievements_overlay(width, height);
         end_frame();
+        if (g_menu.backend == PSX_HOST_UI_BACKEND_OPENGL) drawn_layout = pc::page.layout;
         return;
     }
 #if DISRUPTOR_DEV_TOOLS

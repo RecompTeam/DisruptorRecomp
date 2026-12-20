@@ -100,6 +100,33 @@ int main() {
     put_word(0x800770FCu, 1u);
     require(!disruptor::unarmed(), "owning a physical weapon still rejects the weaponless rule in Dream");
 
+    mission_six_start();
+    put_byte(0x80071354u, 12u);
+    put_byte(0x80071518u, 14u);
+    put_byte(0x80071324u, 3u);
+    require(disruptor::unarmed(), "opening the psionic list in Prison keeps the camera active");
+    put_byte(0x80071324u, 2u);
+    require(disruptor::unarmed(), "loading the selected power in Prison preserves the same camera");
+    put_byte(0x80071518u, 12u);
+    require(!disruptor::unarmed(), "Prison's mission number alone cannot enable the camera during a level transition");
+    put_byte(0x80071518u, 14u);
+    put_word(0x800770FCu, 1u);
+    require(!disruptor::unarmed(), "a weapon pickup ends the weaponless start in Prison");
+
+    put_byte(0x80071324u, 0u);
+    put_byte(0x80077627u, 2u);
+    require(disruptor::weapon_switching(false), "Prison's first 18mm Auto pickup keeps the camera until the load starts");
+    put_byte(0x80077627u, 3u);
+    require(!disruptor::weapon_switching(false), "the requested weapon itself must be owned");
+    put_byte(0x80077627u, 2u);
+    put_byte(0x80071518u, 12u);
+    require(!disruptor::weapon_switching(false), "a level transition cannot begin a first pickup");
+    put_byte(0x80071518u, 14u);
+    put_byte(0x80071484u, 2u);
+    require(!disruptor::weapon_switching(false), "the first pickup ends when the held weapon catches up");
+    put_byte(0x80071324u, 1u);
+    require(disruptor::weapon_switching(false), "the normal weapon load takes over on the next frame");
+
     std::puts("weapon_load: ok");
     return 0;
 }

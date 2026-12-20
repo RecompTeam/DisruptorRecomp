@@ -118,7 +118,7 @@ require(
     and "    p_glUniform4f(s_aa_uUvRect, 0.0f, 1.0f, 1.0f, 0.0f);" in renderer
     and "    p_glUniform4f(s_aa_uPx, 1.0f / (float)lw, 1.0f / (float)lh, s_aa_edges && edges ? 1.0f : 0.0f, 0.0f);\n"
     in renderer
-    and "        s_aa_prog = link_fragment(present_vertex, AA_FS, 0);\n" in renderer,
+    and '        s_aa_prog = link_fragment(present_vertex, AA_FS, 0, "anti-aliasing");\n' in renderer,
     "the filter draws the target into the picture's place in the window, the right way up, a screen pixel a step, and smooths "
     "edges only where that filter is on and the picture carries the mirror's marks",
 )
@@ -174,7 +174,7 @@ require(
 require(
     "    const int thread = t == &s_ssao_thread;\n    glDisable(GL_SCISSOR_TEST);\n" in renderer
     and "    gz_begin_at(thread, GZ_SHADE_LAMPS);\n    ddgi_lamp_pass(thread, " in renderer
-    and "                   u0, v0, u1, v1, lw, lh, lens, teleport_warp);\n    gz_end_at(thread);\n    gz_begin_at(thread, GZ_SHADE_MIX);\n"
+    and "                   u0, v0, u1, v1, lw, lh, lens, teleport_warp);\n    gz_end_at(thread);\n    if (temporal_expired(expires)) return -1;\n    gz_begin_at(thread, GZ_SHADE_MIX);\n"
     "    const int grown = aa_begin(thread, (int)((v1 - v0) * (float)h + 0.5f), 1, lx, ly, lw, lh);\n"
     in renderer
     and "                        v1, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, mix_view, (float)grown, lens, grid_x, grid_y)) {\n"
@@ -363,8 +363,9 @@ require(
     "    glViewport(0,0,s->width*s->scale,VRAM_H*s->scale);\n"
     in presenter
     and "    s_temp_scene_depth=0;\n    glDisable(GL_DEPTH_TEST);\n"
-    "    const int resolved=!use_msaa || temporal_resolve_msaa(layout.width_pixels,s_temp_compact?layout.storage_rows:layout.visible_rows);\n"
-    "    gz_end(GZ_BETWEEN_RESOLVE);\n    if (!resolved) {\n"
+    "    const int resolved=!temporal_expired(expires) && (!use_msaa || temporal_resolve_msaa(layout.width_pixels,s_temp_compact?layout.storage_rows:layout.visible_rows));\n"
+    "    gz_end(GZ_BETWEEN_RESOLVE);\n    if (temporal_expired(expires)) return temporal_incomplete(1);\n"
+    "    if (!resolved) return temporal_incomplete(0);\n"
     in presenter
     and "    p_glBlitFramebuffer(0,0,width,height,0,0,width,height,GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT,GL_NEAREST);\n"
     "    const int copied=wide_transfer_succeeded();\n    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,s_temp_fbo);\n    return copied;\n"

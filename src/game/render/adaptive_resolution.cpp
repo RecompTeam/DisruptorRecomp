@@ -61,6 +61,7 @@ double seconds() { return g_clock(); }
 
 void restart(int ceiling) {
     g.ceiling = g.requested = ceiling;
+    gl_renderer_gpu_busy_enable(ceiling > kFloor);
     g.late = false;
     DynresParams p;
     dynres_default_params(&p);
@@ -133,12 +134,15 @@ extern "C" void disruptor_adaptive_resolution_set_enabled(int enabled) {
     if (forced() >= 0) enabled = forced();
     if ((enabled != 0) == g.enabled) return;
     g.enabled = enabled != 0;
-    gl_renderer_gpu_busy_enable(enabled);
+    if (g.enabled && g.requested > 0) restart(g.requested);
+    else {
+        gl_renderer_gpu_busy_enable(0);
+        g.ceiling = 0;
+    }
     if (!g.enabled && g.requested > 0 && psx_host_video_get_internal_scale() != g.requested &&
         !psx_host_video_set_internal_scale(g.requested))
         std::fprintf(stdout, "disruptor: dynamic resolution off, the scale %dx was refused, %dx stays\n", g.requested,
                      psx_host_video_get_internal_scale());
-    g.ceiling = 0;
 }
 
 extern "C" int disruptor_adaptive_resolution_enabled(void) { return g.enabled ? 1 : 0; }

@@ -1,0 +1,20 @@
+diff --git a/runtime/src/fntrace.c b/runtime/src/fntrace.c
+index 6b08fcd7a87b2205db7c80543ead7b8e5c0514ad..16bb6a3cae69d1020988678db56a301780f3e1e2 100644
+--- a/runtime/src/fntrace.c
++++ b/runtime/src/fntrace.c
+@@ -143,6 +143,7 @@
+         t->cycle  = psx_get_cycle_count();
+         g_disp_tail_seq++;
+     }
++#if PSX_DETAILED_HISTORY
+     {
+         uint32_t sp_now = cpu->gpr[29];
+         if (((sp_now ^ s_spdom_prev_sp) & 0xFFFF0000u) != 0u) {
+@@ -164,6 +165,7 @@
+             s_spdom_prev_sp = sp_now;
+         }
+     }
++#endif
+ 
+     /* On-the-fly string translation (framework feature — text_xlate.cpp). The
+      * generated psx_dispatch_impl calls us at the top of each dispatch iteration
