@@ -1084,9 +1084,7 @@ static int temporal_upload_scene_vertices(const TemporalScene *scene) {
             if (s_interp_diag) s_temp_motion_upload_bytes += used * sizeof(float);
         }
     }
-    if (wide_transfer_succeeded()) return 1;
-    s_temp_stream_failed = 1;
-    return 0;
+    return 1;
 }
 
 static int temporal_index_eligible(const TemporalCommand *c,int first_world) {
@@ -1167,18 +1165,48 @@ static int temporal_build_indices(const TemporalScene *scene,int first_world,siz
     return 1;
 }
 
-static int temporal_index_upload(size_t bytes) {
-    if (!bytes) return 1;
+static void temporal_index_upload(size_t bytes) {
     p_glBindVertexArray(s_temp_camera_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_camera_vbo);
     p_glBufferData(PSXGL_ARRAY_BUFFER,(ptrdiff_t)bytes,s_camera_between_indices.storage.vertices,PSXGL_STREAM_DRAW);
     if (s_interp_diag) s_temp_index_upload_bytes += bytes;
-    if(!wide_transfer_succeeded()){
+}
+
+/* A failed group can leave more than one error flag, including context loss. */
+static int temporal_upload_context_ready(void) {
+    if (wide_transfer_ready()) return 1;
+    s_temp_camera_active=0;
+    s_temp_stream_active=0;
+    s_temp_camera_failed=1;
+    s_temp_stream_failed=1;
+    camera_index_release(&s_camera_between_indices);
+    return 0;
+}
+
+/* Nothing draws between the two uploads. Only a failed group needs individual checks. */
+static void temporal_validate_scene_upload(const TemporalScene *scene,size_t index_bytes) {
+    if (!index_bytes && !s_temp_stream_active) return;
+    if (wide_transfer_succeeded()) return;
+    if (!temporal_upload_context_ready()) return;
+    s_temp_stream_active=0;
+    if (!index_bytes) {
+        s_temp_stream_failed=1;
+        return;
+    }
+    temporal_index_upload(index_bytes);
+    s_temp_camera_active=wide_transfer_succeeded();
+    if (!s_temp_camera_active) {
+        if (!temporal_upload_context_ready()) return;
         s_temp_camera_failed=1;
         camera_index_release(&s_camera_between_indices);
-        return 0;
     }
-    return 1;
+    /* Repack the vertices because failed indices change which ranges need their own data. */
+    s_temp_stream_active=temporal_upload_scene_vertices(scene);
+    if (s_temp_stream_active && !wide_transfer_succeeded()) {
+        s_temp_stream_active=0;
+        s_temp_stream_failed=1;
+        temporal_upload_context_ready();
+    }
 }
 
 static int temporal_probe_reset(void) {
@@ -2084,7 +2112,7 @@ static int temporal_underlay_reserve(const TemporalScene *s) {
 }
 
 /* Both the underlay colour and its later depth restore use this exact split at the same alpha. */
-static int temporal_underlay_index_prepare(const TemporalScene *p,const TemporalScene *s) {
+static int temporal_underlay_index_prepare(const TemporalScene *p,const TemporalScene *s,size_t *upload) {
     if(!s_temp_under_camera_vao || s_mesh_view || s_zbuffer_oracle)return 0;
     const CameraBatchView view=camera_batch_view(s->camera_mode,(float)s->width,s->width*0.5f,0.0f,
         s_temp_view_horizon,s->focal_x,s->focal_y,0.0f,1.0f,1,1);
@@ -2108,8 +2136,7 @@ static int temporal_underlay_index_prepare(const TemporalScene *p,const Temporal
     p_glBindVertexArray(s_temp_under_camera_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_under_camera_vbo);
     p_glBufferData(PSXGL_ARRAY_BUFFER,(ptrdiff_t)bytes,s_temp_under_indices.storage.vertices,PSXGL_STREAM_DRAW);
-    if(!wide_transfer_succeeded()){camera_index_release(&s_temp_under_indices);return 0;}
-    if(s_interp_diag)s_temp_under_index_bytes+=bytes;
+    *upload=bytes;
     return 1;
 }
 
@@ -2284,7 +2311,8 @@ draw_commands:
         } else temporal_submit(p,c,s->height,s_temp_under,kept);
     }
     if (capacity) {
-        s_temp_under_camera_active=temporal_underlay_index_prepare(p,s);
+        size_t index_bytes=0;
+        s_temp_under_camera_active=temporal_underlay_index_prepare(p,s,&index_bytes);
         /* Indexed ranges already live in the camera VBO. Keep original offsets for all remaining draws. */
         if(s_temp_under_camera_active) {
             used=0;
@@ -2299,12 +2327,15 @@ draw_commands:
         if (used) {
             p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_temp_under_vbo);
             p_glBufferData(PSXGL_ARRAY_BUFFER,(ptrdiff_t)used*TEXV*sizeof(float),s_temp_under_vertices,PSXGL_STREAM_DRAW);
-            if (!wide_transfer_succeeded()) {
-                capacity=0;
-                s_temp_under_camera_active=0;
-                goto draw_commands;
-            }
         }
+        if ((index_bytes || used) && !wide_transfer_succeeded()) {
+            temporal_upload_context_ready();
+            if (index_bytes) camera_index_release(&s_temp_under_indices);
+            capacity=0;
+            s_temp_under_camera_active=0;
+            goto draw_commands;
+        }
+        if (s_interp_diag) s_temp_under_index_bytes+=index_bytes;
         s_temp_under_cached=1;
         temporal_draw_underlay_ranges(p,s->height);
     }
@@ -2821,7 +2852,9 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh,uint64_t exp
     if (prepared) {
         uint64_t measured=s_interp_diag ? SDL_GetPerformanceCounter() : 0;
         if (batch->indexed<0) batch->indexed=temporal_build_indices(s,first_world,&batch->bytes,NULL);
-        s_temp_camera_active=batch->indexed && temporal_index_upload(batch->bytes);
+        s_temp_camera_active=batch->indexed;
+        const size_t index_bytes=s_temp_camera_active ? batch->bytes : 0;
+        if (index_bytes) temporal_index_upload(index_bytes);
         if (measured) {
             /* Canceled attempts never enter the per-upload averages. */
             const uint64_t now=SDL_GetPerformanceCounter();
@@ -2830,6 +2863,7 @@ static int temporal_present(float alpha,int lx,int ly,int lw,int lh,uint64_t exp
             measured=now;
         }
         s_temp_stream_active = temporal_upload_scene_vertices(s);
+        temporal_validate_scene_upload(s,index_bytes);
         if (measured) { s_temp_upload_ticks+=SDL_GetPerformanceCounter()-measured; ++s_temp_prepared_frames; }
     }
     int last_mask_test=s->nc-1;

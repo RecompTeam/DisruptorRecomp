@@ -247,22 +247,51 @@ require(
     "native mapped geometry cannot overwrite deferred draws or reuse a region before its fence signals",
 )
 indexed_scene = function_body(temporal, "static int temporal_build_indices(")
-index_upload = function_body(temporal, "static int temporal_index_upload(")
+index_upload = function_body(temporal, "static void temporal_index_upload(")
+vertex_upload = function_body(temporal, "static int temporal_upload_scene_vertices(")
+upload_context = function_body(temporal, "static int temporal_upload_context_ready(")
+validate_upload = function_body(temporal, "static void temporal_validate_scene_upload(")
 require(
     index_upload.count("p_glBufferData(") == 1
     and indexed_scene.index("camera_index_append(") < indexed_scene.index("camera_index_pack(")
     and "p_glBufferData(" not in indexed_scene
     and indexed_scene.index("if (early) return -1;") < indexed_scene.index("temporal_static_index_prepare(")
-    and present.index("if (batch->indexed<0)") < present.index("temporal_index_upload(batch->bytes)")
-    and "s_temp_camera_failed=1;\n        camera_index_release(&s_camera_between_indices);\n        return 0;"
-    in index_upload
+    and "wide_transfer_succeeded()" not in index_upload + vertex_upload
+    and present.index("if (batch->indexed<0)")
+    < present.index("if (index_bytes) temporal_index_upload(index_bytes);")
+    < present.index("s_temp_stream_active = temporal_upload_scene_vertices(s);")
+    < present.index("temporal_validate_scene_upload(s,index_bytes);")
+    < present.index("temporal_submit(")
+    and upload_context.index("if (wide_transfer_ready()) return 1;")
+    < upload_context.index("s_temp_camera_active=0;")
+    < upload_context.index("s_temp_stream_active=0;")
+    < upload_context.index("s_temp_camera_failed=1;")
+    < upload_context.index("s_temp_stream_failed=1;")
+    < upload_context.index("camera_index_release(&s_camera_between_indices);")
+    < upload_context.index("return 0;")
+    and validate_upload.index("if (!index_bytes && !s_temp_stream_active) return;")
+    < validate_upload.index("if (wide_transfer_succeeded()) return;")
+    < validate_upload.index("if (!temporal_upload_context_ready()) return;")
+    < validate_upload.index("s_temp_stream_active=0;")
+    < validate_upload.index("if (!index_bytes)")
+    < validate_upload.index("temporal_index_upload(index_bytes);")
+    < validate_upload.index("s_temp_camera_active=wide_transfer_succeeded();")
+    < validate_upload.index("if (!s_temp_camera_active) {")
+    < validate_upload.rindex("if (!temporal_upload_context_ready()) return;")
+    < validate_upload.index("s_temp_camera_failed=1;")
+    < validate_upload.index("camera_index_release(&s_camera_between_indices);")
+    < validate_upload.index("s_temp_stream_active=temporal_upload_scene_vertices(scene);")
+    < validate_upload.index(
+        "if (s_temp_stream_active && !wide_transfer_succeeded()) {\n        s_temp_stream_active=0;\n        s_temp_stream_failed=1;"
+    )
+    < validate_upload.index("temporal_upload_context_ready();")
     and "if(split<0){camera_index_release(&s_camera_between_indices);return 0;}" in indexed_scene
     and "camera_index_release(&s_camera_game_indices);\n    return -1;" in native_index
     and "if(!queued && prepared_index>=0)" in native_mesh
     and "count==c->count && vertices==(const float *)s_temp_prepared.data+" in temporal
     and "if(indexed)p_glBindVertexArray(indexed->buffer==&s_temp_static_indices?s_temp_static_camera_vao:" in temporal
     and "indexed->buffer==&s_temp_under_indices?s_temp_under_camera_vao:s_temp_camera_vao);" in temporal
-    and "s_temp_camera_active=batch->indexed && temporal_index_upload(batch->bytes);" in temporal
+    and "const size_t index_bytes=s_temp_camera_active ? batch->bytes : 0;" in present
     and "s_temp_stream_active = 0;\n    s_temp_camera_active=0;" in temporal
     and "tex_batch_draw_passes(nverts, semi,NULL);" in native_mesh,
     "current and departed commands retain distinct checked index streams and never change the canonical draw",
@@ -280,10 +309,19 @@ require(
     under_indices.index("camera_index_append(")
     < under_indices.index("camera_index_pack(")
     < under_indices.index("p_glBufferData(")
-    < under_indices.index("wide_transfer_succeeded()")
+    and "wide_transfer_succeeded()" not in under_indices
+    and underlay.index("temporal_underlay_index_prepare(p,s,&index_bytes);")
+    < underlay.index("p_glBufferData(")
+    < underlay.index("if ((index_bytes || used) && !wide_transfer_succeeded())")
+    < underlay.index("temporal_upload_context_ready();")
+    < underlay.index("if (index_bytes) camera_index_release(&s_temp_under_indices);")
+    < underlay.rindex("s_temp_under_camera_active=0;")
+    < underlay.rindex("goto draw_commands;")
+    < underlay.index("s_temp_under_index_bytes+=index_bytes;")
+    < underlay.index("s_temp_under_cached=1;")
     and "if(split<0){camera_index_release(&s_temp_under_indices);return 0;}" in under_indices
     and "if(!range.count || !p->commands[i].textured)continue;" in under_indices
-    and "s_temp_under_camera_active=temporal_underlay_index_prepare(p,s);" in underlay
+    and "s_temp_under_camera_active=temporal_underlay_index_prepare(p,s,&index_bytes);" in underlay
     and "s_temp_under_cached=0;s_temp_under_camera_active=0;" in present
     and "first_vertex==range.first && count==range.count && vertices==s_temp_under_vertices+" in temporal,
     "the exact split of the departed underlay is shared only within the same prepared alpha and range",
