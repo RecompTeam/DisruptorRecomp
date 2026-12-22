@@ -89,7 +89,7 @@ require(
     "        return GTE_PRECISION_LOOKUP_PERSPECTIVE_INVALID;\n"
     in weight
     and gte.count("!projection->perspective_valid") == 1
-    and "                s_precise_sxy[2].unbounded = nearer >= 1.0 && gte_h_scaled(gte) != 0 && gte->MAC3 > 0 && gte->MAC3 <= 0xFFFF ? 2 : 1;\n"
+    and "                s_precise_sxy[2].unbounded = nearer >= 1.0 && scaled_h != 0 && gte->MAC3 > 0 && gte->MAC3 <= 0xFFFF ? 2 : 1;\n"
     in gte,
     "a corner drawn at its exact place is textured by the depth that place was divided by, when the place was not brought "
     "nearer and the depth is the camera's own, and no other corner the GTE gave no depth",

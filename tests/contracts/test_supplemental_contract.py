@@ -155,9 +155,12 @@ require(
     == [
         "const int nearest=(c->filter&15)==3 && s->sky_known && s->sky.rows==0;",
         "const int coverage_filter=nearest ? 0 : c->filter&~16;",
-        "if (coverage_filter!=c->filter) p_glUniform1i(u->filter,coverage_filter);",
-        "temporal_supp_mark(s,c,u,first,count,depth_after,write_after,indexed);",
-        "if (coverage_filter!=c->filter) p_glUniform1i(u->filter,c->filter);",
+        "const int depth=temporal_compact_depth() && temporal_bind_depth_program(s,c,0,NULL);",
+        "TemporalUniforms *mark=depth ? &s_temp_clear_uniforms : u;",
+        "if (coverage_filter!=c->filter) p_glUniform1i(mark->filter,coverage_filter);",
+        "temporal_supp_mark(s,c,mark,first,count,depth_after,write_after,indexed);",
+        "if (depth) p_glUseProgram(s_temp_tex_prog);",
+        "else if (coverage_filter!=c->filter) p_glUniform1i(u->filter,c->filter);",
     ]
     and "int mode = v_material_animation.x==12. ? 1 : g_filter & 15;" in renderer
     and "else if ((g_filter & 16) != 0) rgb = lod_sample(sample_uv, stp, rgb);" in renderer,
@@ -176,7 +179,7 @@ require(
     and "glDepthFunc(GL_LESS); glDepthMask(GL_FALSE);" in presenter_mark
     and "glDepthFunc(depth_after); glDepthMask(write_after);" in presenter_mark
     and "    p_glUniform4f(u->options,0,0,s->tint,s_temp_underlaying ? -1.0f : 0.0f);\n" in presenter_mark
-    and submit.index("temporal_supp_mark(s,c,u,first,count,depth_after,write_after,indexed);")
+    and submit.index("temporal_supp_mark(s,c,mark,first,count,depth_after,write_after,indexed);")
     < submit.index("    if (fill && s_crack_fill>0.0f) {")
     < submit.index("glStencilFunc(GL_EQUAL,s_temp_supp|HELD_BACK_WON_STENCIL|")
     < submit.index("s_temp_supp=0;")

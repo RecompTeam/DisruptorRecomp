@@ -308,10 +308,11 @@ require(
     "            s->sky_frame[2]=s_yaw_focal_x; s->sky_frame[3]=s_yaw_center_y_relative-120.0f;\n        }\n"
     in presenter
     and "    s->active = 1; s->bad = 0; s->nv = s->nt = s->nc = 0;\n"
-    "    s->static_fog_origin_state = 0;\n"
+    "    s->world = s->anchored = 0;\n    s->static_fog_origin_state = 0;\n"
     "    s->backdrop = 0; s->backdrop_back = 0.0f; s->sky_known = 0; s->sky_frame[3] = 0.0f;\n"
     in presenter
-    and "    s->origin_y=y; s->height=h; s->matched=s->world=s->moving=0; s->raster_stationary=0;\n    s->anchored=s->source_matched=0;\n    s->ddgi=s_ddgi_frame_now;\n"
+    and "        s->world += t->world != 0;\n        s->anchored += t->world_anchor != 0;\n" in presenter
+    and "    s->origin_y=y; s->height=h; s->matched=s->moving=0; s->raster_stationary=0;\n    s->source_matched=0;\n    s->ddgi=s_ddgi_frame_now;\n"
     "    s->draw_pose=s_temporal_present_pose;\n"
     "    s->backdrop_back=0.0f; s->sky_back=0.0f;\n"
     in presenter

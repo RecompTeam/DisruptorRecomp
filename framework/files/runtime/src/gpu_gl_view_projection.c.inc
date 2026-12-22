@@ -124,6 +124,17 @@ static void camera_batch_vertex(float *out,const float *triangle,int stride,int 
     const double safe_post_z=fabs(z)>1e-8?z:copysign(1e-8,z);
     out[pos]=(float)(view->cx+view->fx*old_x/safe_z);
     out[pos+1]=(float)(view->cy+view->fy*y/(view->full_yaw?safe_z:safe_post_z));
+    // The fan retains original corners. Their varying data needs no barycentric interpolation.
+    if (textured && !near_face && !face->flow) {
+        for (int i=0; i<3; ++i) {
+            if (corner.weights[i]!=1.0 || corner.weights[(i+1)%3]!=0.0 || corner.weights[(i+2)%3]!=0.0) continue;
+            const float *source=triangle+i*stride;
+            memcpy(out,source,8*sizeof(float));
+            out[22]=face->perspective?source[22]:0.0f;
+            out[depth]=source[depth];
+            return;
+        }
+    }
     out[0]=(float)camera_batch_value(triangle,stride,0,corner);
     out[1]=(float)camera_batch_value(triangle,stride,1,corner);
     const int colour=textured?4:2;

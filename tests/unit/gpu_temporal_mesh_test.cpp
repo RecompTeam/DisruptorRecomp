@@ -767,6 +767,13 @@ void twins_keep_fading_world_faces() {
            "the actual camera shift identifies the same model faces through changes in fog");
     expect(scene.prepare(from, stats) == 0, "a scene without the recorded camera shift cannot use fog pairs");
 
+    Scene cached = scene;
+    for (auto &face : cached.previous) face.model_shape = gpu_temporal_twin_shape(&face);
+    for (auto &face : cached.current) face.model_shape = gpu_temporal_twin_shape(&face);
+    expect(cached.prepare(from, stats, kStepFromPrevious.data()) == cached.faces() &&
+               cached.worst_error(0, cached.faces(), from) < 0.02,
+           "cached keys include the fog palette and cannot replace the model key");
+
     Scene copied = scene;
     for (auto &face : copied.current) for (auto &corner : face.model) corner[0] += 64;
     expect(copied.prepare(from, stats, kStepFromPrevious.data()) == 0 && stats.twin_faces == 0,

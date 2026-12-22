@@ -130,7 +130,7 @@ int psx_game_hd_movie_frame(PsxHdMovieFrame *frame);
 int psx_game_grown_quad_sources(uint32_t command_address, const uint32_t *packet, uint32_t source_address[4],
                                 uint32_t source_word[4]);
 /* Packet fade metadata as defined by gpu_current_packet_fade, validated against the command signature. */
-int psx_game_packet_fade(uint32_t resolved_packet, uint32_t signature);
+int psx_game_packet_fade(uint32_t resolved_packet, const uint32_t *words, int count);
 /* Supplied by the generated code, from [[recompiler.instruction_hook]]: the game's calls for an instruction that ran from RAM. */
 void psx_game_instruction_ran(CPUState *cpu, uint32_t address, uint32_t instruction);
 

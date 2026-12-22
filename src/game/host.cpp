@@ -118,6 +118,8 @@ static constexpr std::string_view rotating_view_pipeline = "7852815cabaea5f06c57
 static constexpr std::string_view vulkan_display_pipeline = "897adc6fc571c3b077d118c7ba1fd8678177577d553758c52d54699018482bf5";
 // Excluding front-end quads from HUD scaling changes only display coordinates.
 static constexpr std::string_view menu_hud_pipeline = "941409eb8767bb6c5706c07f9ec3c64f84082ad0f885f8500d1e57e7fb2feba2";
+// Packet filtering and specialized projection keep the same serialized registers and snapshot layout.
+static constexpr std::string_view packet_fade_pipeline = "e66d50408e31125809ef3575556a40e80206a6df91f72277001512114daa693a";
 static bool frame_state_layout(std::string_view id) {
     return id == frame_pipeline || id == drain_audio_pipeline || id == native_list_pipeline || id == impact_preview_pipeline ||
         id == camera_projection_pipeline || id == camera_frame_pipeline || id == projected_light_pipeline ||
@@ -125,7 +127,8 @@ static bool frame_state_layout(std::string_view id) {
         id == relocated_visibility_pipeline || id == projected_backdrop_pipeline || id == blast_animation_pipeline ||
         id == drain_animation_pipeline || id == drain_source_animation_pipeline || id == blast_wave_pipeline ||
         id == menu_light_pipeline || id == temporal_world_pipeline || id == lighting_scene_pipeline || id == sprite_clip_pipeline ||
-        id == impact_art_pipeline || id == menu_hud_pipeline || id == vulkan_display_pipeline || id == vulkan_scanout_pipeline || id == rotating_view_pipeline || id == unordered_view_pipeline;
+        id == impact_art_pipeline || id == menu_hud_pipeline || id == packet_fade_pipeline ||
+        id == vulkan_display_pipeline || id == vulkan_scanout_pipeline || id == rotating_view_pipeline || id == unordered_view_pipeline;
 }
 extern "C" uint32_t psx_game_state_codegen_hash(uint32_t hash) { return disruptor_state_codegen_hash(hash); }
 extern "C" uint32_t psx_game_state_execution_cookie(const char *execution_id, uint32_t cookie) {
@@ -450,8 +453,8 @@ int psx_game_state_save_deferred(void) {
            disruptor_stock_frames_save_deferred() || disruptor_list_message_save_deferred();
 }
 
-int psx_game_packet_fade(uint32_t resolved_packet, uint32_t signature) {
-    return disruptor_far_rendering_packet_fraction(resolved_packet, signature);
+int psx_game_packet_fade(uint32_t resolved_packet, const uint32_t* words, int count) {
+    return disruptor_far_rendering_command_fraction(resolved_packet, words, count);
 }
 
 // Whether player 1's keybinds.ini or the second keys put the key on a button.

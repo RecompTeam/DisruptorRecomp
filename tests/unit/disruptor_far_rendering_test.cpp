@@ -1298,14 +1298,24 @@ void test_fortress_entrance() {
     translucent[0] = 0x26808080u;
     seed_word(kPrimitiveBuffer + 32u, 7u << 24);
     seed_word(kPrimitiveBuffer + 36u, translucent[0]);
-    seed_word(kPrimitivePointer, kPrimitiveBuffer + 64u);
+    seed_word(kPrimitiveBuffer + 64u, 7u << 24);
+    seed_word(kPrimitiveBuffer + 68u, triangle[0]);
+    seed_word(kPrimitivePointer, kPrimitiveBuffer + 96u);
     g_objects_callback(&cpu, kRoomObjects);
     expect(load_word(kFarDistance) == 1760u, "objects keep the original range");
-    expect(disruptor_far_rendering_packet_fraction(kPrimitiveBuffer + 32u, psx_gpu_command_signature(translucent.data(), 7)) == -1,
+    expect(disruptor_far_rendering_command_fraction(kPrimitiveBuffer + 32u, translucent.data(), 7) == -1,
            "translucent polygons retain the game's blending");
     const uint32_t signature = psx_gpu_command_signature(triangle.data(), 7);
-    expect(disruptor_far_rendering_packet_fraction(kPrimitiveBuffer, signature) == PSX_PACKET_FOG_DETAIL_BASE + 256,
+    expect(disruptor_far_rendering_command_fraction(kPrimitiveBuffer, triangle.data(), 7) == PSX_PACKET_FOG_DETAIL_BASE + 256,
            "the door triangle retains its texture under fog");
+    expect(disruptor_far_rendering_packet_fraction(kPrimitiveBuffer, signature) == PSX_PACKET_FOG_DETAIL_BASE + 256,
+           "command and precomputed signature agree for a second triangle");
+    expect(disruptor_far_rendering_command_fraction(kPrimitiveBuffer + 64u, triangle.data(), 7) == PSX_PACKET_FOG_DETAIL_BASE + 256,
+           "a second opaque packet gets its own signature");
+    auto changed = triangle;
+    changed[6] ^= 1u;
+    expect(disruptor_far_rendering_command_fraction(kPrimitiveBuffer + 64u, changed.data(), 7) == -1,
+           "changed texture coordinates at a reused packet address invalidate its fog");
     seed_word(kPrimitivePointer, kPrimitiveBuffer);
     seed_byte(kVisibleSpanBase + disruptor::portal_reach::kRoomByte, 19u);
     g_sector_callback(&cpu, kDrawSector);

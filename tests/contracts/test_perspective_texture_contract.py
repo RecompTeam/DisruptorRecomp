@@ -233,10 +233,11 @@ def main() -> int:
     require("perspective_valid" in projection, "the depth-validity verdict must travel with copied provenance")
     capture = function_body(gte, "gte_rtps_internal")
     for token in (
-        "gte_h_scaled(gte) != 0",
+        "const int32_t scaled_h = gte_h_scaled(gte);",
+        "scaled_h != 0",
         "gte->MAC3 > 0",
         "gte->MAC3 <= 0xFFFF",
-        "(uint32_t)gte->SZ[3] * 2u > (uint32_t)gte_h_scaled(gte)",
+        "(uint32_t)gte->SZ[3] * 2u > (uint32_t)scaled_h",
     ):
         require(token in capture, f"strict perspective capture predicate missing: {token}")
 

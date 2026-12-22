@@ -496,7 +496,31 @@ static void test_terrain_fog(void) {
     require(checked>10000,"exercise active cuts across Panini strips and camera pitches");
 }
 
+static void test_original_camera_corner(void) {
+    float source[90],out[30];
+    const CameraBatchView view=camera_batch_view(PSX_CAMERA_PANINI,320,160,0,120,96,128,0,1,1,0);
+    for(int i=0;i<3;++i){
+        vertex(source+30*i,80.f+80.f*i,120.f,0.4f+i,7.f*i,0.f,0);
+        source[30*i+4]=(float)i;
+        source[30*i+10]=320.f+i;
+    }
+    PsxCameraRay points[3],turned[3];
+    require(camera_batch_points(source,30,20,0,&view,points,turned),"ordinary projected triangle");
+    CameraBatchFace face=camera_batch_face(source,30,1,0,&view,points);
+    for(int i=0;i<3;++i){
+        PsxViewCorner corner={{0,0,0}};
+        corner.weights[i]=1.0;
+        camera_batch_vertex(out,source,30,1,0,&view,&face,corner);
+        require(!memcmp(out,source+i*30,8*sizeof(float)) && out[10]==source[10] &&
+                out[22]==source[i*30+22] && out[23]==source[i*30+23],"keep flat state and source varying data");
+    }
+    face.perspective=0;
+    camera_batch_vertex(out,source,30,1,0,&view,&face,(PsxViewCorner){{0,1,0}});
+    require(out[22]==0.f,"affine face ignores an individual corner's positive weight");
+}
+
 int main(void) {
+    test_original_camera_corner();
     test_shared_edge(0,228);test_shared_edge(1,228);test_near_flow_coordinates(228);
     test_shared_edge(0,264);test_shared_edge(1,264);test_near_flow_coordinates(264);
     test_temporal_cut_points();

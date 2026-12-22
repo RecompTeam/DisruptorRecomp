@@ -21,6 +21,7 @@ extern "C" void gte_test_set_precise_perspective_valid(uint32_t index, int valid
 extern "C" void gte_test_get_precise_projection(
     uint32_t index, uint32_t *packed, int32_t *x16, int32_t *y16, uint16_t *z, uint8_t *valid);
 extern "C" void gte_execute(CPUState *cpu, uint32_t cmd);
+extern "C" void gte_test_execute_reference(CPUState *cpu, uint32_t cmd);
 /* The framework services gte.cpp and pgxp.cpp call, none of them in play here. */
 extern "C" {
 int psx_netplay_active(void) { return 0; }
@@ -1561,9 +1562,33 @@ int test_packet_corner() {
     return 0;
 }
 
+int test_projection_registers() {
+    uint32_t sample = 0x3219ac50u;
+    auto next = [&sample] { return sample = sample * 1664525u + 1013904223u; };
+    for (const uint32_t opcode : {0x01u, 0x30u, 0x06u, 0x2du, 0x2eu}) {
+        for (int iteration = 0; iteration < 128; ++iteration) {
+            CPUState actual{};
+            for (int reg = 0; reg < 32; ++reg) {
+                actual.gte_data[reg] = next();
+                actual.gte_ctrl[reg] = next();
+            }
+            actual.gte_data[30] = iteration < 32 ? 1u << iteration : next();
+            CPUState expected = actual;
+            const uint32_t cmd = opcode | ((iteration & 1u) << 19) | ((iteration & 2u) << 9);
+            gte_test_execute_reference(&expected, cmd);
+            gte_execute(&actual, cmd);
+            for (int reg = 0; reg < 32; ++reg)
+                if (actual.gte_data[reg] != expected.gte_data[reg] || actual.gte_ctrl[reg] != expected.gte_ctrl[reg])
+                    return fail("geometry register result differs from reference");
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
+    if (int rc = test_projection_registers()) return rc;
     if (int rc = test_packet_corner()) return rc;
     if (int rc = test_blast_warp_retains_projection_depth()) return rc;
     if (int rc = test_teleport_warp_retains_projection_depth()) return rc;

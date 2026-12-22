@@ -4,6 +4,9 @@
 
 #include <math.h>
 #include <stdint.h>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 /* A triangle's bounds with a quarter on each one the rule tightened by a texel: the canonical picture rounds it off. */
 static inline void psx_world_texel_mark(const int ruled[4], const int plain[4], float bounds[4]) {
@@ -13,6 +16,23 @@ static inline void psx_world_texel_mark(const int ruled[4], const int plain[4], 
 
 /* A recorded corner with whole bounds: `take` as the mirror shows it, a lower bound's texel back on the texture too. */
 static inline void psx_world_texel_settle(int take, float uv[2], float bounds[4]) {
+#if defined(__SSE2__) || defined(_M_X64)
+    // Each bound is a texel in 0..255 with an optional quarter-texel mark.
+    const __m128 source = _mm_loadu_ps(bounds);
+    const __m128 shifted = _mm_add_ps(source, _mm_set1_ps(0.5f));
+    if (_mm_movemask_ps(_mm_and_ps(_mm_cmpge_ps(shifted, _mm_setzero_ps()), _mm_cmplt_ps(shifted, _mm_set1_ps(256.f)))) == 15) {
+        __m128 whole = _mm_cvtepi32_ps(_mm_cvttps_epi32(shifted));
+        if (take) {
+            const __m128 marked = _mm_cmpgt_ps(_mm_sub_ps(source, whole), _mm_set1_ps(0.125f));
+            const int mask = _mm_movemask_ps(marked);
+            if (mask & 1) uv[0] -= 1.f;
+            if (mask & 2) uv[1] -= 1.f;
+            whole = _mm_add_ps(whole, _mm_and_ps(marked, _mm_setr_ps(-1.f, -1.f, 1.f, 1.f)));
+        }
+        _mm_storeu_ps(bounds, whole);
+        return;
+    }
+#endif
     for (int i = 0; i < 4; ++i) {
         const float whole = floorf(bounds[i] + 0.5f);
         const int marked = take && bounds[i] - whole > 0.125f;

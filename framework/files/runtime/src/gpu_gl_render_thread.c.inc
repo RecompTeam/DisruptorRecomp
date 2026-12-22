@@ -168,7 +168,10 @@ static uint16_t rth_prim_flags(void) {
         if (every < 0) every = getenv("PSX_RTH_PRIMSYNC") ? atoi(getenv("PSX_RTH_PRIMSYNC")) : 0;
         if (every > 0 && ++n % every == 0) s_rth_primsync_due = 1;
     }
+#ifndef PSX_NO_DEBUG_TOOLS
+    /* Only the debug server can select bd_prim_gate's legacy tag heuristic. */
     if (psx_ws_prim_is_tagged()) flags |= RTHF_TAGGED;
+#endif
     flags |= (uint16_t)((psx_ws_prim_in_backdrop() & 3) << RTHF_BD_SHIFT);
     if (gpu_ws_drawing_flat()) flags |= RTHF_FLAT;
     if (gpu_sky_fogged()) flags |= RTHF_SKY;

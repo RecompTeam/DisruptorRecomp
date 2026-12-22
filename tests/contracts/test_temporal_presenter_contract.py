@@ -317,7 +317,16 @@ require(
     "s_temp_restore_tag_seen=0; temporal_underlay(alpha,0);" in present
     and "can_tag=v[19]>1.5f && v[19]<=5.5f && v[23]>-0.9999f && v[23]<0.9999f;" in temporal
     and "if(can_tag){camera_draw_arrays(indexed,GL_TRIANGLES,first,count);s_temp_restore_tag_seen=1;}" in temporal
-    and "if(s_temp_restore_tag_seen)camera_draw_arrays(indexed,GL_TRIANGLES,first,count);" in temporal,
+    and "if (s_temp_restore_tag_seen) {" in temporal
+    and "const int fast=s_temp_restore_prog && temporal_compact_depth();" in temporal
+    and temporal.index("if (s_temp_restore_tag_seen) {")
+    < temporal.index("p_glUseProgram(s_temp_restore_prog);")
+    < temporal.index("p_glUniform4f(s_temp_restore_uniforms.options,0,0,s->tint,-1.0f);")
+    < temporal.index(
+        "camera_draw_arrays(indexed,GL_TRIANGLES,first,count);", temporal.index("p_glUseProgram(s_temp_restore_prog);")
+    )
+    < temporal.index("if (fast) p_glUseProgram(s_temp_tex_prog);")
+    < temporal.index("} else if(s_interp_diag)++s_temp_restore_depth_skipped;"),
     "a clipped tag draw cannot set the restore stencil or make the depth draw useful before any valid tag",
 )
 require(

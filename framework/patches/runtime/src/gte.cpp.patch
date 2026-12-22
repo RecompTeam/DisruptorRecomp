@@ -1,8 +1,8 @@
 diff --git a/runtime/src/gte.cpp b/runtime/src/gte.cpp
-index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9ca162724 100644
+index 06a0b31c3bced061c5862228b266b2f216e2516b..90b5349115bed656117ff0676e6eded968239f61 100644
 --- a/runtime/src/gte.cpp
 +++ b/runtime/src/gte.cpp
-@@ -7,6 +7,9 @@
+@@ -7,9 +7,13 @@
  #include "hle_gte.h"
  #include "nd_intro_ot.h"
  #include "pgxp.h"
@@ -12,7 +12,11 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
  #include "gte_nclip_stats.h"
  #include "render_pass_projection.h"
  #include <algorithm>
-@@ -257,6 +260,144 @@
++#include <bit>
+ #include <cstdlib>
+ #include <cstdio>
+ #include <cstring>
+@@ -257,6 +261,144 @@
  static int s_speculative_timeline_invalidated = 0;
  
  static void gte_nclip_precision_invalidate();
@@ -157,7 +161,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
  static void gte_geom_generation_advance(void) {
      gte_nclip_precision_invalidate();
      if (++s_geom_generation == 0) {
-@@ -267,6 +408,11 @@
+@@ -267,6 +409,11 @@
  }
  
  extern "C" void gte_precision_timeline_invalidate(void) {
@@ -169,7 +173,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
      /* Raw machine-state restore is authoritative even if host polling reached
       * it during a speculative validation pass. Defer the generation advance
       * until the outer transaction ends so old provenance cannot be restored.
-@@ -276,12 +422,17 @@
+@@ -276,12 +423,17 @@
          s_speculative_timeline_invalidated = 1;
          return;
      }
@@ -188,7 +192,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
      /* The speculative pass runs real GTE commands and hooks on state that is
       * rolled back afterwards: suppress all shadow recording so the shadows
       * still describe the restored timeline when the bracket closes. */
-@@ -293,38 +444,778 @@
+@@ -293,38 +445,778 @@
      pgxp_suppress_end();
      if (--s_speculative_depth == 0) {
          if (s_speculative_timeline_invalidated) {
@@ -984,7 +988,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
  
  /* Exact slot for a packed SXY pair, or -1 if it is outside the representable
   * screen range. No hashing: distinct positions never share a slot. */
-@@ -373,43 +1264,18 @@
+@@ -373,43 +1265,18 @@
      return s_geom_hits;
  }
  
@@ -1035,7 +1039,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
  }
  
  /* Frame generation's vertex sources ([video] frame_generation,
-@@ -636,9 +1502,63 @@
+@@ -636,9 +1503,63 @@
  // un-squashed while suppress is active; nearer props keep the squash. Threshold
  // tuned live via the ws_far_threshold TCP cmd; SZ stats below characterize the
  // driver's depth range so the split is set from data, not a guess.
@@ -1101,7 +1105,19 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
  extern "C" void gte_ws_set_far_threshold(int t) { s_ws_far_threshold = t; }
  extern "C" int  gte_ws_get_far_threshold(void) { return (int)s_ws_far_threshold; }
  /* SZ stats observed while suppress is active (one frame window, reset on read). */
-@@ -1172,13 +2092,13 @@
+@@ -1163,7 +2084,8 @@
+     gte->push_sz(static_cast<int32_t>(mac3 >> 12));
+-
++
+     // Step 3: Perspective division
+-    int32_t h_div_sz = gte_divide(gte_h_scaled(gte), gte->SZ[3], gte->FLAG);
++    const int32_t scaled_h = gte_h_scaled(gte);
++    int32_t h_div_sz = gte_divide(scaled_h, gte->SZ[3], gte->FLAG);
+-
++
+     // Step 4: Project to screen coordinates. Squash X only when configured AND
+     // this frame is being stretched — never on a 4:3-presented frame (FMV /
+@@ -1172,13 +2094,13 @@
      /* Horizontal factor applied to xterm below, for the exact-projection
       * shadow (pgxp_project_precise) to apply the same one. */
      int64_t x_num = 1, x_den = 1;
@@ -1117,7 +1133,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
          /* Depth-gated: un-squash only FAR geometry (the backdrop); keep near
           * props squashed so they stay aligned. Record SZ stats for tuning. */
          int32_t sz = gte->SZ[3];
-@@ -1187,7 +2107,7 @@
+@@ -1187,7 +2109,7 @@
              if (sz > s_ws_sz_max) s_ws_sz_max = sz;
              s_ws_sz_n++;
          }
@@ -1126,7 +1142,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
              do_squash = false;
              if (!s_gte_replay_sandbox) s_ws_sz_far++;
          }
-@@ -1214,6 +2134,7 @@
+@@ -1214,6 +2136,7 @@
          }
      }
      dome_probe_note(gte->SZ[3]);   /* locate the dome draw fn (far-vertex tally) */
@@ -1134,7 +1150,25 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
      if (!s_gte_replay_sandbox) {   /* projection of the latest 3D draw, for post effects (u_proj) */
          s_postfx_projection.publish(gte->H,gte->OFX,gte->OFY);
      }
-@@ -1260,6 +2181,63 @@
+@@ -1238,7 +2161,7 @@
+         sy16 = (int64_t)gte->OFY + s_render_pose.cy_delta_q16 +
+                (int64_t)gte->IR2 * s_render_pose.fy_q16 / gte->SZ[3];
+         if (s_render_pose.projection_h_ref) {
+-            const int64_t h = gte_h_scaled(gte), ref = s_render_pose.projection_h_ref;
++            const int64_t h = scaled_h, ref = s_render_pose.projection_h_ref;
+             sx16 = (int64_t)gte->OFX + s_render_pose.cx_delta_q16 +
+                    ((int64_t)gte->IR1 * s_render_pose.fx_q16 / gte->SZ[3]) * h / ref;
+             sy16 = (int64_t)gte->OFY + s_render_pose.cy_delta_q16 +
+@@ -1247,7 +2170,7 @@
+     }
+     if (render_projective && mac3 >= 4096 && shift == 12 && !lm) {
+         const double scale = s_render_pose.projection_h_ref ?
+-            (double)gte_h_scaled(gte) / s_render_pose.projection_h_ref : 1.0;
++            (double)scaled_h / s_render_pose.projection_h_ref : 1.0;
+         sx16 = (int64_t)gte->OFX + s_render_pose.cx_delta_q16 +
+             (int64_t)std::llround((double)mac1*s_render_pose.fx_q16/mac3*scale);
+         sy16 = (int64_t)gte->OFY + s_render_pose.cy_delta_q16 +
+@@ -1260,6 +2183,63 @@
      int64_t sx = sx16 >> 16;
      int64_t sy = sy16 >> 16;
      gte->push_sxy(sx, sy);
@@ -1151,7 +1185,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
 +        s_precise_sxy[2].view_z = gte->MAC3;
 +        s_precise_sxy[2].centre_x16 = gte->OFX;
 +        s_precise_sxy[2].centre_y16 = gte->OFY;
-+        s_precise_sxy[2].focal = gte_h_scaled(gte);
++        s_precise_sxy[2].focal = scaled_h;
 +        s_precise_sxy[2].squash_num = do_squash ? s_ws_xnum : 1;
 +        s_precise_sxy[2].squash_den = do_squash ? s_ws_xden : 1;
 +        s_precise_sxy[2].viewed = do_squash || xterm == (int64_t)gte->IR1 * h_div_sz;
@@ -1165,10 +1199,10 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
 +            static_cast<int16_t>(gte->SXY[2] & 0xFFFF) != sx ||
 +            static_cast<int16_t>((uint32_t)gte->SXY[2] >> 16) != sy;
 +        /* The GTE's divide stops at twice the focal length and its screen at 1023: an exact divide does not. */
-+        const bool stopped = s_precise_sxy[2].saturated || (uint32_t)gte->SZ[3] * 2 <= (uint32_t)gte_h_scaled(gte);
++        const bool stopped = s_precise_sxy[2].saturated || (uint32_t)gte->SZ[3] * 2 <= (uint32_t)scaled_h;
 +        s_precise_sxy[2].unbounded = 0;
 +        if (stopped && gte->SZ[3] != 0 && (do_squash || xterm == (int64_t)gte->IR1 * h_div_sz)) {
-+            const int64_t exact = ((int64_t)gte_h_scaled(gte) << 16) / gte->SZ[3];
++            const int64_t exact = ((int64_t)scaled_h << 16) / gte->SZ[3];
 +            int64_t exact_x = (int64_t)gte->IR1 * exact;
 +            if (do_squash) exact_x = exact_x * s_ws_xnum / s_ws_xden;
 +            int64_t exact_y = (int64_t)gte->IR2 * exact;
@@ -1186,28 +1220,202 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
 +                s_precise_sxy[2].exact_x16 = (int32_t)(gte->OFX + exact_x);
 +                s_precise_sxy[2].exact_y16 = (int32_t)(gte->OFY + exact_y);
 +                /* Brought nearer, or with a depth cut into SZ3, the place is not the camera's own depth's. */
-+                s_precise_sxy[2].unbounded = nearer >= 1.0 && gte_h_scaled(gte) != 0 && gte->MAC3 > 0 && gte->MAC3 <= 0xFFFF ? 2 : 1;
++                s_precise_sxy[2].unbounded = nearer >= 1.0 && scaled_h != 0 && gte->MAC3 > 0 && gte->MAC3 <= 0xFFFF ? 2 : 1;
 +            }
 +        }
 +        /* Perspective textures need the original camera depth, not SZ3's clamp, and reject the near divide-overflow region. */
 +        s_precise_sxy[2].perspective_valid =
-+            gte_h_scaled(gte) != 0 && gte->MAC3 > 0 && gte->MAC3 <= 0xFFFF &&
-+            (uint32_t)gte->SZ[3] * 2u > (uint32_t)gte_h_scaled(gte);
++            scaled_h != 0 && gte->MAC3 > 0 && gte->MAC3 <= 0xFFFF &&
++            (uint32_t)gte->SZ[3] * 2u > (uint32_t)scaled_h;
 +        s_precise_sxy[3] = s_precise_sxy[2];
 +    }
      gpu_ws_note_gte_sxy((int16_t)(gte->SXY[2] & 0xFFFF),
                          (int16_t)((uint32_t)gte->SXY[2] >> 16));
      if (!s_gte_replay_sandbox) {
-@@ -2446,6 +3424,8 @@
+@@ -1280,7 +2260,7 @@
+         if (!proj_override && pgxp_preserve_projection() && pgxp_active()) {
+             int32_t ex16, ey16;
+             const int precise = pgxp_project_precise(mac1, mac2, mac3, shift,
+-                                     gte->IR1, gte->IR2, gte->SZ[3], gte_h_scaled(gte),
++                                     gte->IR1, gte->IR2, gte->SZ[3], scaled_h,
+                                      gte->OFX, gte->OFY, x_num, x_den, &ex16, &ey16);
+             if (precise == 2 || (precise == 1 &&
+                 pgxp_ppp_accept(ex16, ey16, (uint32_t)gte->SXY[2]))) {
+@@ -1293,7 +2273,7 @@
+         if (unclamped_projection) pgxp_gte_mark_unclamped((uint32_t)(mac3 >> 12));
+         if (!proj_override && pgxp_projection_tracking() && shift == 12 && !lm) {
+             const double z = (double)(mac3 >> 12);
+-            const double h_proj = (double)gte_h_scaled(gte);
++            const double h_proj = (double)scaled_h;
+             double hx = (double)gte->MAC1 * h_proj;
+             if (do_squash) hx = hx * s_ws_xnum / s_ws_xden;
+             else if (s_ws_dome_on && s_ws_dome_num != s_ws_dome_den &&
+@@ -1316,7 +2296,7 @@
+         const double camera[3] = {mac1/4096.0, mac2/4096.0, mac3/4096.0};
+         const double z = camera[2];
+         const double scale = s_render_pose.projection_h_ref ?
+-            (double)gte_h_scaled(gte) / s_render_pose.projection_h_ref : 1.0;
++            (double)scaled_h / s_render_pose.projection_h_ref : 1.0;
+         const double fx = s_render_pose.fx_q16 / 65536.0 * scale;
+         const double fy = s_render_pose.fy_q16 / 65536.0 * scale;
+         const double cx = (gte->OFX + (double)s_render_pose.cx_delta_q16) / 65536.0;
+@@ -2266,7 +3246,7 @@
+ /* Exact full marshaling for GTE commands. Keep this explicit: GTEState has
+  * mixed-width fields and padding, while CPUState exposes architectural 32-bit
+  * register words. Whole-struct copies would be layout/endian dependent. */
+-static void gte_import_cpu_state(PSXRecomp::GTE::GTEState* gte,
++static void gte_import_projection(PSXRecomp::GTE::GTEState* gte,
+                                  const CPUState* cpu) {
+     const uint32_t* d = cpu->gte_data;
+     const uint32_t* c = cpu->gte_ctrl;
+@@ -2280,27 +3260,11 @@
+     gte->V2[0] = gte_unpack_s16(d[4]);
+     gte->V2[1] = gte_unpack_s16(d[4] >> 16);
+     gte->V2[2] = gte_unpack_s16(d[5]);
+-    gte->RGBC = d[6];
+-    gte->OTZ = static_cast<uint16_t>(d[7]);
+-    gte->IR0 = gte_unpack_s16(d[8]);
+-    gte->IR1 = gte_unpack_s16(d[9]);
+-    gte->IR2 = gte_unpack_s16(d[10]);
+-    gte->IR3 = gte_unpack_s16(d[11]);
+     gte->SXY[0] = static_cast<int32_t>(d[12]);
+     gte->SXY[1] = static_cast<int32_t>(d[13]);
+     gte->SXY[2] = static_cast<int32_t>(d[14]);
+     gte->SXY[3] = static_cast<int32_t>(d[14]);
+     for (int i = 0; i < 4; ++i) gte->SZ[i] = static_cast<uint16_t>(d[16 + i]);
+-    for (int i = 0; i < 3; ++i) gte->RGB[i] = d[20 + i];
+-    gte->RES1 = d[23];
+-    gte->MAC0 = static_cast<int32_t>(d[24]);
+-    gte->MAC1 = static_cast<int32_t>(d[25]);
+-    gte->MAC2 = static_cast<int32_t>(d[26]);
+-    gte->MAC3 = static_cast<int32_t>(d[27]);
+-    /* Skip IRGB (28): importing it would quantize and overwrite IR1..3. */
+-    gte->LZCS = static_cast<int32_t>(d[30]);
+-    gte->LZCR = static_cast<int32_t>(gte_cpu_lzcr(d[30]));
+-
+     gte->RT[0][0] = gte_unpack_s16(c[0]);
+     gte->RT[0][1] = gte_unpack_s16(c[0] >> 16);
+     gte->RT[0][2] = gte_unpack_s16(c[1]);
+@@ -2312,6 +3276,37 @@
+     gte->RT[2][2] = gte_unpack_s16(c[4]);
+     for (int i = 0; i < 3; ++i) gte->TR[i] = static_cast<int32_t>(c[5 + i]);
+-
++
++    gte->OFX = static_cast<int32_t>(c[24]);
++    gte->OFY = static_cast<int32_t>(c[25]);
++    gte->H = static_cast<uint16_t>(c[26]);
++    gte->DQA = gte_unpack_s16(c[27]);
++    gte->DQB = static_cast<int32_t>(c[28]);
++    gte->ZSF3 = gte_unpack_s16(c[29]);
++    gte->ZSF4 = gte_unpack_s16(c[30]);
++}
++
++static void gte_import_cpu_state(PSXRecomp::GTE::GTEState* gte,
++                                 const CPUState* cpu) {
++    const uint32_t* d = cpu->gte_data;
++    const uint32_t* c = cpu->gte_ctrl;
++
++    gte_import_projection(gte, cpu);
++    gte->RGBC = d[6];
++    gte->OTZ = static_cast<uint16_t>(d[7]);
++    gte->IR0 = gte_unpack_s16(d[8]);
++    gte->IR1 = gte_unpack_s16(d[9]);
++    gte->IR2 = gte_unpack_s16(d[10]);
++    gte->IR3 = gte_unpack_s16(d[11]);
++    for (int i = 0; i < 3; ++i) gte->RGB[i] = d[20 + i];
++    gte->RES1 = d[23];
++    gte->MAC0 = static_cast<int32_t>(d[24]);
++    gte->MAC1 = static_cast<int32_t>(d[25]);
++    gte->MAC2 = static_cast<int32_t>(d[26]);
++    gte->MAC3 = static_cast<int32_t>(d[27]);
++    /* Skip IRGB (28): importing it would quantize and overwrite IR1..3. */
++    gte->LZCS = static_cast<int32_t>(d[30]);
++    gte->LZCR = static_cast<int32_t>(gte_cpu_lzcr(d[30]));
++
+     gte->L[0][0] = gte_unpack_s16(c[8]);
+     gte->L[0][1] = gte_unpack_s16(c[8] >> 16);
+     gte->L[0][2] = gte_unpack_s16(c[9]);
+@@ -2333,13 +3328,6 @@
+     gte->LC[2][1] = gte_unpack_s16(c[19] >> 16);
+     gte->LC[2][2] = gte_unpack_s16(c[20]);
+     for (int i = 0; i < 3; ++i) gte->FC[i] = static_cast<int32_t>(c[21 + i]);
+-    gte->OFX = static_cast<int32_t>(c[24]);
+-    gte->OFY = static_cast<int32_t>(c[25]);
+-    gte->H = static_cast<uint16_t>(c[26]);
+-    gte->DQA = gte_unpack_s16(c[27]);
+-    gte->DQB = static_cast<int32_t>(c[28]);
+-    gte->ZSF3 = gte_unpack_s16(c[29]);
+-    gte->ZSF4 = gte_unpack_s16(c[30]);
+     gte->FLAG = c[31] & 0x7FFFF000u;
+ }
+-
++
+@@ -2353,19 +3341,7 @@
+     return (b << 10) | (g << 5) | r;
+ }
+-
++
+-static void gte_export_cpu_state(CPUState* cpu,
+-                                 const PSXRecomp::GTE::GTEState* gte) {
+-    uint32_t* d = cpu->gte_data;
+-    uint32_t* c = cpu->gte_ctrl;
+-
+-    d[0] = gte_pack_s16_pair(gte->V0[0], gte->V0[1]);
+-    d[1] = static_cast<uint32_t>(static_cast<int32_t>(gte->V0[2]));
+-    d[2] = gte_pack_s16_pair(gte->V1[0], gte->V1[1]);
+-    d[3] = static_cast<uint32_t>(static_cast<int32_t>(gte->V1[2]));
+-    d[4] = gte_pack_s16_pair(gte->V2[0], gte->V2[1]);
+-    d[5] = static_cast<uint32_t>(static_cast<int32_t>(gte->V2[2]));
+-    d[6] = gte->RGBC;
+-    d[7] = gte->OTZ;
++static inline void gte_projected_words(uint32_t* d, const PSXRecomp::GTE::GTEState* gte) {
+     d[8] = static_cast<uint32_t>(static_cast<int32_t>(gte->IR0));
+     d[9] = static_cast<uint32_t>(static_cast<int32_t>(gte->IR1));
+     d[10] = static_cast<uint32_t>(static_cast<int32_t>(gte->IR2));
+@@ -2375,13 +3351,29 @@
+     d[14] = static_cast<uint32_t>(gte->SXY[2]);
+     d[15] = static_cast<uint32_t>(gte->SXY[3]);
+     for (int i = 0; i < 4; ++i) d[16 + i] = gte->SZ[i];
+-    for (int i = 0; i < 3; ++i) d[20 + i] = gte->RGB[i];
+-    d[23] = gte->RES1;
+     d[24] = static_cast<uint32_t>(gte->MAC0);
+     d[25] = static_cast<uint32_t>(gte->MAC1);
+     d[26] = static_cast<uint32_t>(gte->MAC2);
+     d[27] = static_cast<uint32_t>(gte->MAC3);
+     d[28] = d[29] = gte_state_pack_irgb(gte);
++}
++
++static void gte_export_cpu_state(CPUState* cpu,
++                                 const PSXRecomp::GTE::GTEState* gte) {
++    uint32_t* d = cpu->gte_data;
++    uint32_t* c = cpu->gte_ctrl;
++
++    d[0] = gte_pack_s16_pair(gte->V0[0], gte->V0[1]);
++    d[1] = static_cast<uint32_t>(static_cast<int32_t>(gte->V0[2]));
++    d[2] = gte_pack_s16_pair(gte->V1[0], gte->V1[1]);
++    d[3] = static_cast<uint32_t>(static_cast<int32_t>(gte->V1[2]));
++    d[4] = gte_pack_s16_pair(gte->V2[0], gte->V2[1]);
++    d[5] = static_cast<uint32_t>(static_cast<int32_t>(gte->V2[2]));
++    d[6] = gte->RGBC;
++    d[7] = gte->OTZ;
++    gte_projected_words(d, gte);
++    for (int i = 0; i < 3; ++i) d[20 + i] = gte->RGB[i];
++    d[23] = gte->RES1;
+     d[30] = static_cast<uint32_t>(gte->LZCS);
+     d[31] = static_cast<uint32_t>(gte->LZCR);
+-
++
+@@ -2446,6 +3438,9 @@
      }
  }
  
 +static void gte_cpu_canonicalize_backing(CPUState* cpu);
++static void gte_normalize_projection_inputs(CPUState* cpu);
 +
  static void gte_execute_impl(CPUState* cpu, uint32_t cmd, bool charge_latency) {
      using namespace PSXRecomp::GTE;
      uint32_t original_transform[8];
-@@ -2459,9 +3439,16 @@
+@@ -2459,9 +3454,19 @@
  #endif
  
      GTEState gte;
@@ -1215,6 +1423,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
 -
 -    uint8_t func = cmd & 0x3F;
 +    const uint8_t func = cmd & 0x3F;
++    const bool projects = func == 0x01 || func == 0x30;
 +    const bool depth_command = func == 0x06 || func == 0x2D || func == 0x2E;
 +    if (depth_command) {
 +        for (int i = 0; i < 4; ++i) gte.SZ[i] = static_cast<uint16_t>(cpu->gte_data[16 + i]);
@@ -1222,12 +1431,14 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
 +        gte.H = static_cast<uint16_t>(cpu->gte_ctrl[26]);
 +        gte.ZSF3 = gte_unpack_s16(cpu->gte_ctrl[29]);
 +        gte.ZSF4 = gte_unpack_s16(cpu->gte_ctrl[30]);
++    } else if (projects) {
++        gte_import_projection(&gte, cpu);
 +    } else gte_import_cpu_state(&gte, cpu);
 +
      /* GTE-activity gameplay detector ([widescreen] gte_game_mode): note every
       * perspective projection so gpu.c can stamp real 3D frames as gameplay
       * (no-op unless the game opts in — early-out on the config flag). */
-@@ -2488,7 +3475,12 @@
+@@ -2488,7 +3493,16 @@
      if (func == 0x11) gte_intpl_record(&gte, intpl_pre_ir, intpl_pre_fc);
  #endif
  
@@ -1237,11 +1448,71 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
 +        cpu->gte_data[24] = static_cast<uint32_t>(gte.MAC0);
 +        if (func != 0x06) cpu->gte_data[7] = gte.OTZ;
 +        cpu->gte_ctrl[31] = gte.FLAG;
++    } else if (projects) {
++        gte_normalize_projection_inputs(cpu);
++        gte_projected_words(cpu->gte_data, &gte);
++        cpu->gte_ctrl[31] = gte.FLAG;
 +    } else gte_export_cpu_state(cpu, &gte);
      if (intermediate) std::memcpy(cpu->gte_ctrl, original_transform, sizeof original_transform);
  
  #ifndef PSX_NO_DEBUG_TOOLS
-@@ -2806,7 +3798,7 @@
+@@ -2630,6 +3644,9 @@
+-
++
+ static uint32_t gte_cpu_lzcr(uint32_t value) {
+     uint32_t bits = (value & 0x80000000u) ? ~value : value;
++#ifdef __cpp_lib_bitops
++    return std::countl_zero(bits);
++#else
+     if (bits == 0) return 32;
+     uint32_t count = 0;
+     while ((bits & 0x80000000u) == 0) {
+@@ -2637,6 +3654,7 @@
+         ++count;
+     }
+     return count;
++#endif
+ }
+-
++
+ static uint32_t gte_cpu_irgb_component(uint32_t value) {
+@@ -2661,20 +3679,24 @@
+ /* Normalize only the guest-visible backing words. This deliberately does not
+  * invalidate host precision caches: it is also the compatibility boundary for
+  * committed AOT C emitted before all masked/aliased writes used helpers. */
++static inline void gte_normalize_projection_inputs(CPUState* cpu) {
++    // Direct AOT writes can leave high bits and LZCR stale even in registers RTPS/RTPT do not replace.
++    static const uint8_t ctrl_s16[] = {4, 12, 20, 26, 27, 29, 30};
++    for (int reg = 1; reg < 6; reg += 2)
++        cpu->gte_data[reg] = gte_sign_extend_16(cpu->gte_data[reg]);
++    cpu->gte_data[7] &= 0xFFFFu;
++    cpu->gte_data[31] = gte_cpu_lzcr(cpu->gte_data[30]);
++    for (uint8_t reg : ctrl_s16)
++        cpu->gte_ctrl[reg] = gte_sign_extend_16(cpu->gte_ctrl[reg]);
++}
++
+ static void gte_cpu_canonicalize_backing(CPUState* cpu) {
+-    static const uint8_t data_u16[] = {7, 16, 17, 18, 19};
+-    static const uint8_t data_s16[] = {1, 3, 5, 8, 9, 10, 11};
+-    static const uint8_t ctrl_s16[] = {4, 12, 20, 26, 27, 29, 30};
+-
+-    for (uint8_t reg : data_u16) cpu->gte_data[reg] &= 0xFFFFu;
+-    for (uint8_t reg : data_s16)
++    gte_normalize_projection_inputs(cpu);
++    for (int reg = 16; reg < 20; ++reg) cpu->gte_data[reg] &= 0xFFFFu;
++    for (int reg = 8; reg < 12; ++reg)
+         cpu->gte_data[reg] = gte_sign_extend_16(cpu->gte_data[reg]);
+     cpu->gte_data[15] = cpu->gte_data[14];
+     cpu->gte_data[28] = cpu->gte_data[29] = gte_cpu_pack_irgb(cpu);
+-    cpu->gte_data[31] = gte_cpu_lzcr(cpu->gte_data[30]);
+-
+-    for (uint8_t reg : ctrl_s16)
+-        cpu->gte_ctrl[reg] = gte_sign_extend_16(cpu->gte_ctrl[reg]);
+ }
+-
++
+ extern "C" uint32_t gte_read_data(CPUState* cpu, uint8_t reg) {
+@@ -2806,7 +3828,7 @@
   * these keep the historical test entry points working over it. */
  extern "C" void gte_test_set_precise_valid_mask(uint32_t mask) {
      for (uint32_t i = 0; i < 4; ++i)
@@ -1250,7 +1521,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
  }
  
  extern "C" uint32_t gte_test_get_precise_valid_mask(void) {
-@@ -2821,7 +3813,7 @@
+@@ -2821,7 +3843,7 @@
  
  extern "C" void gte_test_set_timeline_generations(uint32_t precision,
                                                      uint32_t geometry) {
@@ -1259,7 +1530,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
      PSXRecomp::GTE::s_geom_generation = geometry;
  }
  
-@@ -2838,7 +3830,17 @@
+@@ -2838,7 +3860,17 @@
                                                      int32_t x16,
                                                      int32_t y16,
                                                      uint16_t z) {
@@ -1278,7 +1549,7 @@ index 06a0b31c3bced061c5862228b266b2f216e2516b..32135b51b330ce9195f633f6aff5ede9
  }
  
  extern "C" void gte_test_get_precise_projection(uint32_t index,
-@@ -2847,7 +3849,37 @@
+@@ -2847,7 +3879,37 @@
                                                    int32_t* y16,
                                                    uint16_t* z,
                                                    uint8_t* valid) {

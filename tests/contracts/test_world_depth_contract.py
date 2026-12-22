@@ -235,6 +235,13 @@ require(
 
 flush = between(renderer, "static void flush_tex_batch_now(void) {", "\n}\n")
 require(
+    "        if (semi >= 0) s_tb_has_semi = 1;\n" in renderer
+    and "if (s_visual_on && s_tb_world && !s_tb_held_back && !s_tb_has_semi && !night && !edge_dissolving())\n"
+    "            glDisable(GL_BLEND);\n        else dual_source_blend(0);"
+    in renderer,
+    "only opaque world batches without sprite, night or edge blending can skip dual source blending",
+)
+require(
     "static float s_sprite_hold_share = 0.2f;\nstatic int s_sprite_hold = 1;" in renderer
     and "    const int sprite = s_geometry_correction && s_sprite_depth > 0.0f && (visual_flags & 3) == 1;\n"
     in renderer
@@ -242,7 +249,7 @@ require(
     "        const int held = sprite && s_sprite_hold && !near_face;\n"
     "        if (s_tb_n > 0 && held != s_tb_held) flush_tex_batch();\n"
     in renderer
-    and "            s_tb_fillers = 0;\n            s_tb_held = held;\n" in renderer,
+    and "            s_tb_fillers = 0;\n            s_tb_has_semi = 0;\n            s_tb_held = held;\n" in renderer,
     "with the hold on a world sprite is a batch of its own, so what the game drew before it has its depth written first",
 )
 require(

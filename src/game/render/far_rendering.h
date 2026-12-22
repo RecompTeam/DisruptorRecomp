@@ -159,6 +159,7 @@ void disruptor_far_rendering_set_fog_exponent(int exponent);
 int disruptor_far_rendering_get_fog_exponent(void);
 /* Sprite blend or fogged passage visibility for a matching packet, or -1. */
 int disruptor_far_rendering_packet_fraction(uint32_t resolved_packet, uint32_t signature);
+int disruptor_far_rendering_command_fraction(uint32_t resolved_packet, const uint32_t* words, int count);
 /* Nonzero when the frame's fog shaped the fade of the list body in `packet`: `rows` from range `from` to `to` by that fog. */
 int disruptor_far_rendering_list_fade_rows(uint32_t packet, int32_t from, int32_t to, int32_t *rows);
 

@@ -2495,13 +2495,15 @@ extern "C" int disruptor_far_rendering_get_fog_exponent(void) {
     return g_fog_exponent;
 }
 
-extern "C" int disruptor_far_rendering_packet_fraction(uint32_t resolved_packet, uint32_t signature) {
+template <typename Signature>
+static int packet_fraction(uint32_t resolved_packet, Signature command_signature) {
     const uint32_t index = packet_filter_index(resolved_packet);
     if (!(g_packet_filter[index >> 6].load(std::memory_order_acquire) & (uint64_t{1} << (index & 63u)))) return -1;
     std::lock_guard<std::mutex> lock(g_mutex);
     const auto found = g_packet_fractions.find(resolved_packet);
     if (found == g_packet_fractions.end()) return -1;
     PacketFraction& share = found->second;
+    const uint32_t signature = command_signature();
     if (!share.drawn) {
         share.drawn = true;
         share.signature = signature;
@@ -2511,6 +2513,14 @@ extern "C" int disruptor_far_rendering_packet_fraction(uint32_t resolved_packet,
         return -1;
     }
     return share.fade;
+}
+
+extern "C" int disruptor_far_rendering_packet_fraction(uint32_t resolved_packet, uint32_t signature) {
+    return packet_fraction(resolved_packet, [signature] { return signature; });
+}
+
+extern "C" int disruptor_far_rendering_command_fraction(uint32_t resolved_packet, const uint32_t* words, int count) {
+    return packet_fraction(resolved_packet, [words, count] { return psx_gpu_command_signature(words, count); });
 }
 
 extern "C" int disruptor_far_rendering_list_fade_rows(uint32_t packet, int32_t from, int32_t to, int32_t *rows) {

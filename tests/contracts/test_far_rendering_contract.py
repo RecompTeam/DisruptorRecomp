@@ -406,11 +406,15 @@ require(
     "int gpu_current_packet_fade(void) {\n#ifdef PSX_HAS_GAME_HOST\n    if (gp0_cmd_source_addr == 0xFFFFFFFFu) return -1;\n"
     "    const uint32_t key = psx_mod_gpu_dma_resolve_address(gp0_cmd_source_addr - 4u);\n"
     "    const int words = gp0_words_needed < 16 ? gp0_words_needed : 16;\n"
-    "    const int fade = key ? psx_game_packet_fade(key, psx_gpu_command_signature(gp0_cmd_buf, words)) : -1;\n"
+    "    const int fade = key ? psx_game_packet_fade(key, gp0_cmd_buf, words) : -1;\n"
     in gpu
     and "static uint32_t gp0_cmd_buf[16];" in gpu
     and "if (fade >= PSX_PACKET_FOG_DETAIL_BASE && gl_renderer_tracks_static_fog())" in gpu
-    and "    return disruptor_far_rendering_packet_fraction(resolved_packet, signature);\n" in host
+    and "    return disruptor_far_rendering_command_fraction(resolved_packet, words, count);\n" in host
+    and "return packet_fraction(resolved_packet, [words, count] { return psx_gpu_command_signature(words, count); });"
+    in source
+    and source.index("if (found == g_packet_fractions.end()) return -1;")
+    < source.index("const uint32_t signature = command_signature();")
     and "packet_raw = 2 | (packet_fade << 2) | (s_took_supplemental ? RAW_SUPPLEMENTAL : 0);\n" in renderer
     and "vp[13] = (float)((rawtex ? 1 : 0) | packet_raw | sky_raw);" in renderer
     and '"  float sprite_fog = (v_raw & 2) != 0 ? float((v_raw >> 2) & 4095)/256.0 : -1.0;\\n"' in renderer

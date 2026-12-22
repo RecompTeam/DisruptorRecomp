@@ -1,7 +1,7 @@
-diff --git a/runtime\src\gpu.c b/runtime\src\gpu.c
-index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..d46d8d6abf20880f32374a40b90553dc91348787 100644
---- a/runtime\src\gpu.c
-+++ b/runtime\src\gpu.c
+diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
+index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..9afa1a774998efe02852f080a3bb54860d7dce9e 100644
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
 @@ -11,7 +11,12 @@
   */
  
@@ -581,7 +581,7 @@ index 2d3ef4a7441419138f44092a3a7cd507c44a03a6..d46d8d6abf20880f32374a40b90553dc
 +    if (gp0_cmd_source_addr == 0xFFFFFFFFu) return -1;
 +    const uint32_t key = psx_mod_gpu_dma_resolve_address(gp0_cmd_source_addr - 4u);
 +    const int words = gp0_words_needed < 16 ? gp0_words_needed : 16;
-+    const int fade = key ? psx_game_packet_fade(key, psx_gpu_command_signature(gp0_cmd_buf, words)) : -1;
++    const int fade = key ? psx_game_packet_fade(key, gp0_cmd_buf, words) : -1;
 +#ifndef PSX_DISABLE_FRAME_INTERPOLATION
 +    if (fade >= PSX_PACKET_FOG_DETAIL_BASE && gl_renderer_tracks_static_fog())
 +        gpu_static_fog_packet_origin(words);

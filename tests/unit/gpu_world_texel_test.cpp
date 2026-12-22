@@ -200,7 +200,28 @@ static void test_depth_coverage_proof() {
     expect(!psx_depth_coverage_test(&coverage,&direct),"a direct-color transparent word invalidates the proof");
 }
 
+static void check_coverage_bounds() {
+    for (int tag = 0; tag < 16; ++tag) {
+        for (int value : {0, 1, 127, 254, 255}) {
+            for (int take : {0, 1}) {
+                float uv[2] = {8.f, 9.f}, bounds[4];
+                for (int i = 0; i < 4; ++i) bounds[i] = value + ((tag >> i) & 1) * 0.25f;
+                psx_world_texel_settle(take, uv, bounds);
+                for (int i = 0; i < 4; ++i) {
+                    const int delta = take && ((tag >> i) & 1) ? (i < 2 ? -1 : 1) : 0;
+                    expect(bounds[i] == value + delta, "settle each marked texel independently");
+                    if (i < 2) expect(uv[i] == 8 + i + delta, "shift only the marked lower coordinate");
+                }
+            }
+        }
+    }
+    float uv[2] = {1.f, 2.f}, bounds[4] = {-1.f, 0.25f, 256.f, 255.f};
+    psx_world_texel_settle(1, uv, bounds);
+    expect(bounds[0] == -1.f && bounds[1] == -1.f && bounds[2] == 256.f && uv[1] == 1.f, "retain out-of-page bounds");
+}
+
 int main() {
+    check_coverage_bounds();
     test_depth_coverage_proof();
     const int left = psx_fortress_pool_shift(8, 31, 0, -5120, 0);
     const int right = psx_fortress_pool_shift(4, 0, 0, -5120, 0);

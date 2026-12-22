@@ -63,21 +63,19 @@ triangle = between(renderer, "static void gpu_textured_triangle(const int *xs, c
 require(
     "    int plain_lim[4], marked_lim = 0;\n" in triangle
     and triangle.index("int plain_lim[4], marked_lim = 0;") < triangle.index("if (!lim) {")
-    and "        psx_uv_tri_limits(xs, ys, mu, mv, lim_buf);\n"
-    "        psx_uv_tri_mirror_offset(xs, ys, mu, mv);\n"
-    "        if (visual_flags) {\n"
-    "            static const int nowhere[3] = {0, 0, 0};\n"
-    "            psx_uv_tri_limits(nowhere, nowhere, us, vs, plain_lim);  /* without an area a mapping runs neither way */\n"
-    "            marked_lim = 1;\n"
-    "        }\n"
-    "        us = mu; vs = mv;\n"
-    in triangle
+    and triangle.count("psx_uv_tri_dirs(xs, ys, us, vs, &du, &dv);") == 1
+    and "const long direction = axis ? dv : du;" in triangle
+    and triangle.index("psx_uv_axis_limits(lo, hi, direction, &lim_buf[axis], &lim_buf[axis+2]);")
+    < triangle.index("if (visual_flags) psx_uv_axis_limits(lo, hi, 0, &plain_lim[axis], &plain_lim[axis+2]);")
+    < triangle.index("if (direction < 0) { uv[0]++; uv[1]++; uv[2]++; }")
+    < triangle.index("marked_lim = visual_flags != 0;")
+    < triangle.index("us = mu; vs = mv;")
     and "            vp[14] = (float)lim[0];  vp[15] = (float)lim[1];        /* a_limits */\n"
     "            vp[16] = (float)lim[2];  vp[17] = (float)lim[3];\n"
     "            if (marked_lim) psx_world_texel_mark(lim, plain_lim, &vp[14]);\n"
     in triangle
     and renderer.count("psx_world_texel_mark(") == 1
-    and renderer.count("marked_lim = 1;") == 1,
+    and renderer.count("marked_lim = visual_flags != 0;") == 1,
     "only a polygon's triangle the mirror places itself is marked, from the game's own texture corners, and a rectangle "
     "keeps the rule as it came",
 )
