@@ -283,6 +283,34 @@ def with_install(body: str, platform: Platform) -> str:
     return body if platform.install in body else body.rstrip("\n") + "\n\n" + platform.install
 
 
+def finish_install(body: str, platform: Platform, *, draft: bool = True) -> str:
+    """Keep an existing footer on retries. Only drafts pick up a new local version."""
+    start, end = "<!-- disruptor-footer -->", "<!-- /disruptor-footer -->"
+    content, marker, block = body.partition(start)
+    footer = ""
+    if marker:
+        footer, closing, tail = block.partition(end)
+        if not closing or tail.strip() or start in footer or end in content:
+            raise SystemExit("Invalid release footer markers")
+        footer = footer.strip()
+    elif end in body:
+        raise SystemExit("Missing release footer start")
+    page = ROOT / "release" / "notes" / "footer.md"
+    if draft and page.is_file():
+        footer = page.read_text(encoding="utf-8").strip()
+    else:
+        installed = with_install(content, platform)
+        if not marker:
+            return installed
+        if installed != content:
+            installed = installed.rstrip("\n") + "\n\n"
+        return installed + marker + block
+    if not footer.startswith("---\n") or start in footer or end in footer:
+        raise SystemExit("Start release/notes/footer.md with a horizontal rule followed by the footer")
+    installed = with_install(content.rstrip("\n") + "\n", platform)
+    return installed.rstrip("\n") + f"\n\n{start}\n\n{footer}\n\n{end}\n"
+
+
 def create_command(version: str, repository: str, commit: str, body: Path, uploads: list[str]) -> list[str]:
     """The release Windows makes at `commit`: a draft, not a pre-release. GitHub tags the commit when it is published."""
     return [
@@ -1031,7 +1059,7 @@ def add_to_release(
     expected = verify_windows_draft(work, repository, version, commit, release["assets"]) | linux_digests
     if resume and not release["isDraft"]:
         raise SystemExit("Expected an unpublished draft")
-    body = with_install(release["body"].replace("\r\n", "\n"), platform)
+    body = finish_install(release["body"].replace("\r\n", "\n"), platform, draft=release["isDraft"])
     scores = None
     if release["isDraft"]:
         download_badges(body, version, expected, scores={})
@@ -1424,7 +1452,7 @@ def main() -> None:
                 if record["version"] != args.version or record["files"].get(name) != digest:
                     raise SystemExit(f"Unexpected version or SHA-256 for {name}")
                 digests[name] = digest
-        body = with_install(release_body(release_text(args.version)), PLATFORMS["linux"])
+        body = finish_install(release_body(release_text(args.version)), PLATFORMS["linux"])
         preview = destination / "preview.md"
         preview.write_text(download_badges(body, args.version, digests), encoding="utf-8", newline="\n")
         print(preview)

@@ -339,6 +339,24 @@ require(
 with tempfile.TemporaryDirectory() as folder:
     work = Path(folder)
     original = package_release.release_body("15 movies at 1920 × 1080\n")
+    footer = "---\n\n## Launchers\n\n<p>Launchers</p>\n"
+    page = work / "release" / "notes" / "footer.md"
+    page.parent.mkdir(parents=True)
+    with patch.object(package_release, "ROOT", work):
+        require(package_release.finish_install(both, linux) == both, "a release without a footer stays intact")
+        page.write_text("No separator", encoding="utf-8")
+        require(refused(lambda: package_release.finish_install(both, linux)), "a missing footer separator is refused")
+        page.write_text(footer, encoding="utf-8", newline="\r\n")
+        complete = package_release.finish_install(both, linux)
+        require(refused(lambda: package_release.finish_install(complete + "Notes", linux)), "preserve trailing notes")
+        require(
+            package_release.finish_install(complete, linux, draft=False) == complete, "a published footer stays intact"
+        )
+        edited = complete.replace("<!-- disruptor-footer -->\n", "<!-- disruptor-footer -->\n\n")
+        require(package_release.finish_install(edited, linux, draft=False) == edited, "keep manual footer spacing")
+        require(
+            package_release.finish_install(both, linux, draft=False) == both, "no footer is added after publication"
+        )
     reply = json.dumps(
         {"body": original, "targetCommitish": "abc123", "isDraft": True, "assets": []}, ensure_ascii=False
     ).encode("utf-8")
@@ -350,15 +368,33 @@ with tempfile.TemporaryDirectory() as folder:
         return subprocess.CompletedProcess(arguments, 0)
 
     with (
+        patch.object(package_release, "ROOT", work),
         patch.object(package_release.subprocess, "run", side_effect=release_command),
         patch.object(package_release, "verify_windows_draft", return_value={}),
         patch.object(package_release, "verify_draft_assets"),
         patch.object(package_release, "remote_tag_commit", return_value=None),
     ):
         package_release.add_to_release(work, "RecompTeam/DisruptorRecomp", newest, "abc123", linux, ["app"], {})
+        first = (work / "body.md").read_text(encoding="utf-8")
+        reply = json.dumps({"body": first, "targetCommitish": "abc123", "isDraft": True, "assets": []}).encode()
+        package_release.add_to_release(work, "RecompTeam/DisruptorRecomp", newest, "abc123", linux, ["app"], {})
+        require(
+            (work / "body.md").read_text(encoding="utf-8") == first, "retrying a draft preserves the complete footer"
+        )
+        updated = footer.replace("<p>Launchers</p>", "<p>Updated</p>")
+        page.write_text(updated, encoding="utf-8")
+        package_release.add_to_release(work, "RecompTeam/DisruptorRecomp", newest, "abc123", linux, ["app"], {})
+        latest = (work / "body.md").read_text(encoding="utf-8")
+        require(latest == first.replace(footer, updated), "retrying replaces only the managed footer")
+        page.unlink()
+        require(package_release.finish_install(edited, linux) == edited, "a missing local footer keeps manual spacing")
+        reply = json.dumps({"body": latest, "targetCommitish": "abc123", "isDraft": True, "assets": []}).encode()
+        package_release.add_to_release(work, "RecompTeam/DisruptorRecomp", newest, "abc123", linux, ["app"], {})
+    expected_body = package_release.with_install(original, linux) + "\n<!-- disruptor-footer -->\n\n" + updated
+    expected_body += "\n<!-- /disruptor-footer -->\n"
     require(
-        (work / "body.md").read_bytes() == package_release.with_install(original, linux).encode("utf-8"),
-        "adding the Linux files retains Unicode release text and writes single LF line endings",
+        (work / "body.md").read_bytes() == expected_body.encode("utf-8"),
+        "publishing preserves Unicode and LF and places the local footer after both sets of install instructions",
     )
     with (
         patch.object(package_release.subprocess, "run", wraps=release_command) as commands,
