@@ -1,6 +1,8 @@
-<h1 align="center">
+<p align="center">
   <img src="https://github.com/user-attachments/assets/5a8cff3b-6f77-48ba-bb59-caa70ec710b0" alt="Disruptor Recompiled" width="100%">
-</h1>
+</p>
+
+---
 
 <p align="center">
   A native PC recompilation of <strong>Disruptor</strong> (PlayStation, 1996)
@@ -60,7 +62,7 @@
 </p>
 
 <p align="center">
-  <a href="https://recomplauncher.com/game/disruptorrecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><source media="(prefers-color-scheme: light)" srcset="https://recomplauncher.com/assets/press/launcher/badge-dark.svg"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="40" alt="Get it on RecompLauncher"></picture></a>
+  <a href="https://recomplauncher.com/game/disruptorrecomp"><img src="docs/images/recomp-launcher.svg" height="40" alt="Get it on RecompLauncher"></a>
   <a href="https://github.com/RecompTeam/DisruptorRecomp"><img src="docs/images/star-project.svg" height="40" alt="Star us on GitHub"></a>
   <a href="https://quiverlauncher.com/apps/disruptor-disruptorrecomp"><img src="docs/images/quiver-launcher.svg" height="40" alt="Get it on Quiver Launcher"></a>
 </p>
