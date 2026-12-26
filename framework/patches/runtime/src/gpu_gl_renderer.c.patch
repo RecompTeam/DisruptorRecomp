@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8fd00f9a6 100644
+index 5665d9760569b1b0d565f2f1635865c6acd31e4c..1dd42828803ab906c943863b8c5b938cbbd85753 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -2,12 +2,9 @@
@@ -889,7 +889,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  #undef LOAD
      return ok;
  }
-@@ -402,357 +850,258 @@
+@@ -402,357 +850,275 @@
  static SDL_Window   *s_win = NULL;
  static SDL_GLContext s_ctx = NULL;
  static uint16_t     *s_vram = NULL;       /* CPU VRAM array (gpu.c's storage) */
@@ -1158,6 +1158,8 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +static float         s_ssao_radius = 100.0f, s_ssao_strength = 0.8f;
 +static float         s_ssao_tilt = 0.35f;  /* the sine of the angle under which a joint between two faces is no corner: 20 degrees */
 +static GLuint        s_ssao_prog = 0, s_ssao_mix_prog = 0;
++static GLuint        s_ssao_mask_prog;
++static GLint         s_ssao_uTapMask = -1;
 +static GLuint        s_rim_prog = 0;  /* see grown_rims_erase */
 +static GLint         s_rim_uDepth = -1, s_rim_uClear = -1, s_rim_uReach = -1, s_rim_uRows = -1;
 +static const char   *RIM_FS;
@@ -1166,18 +1168,24 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +static float         s_ssao_fade_from = 0.0f, s_ssao_fade_to = 0.0f;
 +static GLint         s_ssao_mix_uTex = -1, s_ssao_mix_uShade = -1, s_ssao_mix_uUvRect = -1, s_ssao_mix_uSpan = -1;
 +static GLint         s_ssao_mix_uDepth = -1, s_ssao_mix_uGrid = -1;
++/* DDGI and swap recovery also inspect these when the high-refresh presenter is compiled out. */
++static SDL_GLContext s_interp_ctx = NULL;
++static SDL_mutex    *s_interp_mutex = NULL;
++static GLsync        s_interp_draw_fence = NULL;
++static int           s_interp_enabled = 0;
++static int           s_ui_drawn = 0;  /* a present with UI prevents the next unchanged frame from retaining it */
 +#ifndef PSX_DISABLE_FRAME_INTERPOLATION
 +static GLuint        s_interp_prog = 0;
 +static GLuint        s_interp_glow_prog;
 +static GLint         s_interp_glow_ms, s_interp_glow_samples, s_interp_glow_origin;
-+static GLsync        s_interp_draw_fence = NULL;
  static GLint         s_interp_uPrev = -1, s_interp_uCurr = -1;
  static GLint         s_interp_uAlpha = -1, s_interp_uUvRect = -1;
 -static GLint         s_interp_uBlendMode = -1, s_interp_uGamma = -1;
 -static GLint         s_interp_uScanline = -1, s_interp_uScanStrength = -1;
 -static GLint         s_interp_uScanLines = -1, s_interp_uScanScale = -1;
+-static int           s_interp_enabled = 0, s_interp_valid = 0;
 +static GLint         s_interp_uBlendMode = -1;
- static int           s_interp_enabled = 0, s_interp_valid = 0;
++static int           s_interp_valid = 0;
 +static SDL_atomic_t  s_interp_mode_bits;
  static int           s_interp_suspended = 0;
 +static SDL_atomic_t s_queued_content_suspension, s_queued_ui_suspension;
@@ -1196,6 +1204,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static uint64_t      s_interp_captures = 0;
 +static uint64_t      s_interp_retry = 0;
 +static PsxLivePresentation s_interp_schedule;
++static uint64_t s_interp_first_optional;
++static GLsync s_interp_quarter_fence;
++static uint64_t s_interp_quarter_capture;
 +static uint64_t      s_interp_optional_ticks;
 +static uint64_t      s_interp_native_shown, s_interp_optional_shown;
 +static uint64_t      s_interp_direct_cycle, s_interp_pending_cycle;
@@ -1282,9 +1293,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -    s_pass_leaks++;
 -    return 1;
 -}
-+static SDL_GLContext s_interp_ctx = NULL;
 +static SDL_Thread   *s_interp_thread = NULL;
-+static SDL_mutex    *s_interp_mutex = NULL;
 +static SDL_cond     *s_interp_swap_cond = NULL;
 +static int           s_interp_swapping = 0;
 +static SDL_atomic_t  s_interp_thread_run;
@@ -1299,7 +1308,6 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +static int s_layer_scissor[4], s_layer_drawn_w, s_layer_drawn_h;
 +static uint64_t      s_layer_generation;
 +static uint64_t      s_layer_layout;
-+static int           s_ui_drawn = 0;  /* the last present drew host UI: the next is not skipped as unchanged, or the UI stays */
 +static void interp_reset_history_unlocked(void);
  static void interp_reset_history(void);
 -static void completed_image_cost_reset(void);
@@ -1307,18 +1315,23 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -static void interp_present_source_interval(void);
 -static void present_bezel(int ww, int wh, int lx, int ly, int lw, int lh);
 +static void interp_picture_release(int context_current);
-+static void interp_direct_presented(int ww, int wh);
++static void interp_direct_result(int ww, int wh, int accepted, uint64_t swapped);
 +static void interp_begin_direct_present(void);
 +static void interp_match_start(void);
 +static void interp_match_wait(void);
 +static void interp_match_stop(void);
-+static void native_clear_init(const char *vertex_shader);
++static void native_clear_init(const char *vertex_shader, const char *marked_fragment);
++static void native_materials_release(int context_current);
++static void native_choose_material(const float *vertices, int count, int semi, int world, int held, int supp);
++static int native_bind_color(int semi, GLint *mode, GLint *pass);
++static int native_sprite_depth(int semi, int count);
 +struct CameraIndexDraw;
-+static int native_bind_depth(int semi, int dx, int clear);
++static GLuint native_bind_depth(int semi, int dx, int clear);
 +static int native_depth_draw(int nverts, int semi, int dx, int clear,const struct CameraIndexDraw *indexed);
 +static int interp_thread_main(void *opaque);
 +static int interp_present(uint64_t freq, uint64_t period, uint64_t deadline, uint64_t *retry, uint64_t *paced_wait);
 +static void shown_capture(int kind, float alpha);
++static void shown_finish(int accepted, uint64_t swapped);
 +static void shown_drawn(GLuint fbo, int x, int y, int w, int h);
 +int gl_renderer_record_shown(const char *folder, int skip, int count, int width);
 +typedef struct TemporalBatch TemporalBatch;
@@ -1333,17 +1346,20 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +                          int textured, GLenum mode, int semi, int mask, int filter,
 +                          const int *twin, int gate, int direct);
 +#else
-+#define s_interp_enabled 0
++#define shown_capture(...) ((void)0)
++#define gl_renderer_record_shown(...) 0
 +#define interp_reset_history() ((void)0)
 +#define interp_begin_direct_present() ((void)0)
 +#define temporal_begin(...) ((void)0)
 +#define temporal_invalidate_surface(...) ((void)0)
 +#define temporal_draw(...) ((void)0)
 +#define native_clear_init(...) ((void)0)
++#define native_choose_material(...) ((void)0)
++#define native_bind_color(...) 0
++#define native_sprite_depth(...) 0
 +#define native_bind_depth(...) 0
 +#define native_depth_draw(...) 0
 +#define interp_capture(...) 0
-+#define interp_direct_presented(...) ((void)0)
 +#define interp_layer_update(...) ((void)0)
 +#endif
 +
@@ -1356,7 +1372,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +}
 +
 +static PsxRawChanges s_temporal_raw;
-+/* Exact ordinary world faces carry no ground data; the marked depth shader alone reads this hint. */
++/* Ordinary world faces with no ground data can carry a proof of opaque depth coverage. */
++static GLuint s_native_solid_prog;
++static enum { NATIVE_GENERAL, NATIVE_WORLD, NATIVE_SPRITE } s_native_material;
 +#define PSX_DEPTH_OPAQUE_MARK (-65536.0f)
 +static PsxDepthCoverage s_depth_coverage;
 +static int s_depth_coverage_enabled;
@@ -1472,7 +1490,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  /* copy_rect staging (hr-sized RGBA8). */
  static GLuint        s_scratch_tex = 0, s_scratch_fbo = 0;
  static int           s_scratch_w = 0, s_scratch_h = 0;
-@@ -760,67 +1109,60 @@
+@@ -760,67 +1126,60 @@
  /* Programs. */
  static GLuint s_geo_prog = 0, s_geo_vao = 0, s_geo_vbo = 0;
  static GLuint s_tex_prog = 0, s_tex_vao = 0, s_tex_vbo = 0;
@@ -1584,7 +1602,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static GLint s_tex_uXoff = -1, s_tex_uXhalf = -1;
  /* Native-wide 2D-backdrop x-stretch uniforms. The far 2D backdrop layer is a
   * ~4:3-width set of static prims scrolled by the draw offset; native-wide widens
-@@ -830,6 +1172,19 @@
+@@ -830,6 +1189,19 @@
   * prim each frame). 1.0 / 0.0 => no-op, so the canonical pass stays identical. */
  static GLint s_geo_uXscale = -1, s_geo_uXcenter = -1;
  static GLint s_tex_uXscale = -1, s_tex_uXcenter = -1;
@@ -1604,7 +1622,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  /* Runtime controls (ws_backdrop_stretch debug command). */
  int g_ws_bd_stretch_on   = 1;   /* feature on (gated by native-wide + per-prim gate) */
  int g_ws_bd_stretch_pct  = 0;   /* 0 = auto (g_wide_w/native_w); else pct/100 */
-@@ -860,20 +1215,14 @@
+@@ -860,20 +1232,14 @@
  static GLint s_uBlitSrcDiv = -1, s_uBlitSrcOff = -1;
  /* PACK program uniforms. */
  static GLint s_uPackHr = -1, s_uPackScale = -1;
@@ -1626,7 +1644,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  /* CPU writes not yet in the FBO — an EXACT rect list, NOT a single union.
   *
-@@ -907,6 +1256,7 @@
+@@ -907,6 +1273,7 @@
  }
  
  void gl_renderer_runtime_diag(uint64_t out[6]) {
@@ -1634,7 +1652,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      for (int i = 0; i < 6; i++) out[i] = s_rt_up_diag[i];
  }
  
-@@ -917,42 +1267,10 @@
+@@ -917,42 +1284,10 @@
  static int s_mod_r = 128, s_mod_g = 128, s_mod_b = 128, s_mod_raw = 0;
  static int s_mask_set = 0, s_mask_check = 0;
  static int s_tw_mask_x = 0, s_tw_mask_y = 0, s_tw_off_x = 0, s_tw_off_y = 0;
@@ -1681,7 +1699,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  /* Opaque textured draws carry the exact mask bit in FBO alpha. Keeping the
   * duplicate stencil copy current is deferred until mask checking is requested. */
  static int s_stencil_valid = 1;
-@@ -967,23 +1285,19 @@
+@@ -967,23 +1302,19 @@
  #define WIDE_MAX_SURF 4
  static GLuint s_wide_tex[WIDE_MAX_SURF];     /* color tex per surface (0 = free) */
  static GLuint s_wide_fbo[WIDE_MAX_SURF];     /* FBO per surface */
@@ -1712,7 +1730,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static int    g_wide_w        = 0;           /* wide width (native px); 0 = disabled */
  static int    g_wide_off      = 0;           /* centering OFFSET (native px) */
  static GLuint g_wide_cur      = 0;           /* active mirror FBO (0 = no mirror) */
-@@ -992,105 +1306,288 @@
+@@ -992,105 +1323,288 @@
   * gpu_geometry wide mirror is skipped and the flat path emits its own
   * full-wide-width pass instead (mirrors sw_draw_flat_rect). */
  static int    s_wide_suppress = 0;
@@ -2096,7 +2114,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* ---- dirty-rect helpers ------------------------------------------------- */
-@@ -1204,14 +1701,7 @@
+@@ -1204,14 +1718,7 @@
  
  /* 16x16 native-pixel tiles changed since their last on-screen present. This
   * lets a double-buffered 30 Hz game avoid swapping the unchanged front buffer
@@ -2112,7 +2130,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  #define PRES_TILE 16
  #define PRES_ROWS (VRAM_H / PRES_TILE)
  static uint64_t s_present_dirty[PRES_ROWS];
-@@ -1223,29 +1713,6 @@
+@@ -1223,29 +1730,6 @@
   * (and FPS) keep advancing — especially on a 2nd+ load of the same slot. */
  static int s_force_present_remaining = 0;
  
@@ -2142,7 +2160,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static void present_dirty_rect(int x0, int y0, int x1, int y1, int set) {
      if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
      if (x1 >= VRAM_W) x1 = VRAM_W - 1; if (y1 >= VRAM_H) y1 = VRAM_H - 1;
-@@ -1255,7 +1722,6 @@
+@@ -1255,7 +1739,6 @@
      for (int ty = y0 / PRES_TILE; ty <= y1 / PRES_TILE; ty++) {
          if (set) s_present_dirty[ty] |= mask; else s_present_dirty[ty] &= ~mask;
      }
@@ -2150,7 +2168,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  static int present_dirty_test(int x0, int y0, int x1, int y1) {
-@@ -1273,118 +1739,6 @@
+@@ -1273,118 +1756,6 @@
      if (s_force_present_remaining > 0)
          s_force_present_remaining--;
  }
@@ -2269,7 +2287,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  static void coh_record(int kind, int x0, int y0, int x1, int y1) {
      GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
-@@ -1398,10 +1752,9 @@
+@@ -1398,10 +1769,9 @@
          present_dirty_rect(x0, y0, x1, y1, 1);
  }
  
@@ -2282,7 +2300,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (seq >= s_coh_seq) return 0;
      if (s_coh_seq - seq > GL_COH_RING_CAP) return 0;  /* evicted */
      *out = s_coh_ring[seq % GL_COH_RING_CAP];
-@@ -1416,29 +1769,12 @@
+@@ -1416,77 +1786,122 @@
  #define GL_PRES_RING_CAP 4096
  static GlPresEvent s_pres_ring[GL_PRES_RING_CAP];
  static uint64_t    s_pres_seq = 0;
@@ -2313,12 +2331,22 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +static void ddgi_probe_presented(int thread, float phase, uint64_t swap);
 +static void ddgi_probe_note_swap(void);
 +
++#if defined(PSX_ENABLE_GL_COMPOSITION) && defined(PSX_SDL3) && !defined(PSX_DISABLE_FRAME_INTERPOLATION)
++#define PSX_GL_COMPOSITION 1
++static int output_back(void);
++static int output_copy_back(int allow_redraw);
++#else
++#define output_back() 1
++#define output_copy_back(allow_redraw) 1
++#endif
 +static void pres_prepare_record(GlPresEvent *e, int path, int dx, int dy, int w, int h,
 +                                int lx, int ly, int lw, int lh) {
      /* The ring metadata stays always-on, but pixel probing must not: each
       * glReadPixels synchronously drains queued GPU work. Two probes per frame
       * were enough to make Tomba 2 miss its frame budget. */
-@@ -1447,11 +1783,14 @@
+-    static int probe_pixels = -1;
++    static _Thread_local int probe_pixels = -1;
+     if (probe_pixels < 0) {
          const char *cfg = getenv("PSX_GL_PRESENT_PROBE");
          probe_pixels = (cfg && cfg[0] == '1') ? 1 : 0;
      }
@@ -2335,29 +2363,115 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      e->dx = (int16_t)dx; e->dy = (int16_t)dy;
      e->w  = (int16_t)w;  e->h  = (int16_t)h;
      e->lx = (int16_t)lx; e->ly = (int16_t)ly;
-@@ -1460,7 +1799,7 @@
-      * we pass in are already bottom-origin GL window coords). */
-     uint8_t px[3] = { 0, 0, 0 };
-     if (probe_pixels && lw > 0 && lh > 0) {
+     e->lw = (int16_t)lw; e->lh = (int16_t)lh;
+-    /* Backbuffer sample at the letterbox centre (GL bottom-origin; the rects
+-     * we pass in are already bottom-origin GL window coords). */
+-    uint8_t px[3] = { 0, 0, 0 };
+-    if (probe_pixels && lw > 0 && lh > 0) {
 -        glReadBuffer(s_pt_on ? PSXGL_COLOR_ATTACHMENT0 : GL_BACK);
-+        glReadBuffer(GL_BACK);
-         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-         glReadPixels(lx + lw / 2, ly + lh / 2, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, px);
-         glPixelStorei(GL_PACK_ALIGNMENT, 4);
-@@ -1480,13 +1819,17 @@
-         e->src_valid = 1;
-     }
-     e->src_r = sp[0]; e->src_g = sp[1]; e->src_b = sp[2];
-+}
-+
-+static void pres_record(int path, int dx, int dy, int w, int h,
-+                        int lx, int ly, int lw, int lh) {
-+    pres_prepare_record(&s_pres_ring[s_pres_seq % GL_PRES_RING_CAP], path, dx, dy, w, h, lx, ly, lw, lh);
-     s_pres_seq++;
- }
- 
+-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+-        glReadPixels(lx + lw / 2, ly + lh / 2, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, px);
+-        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+-    }
+-    e->px_r = px[0]; e->px_g = px[1]; e->px_b = px[2];
+-    /* Blit-source sample: the hr FBO pixel at the display-rect centre. Splits
+-     * "FBO content was black" from "the blit malfunctioned". */
+-    uint8_t sp[3] = { 0, 0, 0 };
+-    e->src_valid = 0;
+-    if (probe_pixels && (path == GL_PRES_VRAM) && w > 0 && h > 0 && s_hr_fbo) {
+-        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
+-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+-        glReadPixels((dx + w / 2) * s_hr_scale, (dy + h / 2) * s_hr_scale,
+-                     1, 1, GL_RGB, GL_UNSIGNED_BYTE, sp);
+-        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+-        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
+-        e->src_valid = 1;
+-    }
+-    e->src_r = sp[0]; e->src_g = sp[1]; e->src_b = sp[2];
+-    s_pres_seq++;
+-}
+-
 -uint64_t gl_renderer_pres_total(void) {
 -    GL_RT_SYNC("pres_total"); return s_pres_seq; }
++    e->px_r = e->px_g = e->px_b = 0;
++    e->src_r = e->src_g = e->src_b = e->src_valid = 0;
++    if (!probe_pixels) return;
++
++    GLint pack = -1, alignment = 0, row_length = -1, skip_rows = -1, skip_pixels = -1;
++    GLint read = -1, buffer = 0;
++    glGetIntegerv(0x88ED /* GL_PIXEL_PACK_BUFFER_BINDING */, &pack);
++    glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
++    glGetIntegerv(GL_PACK_ROW_LENGTH, &row_length);
++    glGetIntegerv(GL_PACK_SKIP_ROWS, &skip_rows);
++    glGetIntegerv(GL_PACK_SKIP_PIXELS, &skip_pixels);
++    glGetIntegerv(0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */, &read);
++    glGetIntegerv(GL_READ_BUFFER, &buffer);
++    if (!wide_transfer_succeeded() || pack || row_length || skip_rows || skip_pixels || read) return;
++
++    glPixelStorei(GL_PACK_ALIGNMENT, 1);
++    uint8_t pixel[3] = {0};
++    /* A diagnostic sample must never trigger a blocking staging copy to recover the window. */
++    if (lw > 0 && lh > 0 && (path != GL_PRES_INTERP || output_copy_back(0))) {
++        glReadBuffer(GL_BACK);
++        if (wide_transfer_succeeded()) {
++            glReadPixels(lx + lw / 2, ly + lh / 2, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, pixel);
++            if (wide_transfer_succeeded()) {
++                e->px_r = pixel[0]; e->px_g = pixel[1]; e->px_b = pixel[2];
++            }
++        }
++        glReadBuffer((GLenum)buffer);
++    }
++    if (path == GL_PRES_VRAM && w > 0 && h > 0 && s_hr_fbo && s_hr_tex && s_hr_scale > 0) {
++        /* The scale target owns s_hr_tex at level zero of its only colour attachment. */
++        GLint texture = 0, width = 0, height = 0;
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
++        if (wide_transfer_succeeded()) {
++            glBindTexture(GL_TEXTURE_2D, s_hr_tex);
++            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
++            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
++            glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
++            const int64_t x = ((int64_t)dx + w / 2) * s_hr_scale;
++            const int64_t y = ((int64_t)dy + h / 2) * s_hr_scale;
++            if (wide_transfer_succeeded() && x >= 0 && x < width && y >= 0 && y < height) {
++                p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
++                if (wide_transfer_succeeded() &&
++                    p_glCheckFramebufferStatus(PSXGL_READ_FRAMEBUFFER) == PSXGL_FRAMEBUFFER_COMPLETE) {
++                    uint8_t source[3] = {0};
++                    glReadPixels((GLint)x, (GLint)y, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, source);
++                    if (wide_transfer_succeeded()) {
++                        e->src_r = source[0]; e->src_g = source[1]; e->src_b = source[2];
++                        e->src_valid = 1;
++                    }
++                }
++                p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
++            }
++        }
++    }
++    glPixelStorei(GL_PACK_ALIGNMENT, alignment);
++}
++
++static GlPresEvent s_direct_event;
++static void pres_record(int path, int dx, int dy, int w, int h,
++                        int lx, int ly, int lw, int lh) {
++    pres_prepare_record(&s_direct_event, path, dx, dy, w, h, lx, ly, lw, lh);
++}
++
++static void interp_direct_presented(int ww, int wh, int accepted, uint64_t swapped) {
++    if (accepted) {
++        const uint64_t number = s_pres_seq;
++        s_pres_ring[number % GL_PRES_RING_CAP] = s_direct_event;
++        s_pres_seq++;
++        ddgi_probe_presented(0, 1.0f, number);
++    } else if (!s_force_present_remaining) {
++        s_force_present_remaining = 1;
++    }
++#ifndef PSX_DISABLE_FRAME_INTERPOLATION
++    interp_direct_result(ww, wh, accepted, swapped);
++#else
++    (void)ww; (void)wh; (void)swapped;
++#endif
++}
++
 +uint64_t gl_renderer_pres_total(void) { return s_pres_seq; }
  int gl_renderer_pres_get(uint64_t seq, GlPresEvent *out) {
 -    GL_RT_SYNC("pres_get");
@@ -2365,7 +2479,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (seq >= s_pres_seq) return 0;
      if (s_pres_seq - seq > GL_PRES_RING_CAP) return 0;  /* evicted */
      *out = s_pres_ring[seq % GL_PRES_RING_CAP];
-@@ -1502,272 +1845,219 @@
+@@ -1502,272 +1917,232 @@
      "  v_uv = vec2(mix(u_uv_rect.x,u_uv_rect.z,p.x),\n"
      "              mix(u_uv_rect.y,u_uv_rect.w,1.0-p.y));\n"
      "  gl_Position = vec4(p*2.0-1.0,0.0,1.0); }\n";
@@ -2643,6 +2757,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 + * is neither shaded nor an occluder. Red is the light left, green a coarse code of the depth for the blur, 0 for none. */
 +static const char *SSAO_FS =
 +    "#version 330\n"
++    "#define PSX_GL_AO_SKIP_OUTSIDE_RADIUS\n"
 +    PSX_CAMERA_RAY_GLSL
 +    "uniform vec4 u_view_lens;\n"
 +    "in vec2 v_uv; out vec4 frag;\n"
@@ -2714,12 +2829,24 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    "#define AO_DEPTH_HELPERS\n#define lens u_view_lens\n"
 +#include "ambient_core.inc"
 +    ;
++static const char *SSAO_TAP_MASK_FS =
++    "#version 330\n#define AO_WRITE_TAP_MASK\n"
++#include "ambient_core.inc"
++    ;
 +/* Rebuild the low-resolution AO mask on the display grid, accepting only samples at the actual pixel's depth. */
 +#define SSAO_GATHER_GLSL \
 +    "#ifdef GL_ARB_texture_gather\n#extension GL_ARB_texture_gather : enable\n#endif\n"
 +#define SSAO_SCALE_MIX_GLSL \
 +    SSAO_DEPTH_GLSL \
 +    "bool ao_has_darkness(ivec2 middle, ivec2 most){\n" \
++    "#ifdef PSX_DDGI_AO_TILES\n" \
++    "  if (u_flat_valid==2 && all(greaterThanEqual(middle,ivec2(0))) && all(lessThanEqual(middle,most)) &&\n" \
++    "      all(lessThan(middle/4,textureSize(u_flat_mask,0)))) {\n" \
++    "    float known=texelFetch(u_flat_mask,middle/4,0).g;\n" \
++    "    if(known>0.9) return false;\n" \
++    "    if(known>0.25) return true;\n" \
++    "  }\n" \
++    "#endif\n" \
 +    "#ifdef GL_ARB_texture_gather\n" \
 +    "  /* Nine overlapping 2x2 gathers cover exactly the clamped 5x5 neighbourhood. */\n" \
 +    "  vec2 texel = 1.0 / vec2(most+1);\n" \
@@ -2781,7 +2908,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -    "    c = texture(u_tex, uv);\n"
 +    "  bool is_ui; vec4 seen = present_sample(u_tex, v_uv, is_ui);\n"
 +    "  if (u_span.z < 0.5) { frag = seen; return; }\n"
-+    "  vec2 pixel = (gl_FragCoord.xy-u_span.xy)/max(u_span.w, 1.0);\n"
++    "  vec2 pixel = abs(gl_FragCoord.xy-u_span.xy)/max(u_span.w, 1.0);\n"
 +    "  bool reduced = u_ao_grid.x < 1.0 || u_ao_grid.y < 1.0;\n"
 +    "  if (reduced) { frag = vec4(is_ui ? seen.rgb : seen.rgb*ao_scaled(pixel, v_uv), seen.a); return; }\n"
 +    "  ivec2 at = ivec2(pixel), most = textureSize(u_shade, 0) - 1;\n"
@@ -2841,7 +2968,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      "  float alpha=u_alpha;\n"
      "  if(u_blend_mode==1){\n"
      "    vec3 d=abs(prev.rgb-curr.rgb);\n"
-@@ -1775,11 +2065,9 @@
+@@ -1775,11 +2150,9 @@
      "    float safe_blend=1.0-smoothstep(0.08,0.20,change);\n"
      "    alpha=mix(step(0.5,u_alpha),u_alpha,safe_blend);\n"
      "  }\n"
@@ -2855,7 +2982,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  /* Geometry: position in VRAM pixels (draw offset already applied by gpu.c),
   * color rgb in 0..1, color a = mask bit (0/1). The clip transform is in
-@@ -1794,80 +2082,49 @@
+@@ -1794,80 +2167,49 @@
   * rect coverage exactly [x*S, (x+w)*S) at every scale AND makes the
   * top-left subpixel of each S*S block sample the exact PS1 value (which is
   * what the PACK pass reads back). */
@@ -2963,7 +3090,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  /* Textured prims: sample raw 1555 VRAM (integer), CLUT decode per depth,
   * texture window, optional bilinear, texel-0 discard, STP-split discard,
-@@ -1877,13 +2134,12 @@
+@@ -1877,13 +2219,12 @@
  /* Textured program. Per-prim texture state (texpage, clut, depth, raw, uv
   * limits) is carried in FLAT vertex attributes — constant across a prim's
   * vertices — instead of uniforms, so consecutive textured prims with the same
@@ -2981,7 +3108,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      "layout(location=0) in vec2 a_pos;\n"
      "layout(location=1) in vec2 a_uv;\n"
      "layout(location=2) in vec4 a_col;\n"
-@@ -1893,352 +2149,786 @@
+@@ -1893,352 +2234,827 @@
      "layout(location=6) in float a_raw;\n"
      "layout(location=7) in vec4 a_limits;\n"
      "layout(location=8) in float a_semi;\n"
@@ -3184,7 +3311,11 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    "centroid in vec3 v_lava_uvq;\n"
 +    "flat in vec2 v_column_clip; in vec2 v_column_position;\n"
 +    "noperspective in float v_tint;\n"
++    "#ifdef PSX_NEAREST_SPRITE\n"
++    "const vec2 v_fade=vec2(-1.0,0.0);\n"
++    "#else\n"
 +    "noperspective in vec2 v_fade;\n"
++    "#endif\n"
 +    "flat in ivec2 v_fade_first;\n"
 +    "in vec2 v_source_range; flat in int v_source_range_valid;\n"
      "out vec4 frag; out vec4 blend_factor;\n"
@@ -3192,9 +3323,18 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -    "uniform int u_bcls;      /* bloom source pass (gl_postfx.inc): 0 off, 2 clear, 1 mark */\n"
      "flat in ivec2 v_tpage;   /* texture page base, VRAM px */\n"
      "flat in ivec2 v_clut;    /* CLUT base, VRAM px */\n"
++    "#ifdef PSX_WORLD_TEX_DEPTH\n"
++    "const int v_raw=0;\n"
++    "#if PSX_WORLD_TEX_DEPTH == 3\n"
++    "flat in int v_depth;\n"
++    "#else\n"
++    "const int v_depth=PSX_WORLD_TEX_DEPTH;\n"
++    "#endif\n"
++    "#else\n"
      "flat in int v_depth;     /* 0=4bit 1=8bit 2=15bit */\n"
 -    "flat in int v_raw;       /* 1 = no color modulation */\n"
 +    "flat in int v_raw;       /* bit 0: no color modulation, bit 1: a faded sprite with its fog row in 256ths above */\n"
++    "#endif\n"
      "flat in ivec4 v_limits;  /* prim uv sampling bounds (inclusive, post-wrap) */\n"
      "flat in int v_semi;      /* GP0 command has semi-transparency enabled */\n"
 -    "flat in int v_dith;      /* dither-eligible (modulated polygon, E1 bit 9) */\n"
@@ -3204,7 +3344,11 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -    "uniform sampler2D u_hd_texture;\n"
 +    "flat in int v_filtered;  /* 1 where the texture filter applies */\n"
 +    "flat in ivec4 v_sampled; /* the texels the game samples, without the mirror's widening by one */\n"
++    "#ifdef PSX_WORLD_TEX_DEPTH\n"
++    "const vec3 v_material_animation=vec3(0.0);\n"
++    "#else\n"
 +    "flat in vec3 v_material_animation;\n"
++    "#endif\n"
      "uniform usampler2D u_vram;\n"
 -    "uniform usampler2D u_palette;\n"
      "uniform int u_semipass;  /* 0=all texels, 1=STP=0 only, 2=STP=1 only */\n"
@@ -3230,7 +3374,12 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    "uniform vec4 u_sky; uniform vec4 u_sky_frame; uniform ivec2 u_sky_cells[96]; uniform ivec4 u_sky_shape;\n"
 +    "uniform float u_sky_focal_scale;\n"
 +    "uniform usampler2D u_sky_ext; uniform ivec3 u_sky_grown;  /* the sky grown above the panorama's top: its rows, and the top band it covers */\n"
++    /* Folding out the sky inputs also changed rounding in interpolated blast colours. */
++    "#ifdef PSX_WORLD_TEX_DEPTH\n"
++    "const vec4 v_sky=vec4(0.0); const int v_sky_on=0;\n"
++    "#else\n"
 +    "noperspective in vec4 v_sky; flat in int v_sky_on;\n"
++    "#endif\n"
 +    "int g_row;\n"
 +    "int g_water_family;\n"
 +    "vec2 g_lava_point; float g_lava_footprint;\n"
@@ -3530,6 +3679,16 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    ARCHIVE_TERMINAL_FRAGMENT
 +    "bool sample_texture(vec2 sample_uv, out vec3 rgb, out int stp, out float opacity){\n"
 +    "  opacity = 0.0;\n"
++    "#ifdef PSX_NEAREST_SPRITE\n"
++#ifdef PSX_HAS_GAME_HOST
++    "  if(v_material_animation.x<=-1048577.){\n"
++    PSX_BLAST_SAMPLE
++    "  }\n"
++#endif
++    "  int raw=fetch_texel(int(floor(sample_uv.x)),int(floor(sample_uv.y)));\n"
++    "  if(raw==0)return false;\n"
++    "  rgb=col5(raw); stp=(raw>>15)&1; return true;\n"
++    "#else\n"
 +    PSX_SPECIAL_MATERIAL_SAMPLE
 +    "  int mode = v_material_animation.x==12. ? 1 : g_filter & 15;\n"
 +    "  bool world_flow_nearest = g_water_family == 1 && world_flow_palette(v_clut.y) && (mode == 0 || mode == 3);\n"
@@ -3617,6 +3776,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    "  else if (g_factory_sign >= 0 && factory_sign_color(sample_uv, mode, rgb)) return true;\n"
 +    "  else if ((g_filter & 16) != 0) rgb = lod_sample(sample_uv, stp, rgb);\n"
 +    "  return true;\n"
++    "#endif\n"
 +    "}\n"
 +    "int sky_texel(int u, int v, bool grown){\n"
 +    "  int period = u_sky_shape.y * 64;\n"
@@ -3898,7 +4058,11 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    "      v_column_position.x >= v_column_clip.y * v_column_position.y)) discard;\n"
 +    "  if (v_perspective != 0 && v_uvq.z > 1.0e-12) sample_uv = v_uvq.xy/v_uvq.z;\n"
 +    "  if (v_perspective == 2) sample_uv = v_uvw;\n"
++    "#ifdef PSX_NEAREST_ONLY\n"
++    "  g_filter = 0;\n"
++    "#else\n"
 +    "  g_filter = v_filtered != 0 ? u_filter : 0;\n"
++    "#endif\n"
 +    "  g_dx = dFdx(sample_uv); g_dy = dFdy(sample_uv);\n"
 +    "  int stp; vec3 rgb;\n"
 +    "  g_row = v_clut.y;\n"
@@ -3925,6 +4089,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    "    g_row = first + int(level);\n"
 +    "  } else if (sprite_fog >= 0.0) level = sprite_fog < float(rows - 1) ? fract(sprite_fog) : 0.0;\n"
 +    "  float local_fog_cover = 0.0;\n"
++    "#ifdef PSX_NEAREST_SPRITE\n"
++    "  const int glyph = 0;\n"
++    "#else\n"
 +    "  if ((v_raw & 0x200000) != 0 && v_depth != 2 && u_clear.w > 0.5 && u_fade_at.w < 0.5) {\n"
 +    "    int base = first >= 0 ? first : v_fade_first.y;\n"
 +    "    if (base >= 0) {\n"
@@ -3935,6 +4102,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    "    }\n"
 +    "  }\n"
 +    "  int glyph = (v_raw & 0x200002) == 0 && (u_twin.x | u_twin.y) == 0 ? (v_raw >> 2) & 0x3FFFF : 0;  /* a texture window samples past the limits */\n"
++    "#endif\n"
 +    "  float row_part = fract(level);\n"
 +    "  bool mix_rows = level >= 0.0 && row_part > 0.0 && int(level) < rows - 1 && u_semipass < 3;\n"
 +    "  int factory_tag = u_semipass < 3 ? max(int(v_material_animation.x), 0) : 0;\n"
@@ -4035,7 +4203,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      "  }\n"
      "  frag = vec4(rgb, (stp == 1 || u_maskset == 1) ? 1.0 : 0.0);\n"
      "  blend_factor = vec4(0.0, 0.0, 0.0, dst_factor);\n"
-@@ -2253,18 +2943,6 @@
+@@ -2253,18 +3069,6 @@
      "uniform float u_shift;\n"
      "void main(){\n"
      "  gl_Position = vec4((a_pos.x+u_shift)/512.0 - 1.0, (a_pos.y+u_shift)/256.0 - 1.0, 0.0, 1.0); }\n";
@@ -4054,7 +4222,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static const char *BLIT_FS =
      "#version 330\n"
      "out vec4 frag;\n"
-@@ -2310,39 +2988,279 @@
+@@ -2310,39 +3114,319 @@
  static const char *STENCIL_FS =
      "#version 330\n"
      "uniform sampler2D u_src; out vec4 frag;\n"
@@ -4105,13 +4273,19 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -static GLuint build_program_ex(const char *vs, const char *fs, int dual_source) {
 -    GLuint v = compile_shader(PSXGL_VERTEX_SHADER, vs), f = compile_shader(PSXGL_FRAGMENT_SHADER, fs);
 -    if (!v || !f) return 0;
-+static GLuint link_fragment(GLuint v, const char *fs, int dual_source, const char *name) {
++typedef void (APIENTRY *FeedbackVaryings)(GLuint, GLsizei, const char *const *, GLenum);
++
++static GLuint link_fragment_output(GLuint v, const char *fs, int dual_source, const char *name, FeedbackVaryings capture) {
 +    if (!v) return 0;
 +    GLuint f = compile_shader(PSXGL_FRAGMENT_SHADER, fs, name);
 +    if (!f) return 0;
      GLuint p = p_glCreateProgram();
 +    if (!p) { p_glDeleteShader(f); return 0; }
      p_glAttachShader(p, v); p_glAttachShader(p, f);
++    if (capture) {
++        const char *position = "gl_Position";
++        capture(p, 1, &position, 0x8C8C /* GL_INTERLEAVED_ATTRIBS */);
++    }
      if (dual_source) {
          p_glBindFragDataLocationIndexed(p, 0, 0, "frag");
          p_glBindFragDataLocationIndexed(p, 0, 1, "blend_factor");
@@ -4127,6 +4301,10 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        fprintf(stdout, "psxrecomp: GL program link failed: %s\n", log); p_glDeleteProgram(p); return 0; }
      return p;
  }
++
++static GLuint link_fragment(GLuint v, const char *fs, int dual_source, const char *name) {
++    return link_fragment_output(v, fs, dual_source, name, NULL);
++}
 +
 +static GLuint build_program_ex(const char *vs, const char *fs, int dual_source, const char *name) {
 +    GLuint vertex = compile_shader(PSXGL_VERTEX_SHADER, vs, name);
@@ -4237,6 +4415,33 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    return out;
 +}
 +
++static GLuint build_solid_depth_program(const char *vertex_shader) {
++    /* Keep the same vertex projection. A proven solid triangle needs no fragment inputs or discard. */
++    return build_program_ex(vertex_shader,"#version 330 core\nvoid main(){}\n",0,"solid world depth");
++}
++
++#ifndef PSX_DISABLE_FRAME_INTERPOLATION
++static GLuint build_material_variant(const char *vertex, const char *fragment, const char *defines, const char *name) {
++    if (!vertex || !fragment) return 0;
++    char *source = shader_variant(fragment, defines, "", "");
++    const GLuint program = source ? build_program_ex(vertex, source, 1, name) : 0;
++    free(source);
++    return program;
++}
++
++static GLuint build_nearest_sprite_program(const char *vertex, const char *marked) {
++    return build_material_variant(vertex, marked, "#define PSX_NEAREST_ONLY\n#define PSX_NEAREST_SPRITE\n", "nearest sprite");
++}
++
++static GLuint build_world_coverage_program(const char *vertex) {
++    char *source = supplemental_clear_shader(s_depth_coverage_enabled);
++    const GLuint program = build_material_variant(vertex, source,
++            "#define PSX_NEAREST_ONLY\n#define PSX_WORLD_TEX_DEPTH 3\n", "nearest world depth");
++    free(source);
++    return program;
++}
++#endif
++
 +static GLuint build_depth_program(const char *vertex_shader, int fast) {
 +    if (!vertex_shader) return 0;
 +    char *fragment = supplemental_clear_shader(fast);
@@ -4260,6 +4465,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +     * ground hides it, the ground before it does not. Without its ground, the share nearer as the depth test held it. */
 +    static const char reading[] =
 +        "#extension GL_ARB_sample_shading : enable\n"
++        "#ifdef PSX_WORLD_EARLY_TESTS\n"
++        "layout(early_fragment_tests) in;\n"
++        "#endif\n"
 +        "flat in float v_bill; noperspective in float v_deep; flat in vec3 v_ground; noperspective in float v_texel;\n"
 +        "uniform int u_ground_samples; uniform float u_ground_share; uniform vec4 u_ground_view; uniform vec4 u_sample_at[4];\n"
 +        "uniform sampler2D u_scene_depth; uniform sampler2DMS u_scene_depth_ms;\n"
@@ -4346,7 +4554,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  /* ---- pixel conversion (PS1 1555: bit15=mask, B[14:10] G[9:5] R[4:0]) ---- */
  static inline uint32_t conv_1555_to_rgba8(uint16_t p) {
-@@ -2358,18 +3276,55 @@
+@@ -2358,18 +3442,63 @@
   *              value to the test reference, so write a 1 via INVERT (the
   *              stored value is known to be 0 when the test passed) and a 0
   *              via KEEP. */
@@ -4389,7 +4597,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 +}
 +
-+static void clear_supplemental_depth(GLenum mode, int count, int check,const CameraIndexDraw *indexed) {
++static void begin_supplemental_clear(int check) {
 +    glDisable(GL_BLEND);
 +    glEnable(GL_STENCIL_TEST);
 +    glStencilMask(SUPPLEMENTAL_DEPTH_STENCIL);
@@ -4399,15 +4607,23 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    glDepthFunc(GL_ALWAYS);
 +    glDepthMask(GL_TRUE);
 +    glDepthRange(1.0, 1.0);
-+    camera_draw_arrays(indexed,mode,0,count);
++}
++
++static void end_supplemental_clear(void) {
 +    glDepthRange(0.0, 1.0);
 +    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 +    glDepthMask(GL_FALSE);
 +}
++static void clear_supplemental_depth(GLenum mode, int count, int check,const CameraIndexDraw *indexed) {
++    begin_supplemental_clear(check);
++    camera_draw_arrays(indexed,mode,0,count);
++    end_supplemental_clear();
++}
++
  /* Like mask_stencil but never checks (uploads: gpu.c already applied mask). */
  static void plain_stencil(int write_val) {
      glEnable(GL_STENCIL_TEST);
-@@ -2377,6 +3332,8 @@
+@@ -2377,6 +3506,8 @@
      glStencilFunc(GL_ALWAYS, write_val ? 1 : 0, 0x01);
      glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
  }
@@ -4416,7 +4632,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  /* PS1 semi-transparency as fixed-function blending, RGB only — the alpha
   * channel (mask bit) is always replaced by the source fragment's alpha.
-@@ -2386,18 +3343,9 @@
+@@ -2386,18 +3517,9 @@
      p_glBlendEquationSeparate((mode & 3) == 2 ? PSXGL_FUNC_REVERSE_SUBTRACT
                                                : PSXGL_FUNC_ADD,
                                PSXGL_FUNC_ADD);
@@ -4436,7 +4652,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
          p_glBlendFuncSeparate(PSXGL_CONSTANT_ALPHA, PSXGL_CONSTANT_ALPHA, GL_ONE, GL_ZERO);
          break;
      case 1:
-@@ -2405,10 +3353,16 @@
+@@ -2405,10 +3527,16 @@
          p_glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
          break;
      case 3:
@@ -4454,7 +4670,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* ---- hr FBO render-state bracket ---------------------------------------- */
-@@ -2417,104 +3371,48 @@
+@@ -2417,104 +3545,48 @@
      glViewport(0, 0, VRAM_W * s_hr_scale, VRAM_H * s_hr_scale);
      glEnable(GL_SCISSOR_TEST);
      if (clip_to_draw_area) {
@@ -4579,7 +4795,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      /* Snapshot + clear first (re-entrancy safe; up_add overflow calls back in). */
      DirtyRect rects[UP_RECTS_MAX];
      int nrects = s_up_nrects;
-@@ -2541,19 +3439,18 @@
+@@ -2541,19 +3613,18 @@
          }
          if (diag) s_rt_up_diag[3] += SDL_GetPerformanceCounter() - t0;
          t0 = diag ? SDL_GetPerformanceCounter() : 0;
@@ -4606,7 +4822,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
      /* Quads into the hr FBO; two passes split by bit15 so the stencil mirror
       * stays exact. gpu.c applied mask set/check per pixel already — no check
-@@ -2585,27 +3482,357 @@
+@@ -2585,27 +3656,357 @@
          plain_stencil(1); p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
      }
      hr_end();
@@ -4977,7 +5193,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, target_fbo);
      glViewport(0, 0, target_w, target_h);
      glDisable(GL_SCISSOR_TEST);
-@@ -2619,7 +3846,7 @@
+@@ -2619,7 +4020,7 @@
      glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
      p_glUseProgram(s_stencil_prog);
      p_glActiveTexture(PSXGL_TEXTURE0);
@@ -4986,7 +5202,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      p_glUniform1i(s_uStencilSrc, 0);
      p_glBindVertexArray(s_empty_vao);
      glDrawArrays(GL_TRIANGLES, 0, 3);
-@@ -2628,567 +3855,45 @@
+@@ -2628,567 +4029,45 @@
      p_glBindVertexArray(0);
      p_glUseProgram(0);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
@@ -5576,7 +5792,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_raw_fbo);
      glViewport(0, 0, VRAM_W, VRAM_H);
-@@ -3215,7 +3920,7 @@
+@@ -3215,7 +4094,7 @@
                                     int clut_x, int clut_y) {
      if (!s_pack_dirty.set) return;
      int page_w = depth == 0 ? 64 : depth == 1 ? 128 : 256;  /* VRAM columns */
@@ -5585,7 +5801,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
                          tpage_x + page_w - 1, tpage_y + 255)) {
          flush_flat_batch();
          flush_tex_batch();   /* queued draws are part of s_pack_dirty — realise them before packing */
-@@ -3232,56 +3937,32 @@
+@@ -3232,56 +4111,32 @@
  }
  
  /* ---- coherency: GPU -> CPU readback -------------------------------------- */
@@ -5653,7 +5869,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
      s_scene_prims++;
      int x0 = xs[0], x1 = xs[0], y0 = ys[0], y1 = ys[0];
-@@ -3289,11 +3970,6 @@
+@@ -3289,11 +4144,6 @@
          if (xs[i] < x0) x0 = xs[i]; if (xs[i] > x1) x1 = xs[i];
          if (ys[i] < y0) y0 = ys[i]; if (ys[i] > y1) y1 = ys[i];
      }
@@ -5665,7 +5881,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      s_bdg_prims++;   /* dbg: prims seen this frame (gate is now per-prim, see bd_prim_gate) */
      if (s_ptrace_n < PTRACE_CAP) {
          PrimRec *p = &s_ptrace[s_ptrace_n++];
-@@ -3305,11 +3981,7 @@
+@@ -3305,11 +4155,7 @@
      if (x1 > s_area_x2) x1 = s_area_x2;
      if (y1 > s_area_y2) y1 = s_area_y2;
      rect_add(&s_pack_dirty, x0, y0, x1, y1);
@@ -5678,7 +5894,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      coh_record(GL_COH_DRAW, x0, y0, x1, y1);
  }
  
-@@ -3334,47 +4006,90 @@
+@@ -3334,47 +4180,90 @@
   * boundary (MMX6: draw area alternates y=0/y=240, both bands in ONE wide
   * surface) bleed into the OTHER band's rows — presented one frame later as
   * top/bottom edge flicker (16:9 GL only). */
@@ -5799,7 +6015,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  /* Per-prim gate: stretch this prim iff native-wide + feature on AND the prim's
   * source address is inside the flower-field backdrop data structure (precise —
-@@ -3383,16 +4098,11 @@
+@@ -3383,16 +4272,11 @@
   * tag+narrow heuristic for A/B. */
  static int bd_prim_gate(const int *xs, int n, int textured) {
      if (g_wide_w <= 0 || !g_ws_bd_stretch_on) return 0;
@@ -5817,7 +6033,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (g_ws_bd_phase_mode != 0) return ctx_prim_in_backdrop();  /* default: precise address gate */
      /* mode 0: legacy tag+narrow heuristic (kept for comparison) */
      int native_w = g_wide_w - 2 * g_wide_off;
-@@ -3419,103 +4129,36 @@
+@@ -3419,103 +4303,36 @@
   * conservative strict-inside test. 4:3 never runs any of this (g_wide_cur == 0).
   * Toggle via gl_wide_fast for A/B; default ON. */
  static int s_wide_fast = 1;
@@ -5930,7 +6146,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
                  scale = g_ws_tex_edge_pct > 0
                        ? (float)g_ws_tex_edge_pct / 100.0f : scale;
                  scale = -scale; /* shader: expand only beyond canonical edges */
-@@ -3524,15 +4167,6 @@
+@@ -3524,15 +4341,6 @@
          }
      }
      if (scale != 1.0f) s_bdg_applied++;
@@ -5946,7 +6162,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      p_glUniform1f(uScale, scale);
      p_glUniform1f(uCenter, center);
  }
-@@ -3542,11 +4176,10 @@
+@@ -3542,11 +4350,10 @@
  }
  
  /* ---- textured-prim batching -------------------------------------------- *
@@ -5962,7 +6178,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
   * is called before any op that reads VRAM, writes it outside the batch, or
   * changes batch state (see callers: flush_cpu_upload, flush_pack_if_sampling,
   * every non-textured glb_ wrapper, and the present path). Drawing reads only the
-@@ -3554,174 +4187,107 @@
+@@ -3554,174 +4361,107 @@
   * flush_tex_batch never re-enters those helpers. */
  #define TEXBATCH_MAXV 8190                 /* multiple of 3; ~2730 tris */
  static float s_tb[TEXBATCH_MAXV * TEXV];
@@ -6234,7 +6450,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* Draw the queued textured batch with correct PSX mask-bit handling AND correct
-@@ -3741,144 +4307,51 @@
+@@ -3741,144 +4481,54 @@
   * blended per the PSX mode. Cross-prim order is kept by isolating semi prims to
   * one per batch (see gpu_textured_triangle), so this batch holds a single prim
   * whose two passes do not self-overlap. */
@@ -6310,28 +6526,33 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 - * (a replay into the high-resolution window must not touch that flag). */
 -static void tex_draw_passes_ex(int nverts, int semi, int tb_mask, int check,
 -                               int track_stencil, int b3d) {
+-    p_glUniform1i(s_uSemimode, semi < 0 ? 0 : semi);
 +static void tex_batch_draw_passes(int nverts, int semi,const CameraIndexDraw *indexed) {
 +    CameraIndexDraw grown;
 +    if (s_visual_on && s_fill_pass == GROWN_COPY_PASS) indexed = camera_grown_draw(indexed,&grown,&nverts);
 +    const int night = s_visual_on && !s_uv_view && night_terrain_active(&s_night_game);
-     p_glUniform1i(s_uSemimode, semi < 0 ? 0 : semi);
++    GLint mode = s_uSemimode, pass = s_uSemipass;
++    const int specialized = s_visual_on && s_fill_pass == 0.0f && native_bind_color(semi, &mode, &pass);
++    p_glUniform1i(mode, semi < 0 ? 0 : semi);
      if (semi < 0) {
 -        glDisable(GL_BLEND);
 -        mask_stencil_ex(tb_mask, check);
+-        p_glUniform1i(s_uSemipass, 0);                 /* all texels, one ordered colour pass */
+-        glDrawArrays(GL_TRIANGLES, 0, nverts);
+-        if (check) {
 +        opaque_blend(night);
 +        /* Stencil the line below declares stale is not written: no stencil write lets the card test depth before shading. */
 +        if (!s_mask_check && !s_tb_mask && s_fill_pass <= 0.0f && !s_supp_stencil) glDisable(GL_STENCIL_TEST);
 +        else draw_mask_stencil(s_tb_mask, !s_mask_check && !s_tb_mask);
-         p_glUniform1i(s_uSemipass, 0);                 /* all texels, one ordered colour pass */
--        glDrawArrays(GL_TRIANGLES, 0, nverts);
--        if (check) {
++        p_glUniform1i(pass, 0);                 /* all texels, one ordered colour pass */
 +        camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
 +        if (s_mask_check) {
              glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);  /* stencil-only fixup */
 -            mask_stencil_ex(1, check);
-+            mask_stencil(1);
-             p_glUniform1i(s_uSemipass, 2);             /* STP=1 texels set the mask bit */
+-            p_glUniform1i(s_uSemipass, 2);             /* STP=1 texels set the mask bit */
 -            glDrawArrays(GL_TRIANGLES, 0, nverts);
++            mask_stencil(1);
++            p_glUniform1i(pass, 2);             /* STP=1 texels set the mask bit */
 +            camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
              glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 -        } else if (!tb_mask) {
@@ -6352,28 +6573,24 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -        p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
 -        p_glBlendFuncSeparate(GL_ONE, PSXGL_SRC1_ALPHA, GL_ONE, GL_ZERO);
 -        if (tb_mask) mask_stencil_ex(1, check); else glDisable(GL_STENCIL_TEST);
+-        p_glUniform1i(s_uSemipass, 0);
+-        glDrawArrays(GL_TRIANGLES, 0, nverts);
+-        if (!tb_mask && track_stencil) s_stencil_valid = 0;
 +        if (s_visual_on && s_tb_world && !s_tb_held_back && !s_tb_has_semi && !night && !edge_dissolving())
 +            glDisable(GL_BLEND);
 +        else dual_source_blend(0);
 +        if (s_tb_mask || s_supp_stencil) draw_mask_stencil(s_tb_mask, !s_tb_mask); else glDisable(GL_STENCIL_TEST);
-         p_glUniform1i(s_uSemipass, 0);
--        glDrawArrays(GL_TRIANGLES, 0, nverts);
--        if (!tb_mask && track_stencil) s_stencil_valid = 0;
++        p_glUniform1i(pass, 0);
 +        camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
 +        if (!s_tb_mask && s_fill_pass <= 0.0f) s_stencil_valid = 0;
      } else {
 -        glDisable(GL_BLEND);                           /* Pass 1: STP=0 texels (opaque) */
 -        mask_stencil_ex(tb_mask, check);
-+        split_texel_blend(semi, 1, s_visual_on, night);
-+        mask_stencil(s_tb_mask);
-         p_glUniform1i(s_uSemipass, 1);
+-        p_glUniform1i(s_uSemipass, 1);
 -        glDrawArrays(GL_TRIANGLES, 0, nverts);
 -        apply_psx_blend(semi);                         /* Pass 2: STP=1 texels (blended) */
 -        mask_stencil_ex(1, check);
-+        camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
-+        split_texel_blend(semi, 2, s_visual_on, night);
-+        mask_stencil(1);
-         p_glUniform1i(s_uSemipass, 2);
+-        p_glUniform1i(s_uSemipass, 2);
 -        glDrawArrays(GL_TRIANGLES, 0, nverts);
 -    }
 -    if (s_bcls_on && !s_fg_drawing) {
@@ -6403,12 +6620,20 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -}
 -static void tex_batch_draw_passes(int nverts, int semi) {
 -    tex_draw_passes_ex(nverts, semi, s_tb_mask, s_mask_check, 1, s_tb_b3d);
++        split_texel_blend(semi, 1, s_visual_on, night);
++        mask_stencil(s_tb_mask);
++        p_glUniform1i(pass, 1);
++        camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
++        split_texel_blend(semi, 2, s_visual_on, night);
++        mask_stencil(1);
++        p_glUniform1i(pass, 2);
 +        camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
 +    }
++    if (specialized) p_glUseProgram(s_tex_prog);
  }
  
  /* ---- frame_perf CPU attribution (native-wide wedge hunt) ----------------- *
-@@ -3886,7 +4359,9 @@
+@@ -3886,7 +4536,9 @@
   * cost surfaces INSIDE our gl* calls) + counters for the wide plumbing, so a
   * CPU-bound wide frame (emu_cpu >> scene_gpu) can be attributed without a
   * sampling profiler. Reset at present enter; reported by frame_perf. */
@@ -6418,7 +6643,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      static double freq = 0.0;
      if (freq == 0.0) {
          uint64_t f = SDL_GetPerformanceFrequency();
-@@ -3902,985 +4377,1278 @@
+@@ -3902,985 +4554,1297 @@
  /* Textured-batch variant of mirror_x_center_only: scan the queued verts' x
   * (attr 0, stride TEXV). Defined here so s_tb / TEXV are in scope. */
  static int mirror_batch_center_only(int nverts) {
@@ -6502,9 +6727,12 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    glLineWidth(filler_line_width(s_scale));
 +    if (semi < 0) opaque_blend(!s_uv_view && night_terrain_active(&s_night_game)); else glDisable(GL_BLEND);
 +    mask_stencil(s_tb_mask);
-+    p_glUniform1i(s_uSemimode, semi < 0 ? 0 : semi);
-+    p_glUniform1i(s_uSemipass, semi < 0 ? 0 : 4);
++    GLint mode = s_uSemimode, pass = s_uSemipass;
++    const int specialized = s_native_material == NATIVE_WORLD && native_bind_color(semi, &mode, &pass);
++    p_glUniform1i(mode, semi < 0 ? 0 : semi);
++    p_glUniform1i(pass, semi < 0 ? 0 : 4);
 +    camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
++    if (specialized) p_glUseProgram(s_tex_prog);
 +    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 +    filler_pass_end();
 +}
@@ -6513,6 +6741,16 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +static void release_world_depth_indices(int context_current) {
 +    if (context_current && s_world_depth_indices) p_glDeleteBuffers(1, &s_world_depth_indices);
 +    s_world_depth_indices = 0;
++}
++
++/* Only the minimum depth survives these LEQUAL draws. Colour order and all stencil writes stay outside. */
++static void draw_partitioned_depth(const CameraIndexDraw *indexed,GLuint material_program) {
++    camera_draw_elements(indexed->buffer,GL_TRIANGLES,indexed->depth_index,indexed->solid_count);
++    if (indexed->solid_count<indexed->count) {
++        p_glUseProgram(material_program);
++        camera_draw_elements(indexed->buffer,GL_TRIANGLES,indexed->depth_index+indexed->solid_count,
++                             indexed->count-indexed->solid_count);
++    }
 +}
 +
 +static void draw_world_depth(const float *vertices, int count, int can_reorder, int projected,const CameraIndexDraw *indexed) {
@@ -7586,6 +7824,8 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    if(split>0){
 +        if(!draw->count)return 1;
 +        if(s_tb_fillers)camera_index_grown(&s_camera_game_indices,draw,TEXV);
++        if (s_native_solid_prog && s_tb_opaque_any && !s_tb_supp && !s_tb_held_back && s_msaa<2)
++            camera_index_solid_depth(&s_camera_game_indices,draw,TEXV,PSX_DEPTH_OPAQUE_MARK);
 +        const size_t bytes=camera_index_pack(&s_camera_game_indices,TEXV);
 +        if(bytes){
 +            *stream_offset=native_stream_write(s_camera_game_indices.storage.vertices,bytes);
@@ -7725,6 +7965,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        s_draw_filler = s_draw_world = s_draw_held = 0;
 +        s_draw_supp = 0;
 +        s_draw_coverage_revision = 0;
++        native_choose_material(s_tb, nverts, semi, world, held, supp);
 +        const CameraBatchView view=native_camera_batch_view();
 +        const int original_count=nverts;
 +        const CameraIndexDraw *indexed=NULL;
@@ -7805,14 +8046,17 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            depth_stencil_within();
 +            glDepthMask(GL_TRUE);
 +            if (held) glDepthFunc(GL_LEQUAL);  /* a farther sprite leaves the nearer surface's depth */
-+            p_glUniform1i(s_uSemipass, semi < 0 ? 3 : 4);
-+            glDrawArrays(GL_TRIANGLES, 0, nverts);
++            if (!native_sprite_depth(semi, nverts)) {
++                p_glUniform1i(s_uSemipass, semi < 0 ? 3 : 4);
++                glDrawArrays(GL_TRIANGLES, 0, nverts);
++            }
 +            glDepthFunc(GL_ALWAYS);
 +            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 +        }
 +        gz_end(GZ_MIRROR_DEPTH);
 +        s_supp_stencil = 0;
 +        if (supp) supplemental_mark(nverts, semi, 0, supp);
++        s_native_material = NATIVE_GENERAL;
          wide_clear_bd_scale(s_tex_uXscale, s_tex_uXcenter);
 -        wide_target_end(s_tex_uXoff, s_tex_uXhalf);
 +        geometry_visual_uniforms(s_tex_uVisual, s_tex_uCamera, s_tex_uVisualOptions, &s_tex_view, 0);
@@ -8585,7 +8829,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  static void gpu_triangle(int x0,int y0,uint16_t c0, int x1,int y1,uint16_t c1,
-@@ -4899,6 +5667,7 @@
+@@ -4899,6 +5863,7 @@
  /* Shared PS1 uv-sampling model (limits + mirrored-2D compensation) — one
   * implementation for GL/VK/SW, see gpu_uv.h. */
  #include "gpu_uv.h"
@@ -8593,7 +8837,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  /* Textured triangle. Always two passes split by the per-texel STP bit so the
   * stencil (mask) write value is constant within each pass; the semi pass is
-@@ -4909,164 +5678,288 @@
+@@ -4909,164 +5874,288 @@
                                    const float *col, uint16_t texpage,
                                    uint16_t clut_x, uint16_t clut_y, int rawtex,
                                    int semi, const int *lim) {
@@ -8993,7 +9237,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
   * hr_begin/hr_end. */
  static void wide_flat_rect_direct(int wx, int y, int ww, int h, uint16_t c, int semi) {
      if (ww <= 0 || h <= 0) return;
-@@ -5075,34 +5968,46 @@
+@@ -5075,34 +6164,46 @@
      float b = (((c >> 10) & 0x1F) << 3) / 255.0f;
      float a = s_mask_set ? 1.0f : 0.0f;
      float fx0 = (float)wx, fy0 = (float)y, fx1 = (float)(wx + ww), fy1 = (float)(y + h);
@@ -9053,7 +9297,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (w <= 0 || h <= 0) return;
      /* Full-screen 2D overlay (pause gray-filter / load fade): a flat rect
       * spanning the whole 4:3 framebuffer must cover the whole wide surface too,
-@@ -5120,27 +6025,17 @@
+@@ -5120,27 +6221,17 @@
          int lx = x - g_wide_cur_base, rx = x + w - g_wide_cur_base;
          overlay = (native_w > 0 && lx <= 0 && rx >= native_w);
      }
@@ -9086,7 +9330,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
              hr_begin(0);
              gl_perf_mirror_begin();
              wide_flat_rect_direct(0, y, g_wide_w, h, c, semi);
-@@ -5153,7 +6048,31 @@
+@@ -5153,7 +6244,31 @@
  static void gpu_textured_rect(int x,int y,int w,int h,
                                int u0,int v0,int u1,int v1,
                                uint16_t clut_x,uint16_t clut_y,uint16_t tp,int semi) {
@@ -9119,7 +9363,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      float mr=s_mod_r/255.0f, mg=s_mod_g/255.0f, mb=s_mod_b/255.0f;
      float col[9]={mr,mg,mb, mr,mg,mb, mr,mg,mb};
      /* gpu.c routes axis-aligned MIRRORED quads (X/Y-flipped 2D sprites,
-@@ -5169,6 +6088,9 @@
+@@ -5169,6 +6284,9 @@
      int xs2[3]={x+w, x, x+w},  ys2[3]={y, y+h, y+h};
      int us2[3]={u1,u0,u1},     vs2[3]={v0,v1,v1};
      gpu_textured_triangle(xs2,ys2,us2,vs2,col,tp,clut_x,clut_y,s_mod_raw,semi,lim);
@@ -9129,7 +9373,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* GP0(02h) fill: writes color with bit15=0, ignoring draw area, mask and
-@@ -5182,7 +6104,6 @@
+@@ -5182,7 +6300,6 @@
      glStencilMask(0xFF);
      glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
      rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
@@ -9137,7 +9381,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  static void gpu_fill(int x,int y,int w,int h,uint16_t c) {
-@@ -5190,8 +6111,13 @@
+@@ -5190,8 +6307,13 @@
      flush_flat_batch();
      flush_tex_batch();
      flush_cpu_upload();
@@ -9153,7 +9397,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      x &= VRAM_W - 1; y &= VRAM_H - 1;
      if (w > VRAM_W) w = VRAM_W;
      if (h > VRAM_H) h = VRAM_H;
-@@ -5199,6 +6125,7 @@
+@@ -5199,6 +6321,7 @@
      if (x + w > VRAM_W) { w1 = VRAM_W - x; w2 = w - w1; }
      if (y + h > VRAM_H) { h1 = VRAM_H - y; h2 = h - h1; }
  
@@ -9161,7 +9405,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
      glViewport(0, 0, VRAM_W * s_hr_scale, VRAM_H * s_hr_scale);
      glEnable(GL_SCISSOR_TEST);
-@@ -5206,16 +6133,9 @@
+@@ -5206,16 +6329,9 @@
      if (w2)       fill_segment(0, y, w2, h1, r, g, b);
      if (h2)       fill_segment(x, 0, w1, h2, r, g, b);
      if (w2 && h2) fill_segment(0, 0, w2, h2, r, g, b);
@@ -9179,7 +9423,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      coh_record(GL_COH_FILL, x, y, x + w - 1, y + h - 1);
  }
  
-@@ -5223,6 +6143,7 @@
+@@ -5223,6 +6339,7 @@
   * overlap), then draw it back at the destination through the BLIT program so
   * mask set/check and the stencil mirror apply, exactly like sw_copy_rect. */
  static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
@@ -9187,7 +9431,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (w <= 0 || h <= 0) return;
      flush_flat_batch();
      flush_tex_batch();
-@@ -5237,19 +6158,13 @@
+@@ -5237,19 +6354,13 @@
      if (dy + h > VRAM_H) h = VRAM_H - dy;
      if (w <= 0 || h <= 0) return;
  
@@ -9209,7 +9453,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
      p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
      p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
-@@ -5262,9 +6177,9 @@
+@@ -5262,9 +6373,9 @@
      glBindTexture(GL_TEXTURE_2D, s_scratch_tex);
      p_glUniform1i(s_uBlitSrc, 0);
      p_glUniform1i(s_uBlitMaskset, s_mask_set);
@@ -9221,7 +9465,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      float fx0 = (float)dx, fy0 = (float)dy, fx1 = (float)(dx + w), fy1 = (float)(dy + h);
      float verts[6 * 2] = {
          fx0, fy0,  fx1, fy0,  fx0, fy1,
-@@ -5277,12 +6192,9 @@
+@@ -5277,12 +6388,9 @@
      mask_stencil(s_mask_set); p_glUniform1i(s_uBlitPass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
      mask_stencil(1);          p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
      hr_end();
@@ -9235,7 +9479,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      coh_record(GL_COH_COPY_SRC, sx, sy, sx + w - 1, sy + h - 1);
      coh_record(GL_COH_COPY,     dx, dy, dx + w - 1, dy + h - 1);
  }
-@@ -5294,92 +6206,342 @@
+@@ -5294,92 +6402,344 @@
   * (software mirror, readbacks, screenshots) stays native, so the reported
   * scale is 1 and the software hi-res mirror stays off. */
  static void glb_set_scale(int s) {
@@ -9532,6 +9776,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    s_next_surface_z[1] = usable ? z1 : 0.0f;
 +    s_next_surface_z[2] = usable ? z2 : 0.0f;
 +}
++#endif
 +static void glb_set_screen_tile(const PsxWsPlacedTile *tile) {
 +    if (!s_raster_ok || !tile || !isfinite(tile->left + tile->right + tile->moved) || !(tile->scale > 0.0f) ||
 +        fabsf(tile->left) > PSX_WS_SCREEN_TILE_OFFSET_MOST || fabsf(tile->right) > PSX_WS_SCREEN_TILE_OFFSET_MOST ||
@@ -9553,6 +9798,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    }
 +    s_next_near_set = 1;
 +}
++#ifndef PSX_DISABLE_FRAME_INTERPOLATION
 +static void glb_set_temporal_identity_triangle(uint64_t id0, uint64_t id1, uint64_t id2, uint64_t world_anchor) {
 +    s_next_identity[0] = id0; s_next_identity[1] = id1; s_next_identity[2] = id2;
 +    s_next_world_anchor = world_anchor;
@@ -9645,7 +9891,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
          flush_cpu_upload();
          rebuild_mask_stencils();
      }
-@@ -5395,277 +6557,102 @@
+@@ -5395,277 +6755,102 @@
      sw_set_texture_window(r);
  }
  static void glb_set_color_modulation(int r,int g,int b,int raw) { s_mod_r=r; s_mod_g=g; s_mod_b=b; s_mod_raw=raw; sw_set_color_modulation(r,g,b,raw); }
@@ -9986,7 +10232,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  /* While GP1 depth24 is on, packed RGB888 lives in the CPU mirror and is
   * presented via gl_renderer_present — never as 1555 FBO texels. Queuing those
   * MDEC A0 rects hits UP_RECTS_MAX (16) and force-flushes mid-movie (MotK intro
-@@ -5673,7 +6660,10 @@
+@@ -5673,7 +6858,10 @@
   * smaller texture A0s so post-FMV menus keep VRAM pages coherent.
   * On leave: clear the skipped FB union in the FBO — do NOT restage CPU RGB888
   * as 1555 (that painted MotK title rainbow/static). */
@@ -9998,7 +10244,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (!ctx_depth24() || w <= 0 || h <= 0) return 0;
      GpuDisplayInfo di;
      gpu_get_display_info(&di);
-@@ -5681,51 +6671,17 @@
+@@ -5681,51 +6869,17 @@
      int fb_h = (int)di.height;
      if (fb_w < 8) fb_w = 8;
      if (fb_h < 1) fb_h = 1;
@@ -10052,7 +10298,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      int x0 = s_d24_skip_fb.x0, y0 = s_d24_skip_fb.y0;
      int x1 = s_d24_skip_fb.x1, y1 = s_d24_skip_fb.y1;
      int rw = x1 - x0 + 1, rh = y1 - y0 + 1;
-@@ -5740,8 +6696,9 @@
+@@ -5740,8 +6894,9 @@
      glClearStencil(0);
      glStencilMask(0xFF);
      glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -10063,7 +10309,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
          p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_raw_fbo);
          glViewport(0, 0, VRAM_W, VRAM_H);
          glScissor(x0, y0, rw, rh);
-@@ -5750,83 +6707,43 @@
+@@ -5750,83 +6905,43 @@
      glDisable(GL_SCISSOR_TEST);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
      rect_add(&s_pack_dirty, x0, y0, x1, y1);
@@ -10155,7 +10401,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
  /* ---- context init / present -------------------------------------------- */
  static void upload_present_tex(const uint32_t *pixels, int w, int h, int linear) {
-@@ -5845,142 +6762,15 @@
+@@ -5845,142 +6960,15 @@
      }
  }
  
@@ -10299,7 +10545,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* Letterbox: largest num:den rect centered in the drawable. */
-@@ -6008,6 +6798,18 @@
+@@ -6008,6 +6996,18 @@
      return t;
  }
  
@@ -10318,7 +10564,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static int make_fbo(GLuint *out_fbo, GLuint color_tex, GLuint stencil_rb) {
      p_glGenFramebuffers(1, out_fbo);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, *out_fbo);
-@@ -6016,7 +6818,6 @@
+@@ -6016,7 +7016,6 @@
          p_glFramebufferRenderbuffer(PSXGL_FRAMEBUFFER, PSXGL_DEPTH_STENCIL_ATTACHMENT,
                                      PSXGL_RENDERBUFFER, stencil_rb);
      GLenum st = p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER);
@@ -10326,7 +10572,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
      if (st != PSXGL_FRAMEBUFFER_COMPLETE) {
          fprintf(stdout, "psxrecomp: GL FBO incomplete (0x%X)\n", st);
-@@ -6025,163 +6826,353 @@
+@@ -6025,163 +7024,350 @@
      return 1;
  }
  
@@ -10498,11 +10744,8 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    raster_shift(s_blit_uShift, s_hr_scale);
 +    p_glUseProgram(0);
 +    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-+    const int canonical_w = VRAM_W * s_hr_scale, canonical_h = VRAM_H * s_hr_scale;
-+    const int wanted_scratch_w = g_wide_w * s_scale > canonical_w ? g_wide_w * s_scale : canonical_w;
-+    const int wanted_scratch_h = g_wide_w > 0 ? VRAM_H * s_scale : canonical_h;
-+    if (wanted_scratch_w < s_scratch_w || wanted_scratch_h < s_scratch_h)
-+        (void)replace_scratch_target(wanted_scratch_w, wanted_scratch_h);
++    /* Only canonical copies use scratch unconditionally. Wide row moves and stencil rebuilds grow it on demand. */
++    if (w < s_scratch_w || h < s_scratch_h) (void)replace_scratch_target(w, h);
 +    fprintf(stdout, "psxrecomp: canonical VRAM %dx, visible render %dx\n", s_hr_scale, s_scale);
 +    return 1;
 +fail:
@@ -10800,7 +11043,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        s_geo_prog  = build_program_ex(geo_vs ? geo_vs : GEO_VS, GEO_FS, 0, "geometry");
 +        s_tex_prog  = build_program_ex(tex_fs ? tex_vs : TEX_VS, tex_fs ? tex_fs : TEX_FS, 1, "texture");
 +        s_near_shader = tex_fs != NULL;
-+        native_clear_init(tex_fs ? tex_vs : NULL);
++        native_clear_init(tex_fs ? tex_vs : NULL, tex_fs);
 +        free(geo_vs);
 +        free(tex_vs);
 +        free(tex_fs);
@@ -10826,7 +11069,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      /* Force the driver's first texture-upload allocation while the renderer is
       * initializing. NVIDIA otherwise defers it until the first MDEC frame,
       * producing a measured ~33 ms glTexSubImage hitch and an audible underrun. */
-@@ -6197,51 +7188,25 @@
+@@ -6197,51 +7383,25 @@
          glFinish();
      }
  
@@ -10888,7 +11131,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      s_uBlitSrc     = p_glGetUniformLocation(s_blit_prog, "u_src");
      s_uBlitPass    = p_glGetUniformLocation(s_blit_prog, "u_stp_pass");
      s_uBlitMaskset = p_glGetUniformLocation(s_blit_prog, "u_maskset");
-@@ -6250,15 +7215,13 @@
+@@ -6250,15 +7410,13 @@
      s_uPackHr    = p_glGetUniformLocation(s_pack_prog, "u_hr");
      s_uPackScale = p_glGetUniformLocation(s_pack_prog, "u_scale");
      s_uStencilSrc = p_glGetUniformLocation(s_stencil_prog, "u_src");
@@ -10911,7 +11154,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      s_geo_uXoff  = p_glGetUniformLocation(s_geo_prog, "u_xoff");
      s_geo_uXhalf = p_glGetUniformLocation(s_geo_prog, "u_xhalf");
      s_tex_uXoff  = p_glGetUniformLocation(s_tex_prog, "u_xoff");
-@@ -6267,12 +7230,55 @@
+@@ -6267,12 +7425,55 @@
      s_geo_uXcenter = p_glGetUniformLocation(s_geo_prog, "u_xcenter");
      s_tex_uXscale  = p_glGetUniformLocation(s_tex_prog, "u_xscale");
      s_tex_uXcenter = p_glGetUniformLocation(s_tex_prog, "u_xcenter");
@@ -10967,7 +11210,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
      /* Sample-grid alignment shift: half an HR pixel, set once (S is fixed
       * for the lifetime of the pipeline). Backed off by 1/64 native px so
-@@ -6282,19 +7288,8 @@
+@@ -6282,19 +7483,8 @@
       * PS1 texel for |uv slope| < 64; mirrored (negative-slope) mappings can
       * be off by one texel at exact-integer uv — accepted. */
      {
@@ -10988,7 +11231,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
          /* Native-wide projection defaults: x translation 0, clip half-extent
           * 512 — so the GEO_VS x term reduces to (x+u_shift)/512-1, bit-identical
           * to the pre-native-wide projection. The wide passes set these, then
-@@ -6302,11 +7297,11 @@
+@@ -6302,11 +7492,11 @@
          p_glUniform1f(s_geo_uXoff, 0.0f);
          p_glUniform1f(s_geo_uXhalf, 512.0f);
          p_glUseProgram(s_tex_prog);
@@ -11002,7 +11245,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
          p_glUseProgram(0);
      }
  
-@@ -6314,31 +7309,47 @@
+@@ -6314,31 +7504,47 @@
      p_glBindVertexArray(s_geo_vao);
      p_glGenBuffers(1, &s_geo_vbo);
      p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_geo_vbo);
@@ -11069,7 +11312,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      }
  
      p_glGenVertexArrays(1, &s_blit_vao);
-@@ -6362,11 +7373,9 @@
+@@ -6362,11 +7568,9 @@
      glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
      rect_clear(&s_pack_dirty);
@@ -11081,7 +11324,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      s_stencil_valid = 1;
      for (int i = 0; i < PRES_ROWS; i++) s_present_dirty[i] = ~0ull;
      s_last_present_path = -1;
-@@ -6375,233 +7384,92 @@
+@@ -6375,233 +7579,92 @@
       * widescreen game calls wide_configure + wide_set_target). */
      for (int i = 0; i < WIDE_MAX_SURF; i++) {
          s_wide_tex[i] = 0; s_wide_fbo[i] = 0; s_wide_base[i] = -1;
@@ -11384,7 +11627,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  
      /* All-or-nothing: any missing entry point / failed shader / bad FBO means
       * the whole GL renderer is unavailable and the runtime stays on the pure
-@@ -6613,145 +7481,250 @@
+@@ -6613,145 +7676,267 @@
          glBindTexture(GL_TEXTURE_2D, s_present_tex);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -11398,7 +11641,11 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            s_movie_uUvRect = p_glGetUniformLocation(s_movie_prog, "u_uv_rect");
 +            s_movie_uBounds = p_glGetUniformLocation(s_movie_prog, "u_bounds");
 +        }
-+        s_ssao_prog = link_fragment(present_vertex, SSAO_FS, 0, "SSAO");
++        s_ssao_mask_prog = link_fragment(present_vertex, SSAO_TAP_MASK_FS, 0, "AO tap mask");
++        char *masked_ao = s_ssao_mask_prog ? shader_variant(SSAO_FS, "#define AO_READ_TAP_MASK\n", "", "") : NULL;
++        s_ssao_prog = masked_ao ? link_fragment(present_vertex, masked_ao, 0, "masked SSAO") : 0;
++        free(masked_ao);
++        if (!s_ssao_prog) s_ssao_prog = link_fragment(present_vertex, SSAO_FS, 0, "SSAO");
 +        s_ssao_mix_prog = link_fragment(present_vertex, SSAO_MIX_FS, 0, "SSAO mix");
 +        s_aa_prog = link_fragment(present_vertex, AA_FS, 0, "anti-aliasing");
 +        s_rim_prog = link_fragment(present_vertex, RIM_FS, 0, "rim");
@@ -11447,6 +11694,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            s_ssao_mix_uGrid = p_glGetUniformLocation(s_ssao_mix_prog, "u_ao_grid");
 +            s_ssao_uDepth = p_glGetUniformLocation(s_ssao_prog, "u_depth");
 +            s_ssao_uTex = p_glGetUniformLocation(s_ssao_prog, "u_tex");
++            s_ssao_uTapMask = p_glGetUniformLocation(s_ssao_prog, "u_tap_mask");
 +            s_ssao_uFade = p_glGetUniformLocation(s_ssao_prog, "u_fade");
 +            s_ssao_uUvRect = p_glGetUniformLocation(s_ssao_prog, "u_uv_rect");
 +            s_ssao_uTexel = p_glGetUniformLocation(s_ssao_prog, "u_span");
@@ -11544,6 +11792,14 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +#endif
 +}
 +
++#ifdef PSX_GL_COMPOSITION
++#include "game/render/gl_output.inc"
++#else
++#define output_target(thread) 0
++#define output_row(thread, y, height) (y)
++#define output_begin(enabled, width, height) 0
++#define output_finish(shown) ((void)0)
++#endif
 +#include "gpu_gl_swap_recovery.c.inc"
 +
 +
@@ -11595,6 +11851,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        const int context_current = glcap_make_current(s_win, s_ctx) == 0;
 +        if (context_current && s_interp_draw_fence) p_glDeleteSync(s_interp_draw_fence);
 +        s_interp_draw_fence = NULL;
++        if (context_current && s_interp_quarter_fence) p_glDeleteSync(s_interp_quarter_fence);
++        s_interp_quarter_fence = NULL;
++        s_interp_quarter_capture = 0;
 +        interp_picture_release(context_current);
 +        s_interp_glow_prog = 0;
 +        s_interp_retry = 0;
@@ -11610,6 +11869,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        s_layer_shown = -1;
 +        s_layer_failed = 0;
 +        if (context_current) ensure_cpu();
++        native_materials_release(context_current);
 +        temporal_release(context_current);
 +        ssao_main_release(context_current);
 +        deferred_vram_release(context_current);
@@ -11738,7 +11998,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* CPU-readout present (24-bit FMV frames and the PSX_GL_FORCE_CPU_PRESENT
-@@ -6759,188 +7732,157 @@
+@@ -6759,302 +7944,186 @@
   * force_4_3 pins the rect to native 4:3 regardless of the display aspect —
   * FMVs are authored 4:3 and have no GTE squash to compensate a stretch, so
   * widescreen presents them pillarboxed instead of distorted. */
@@ -12003,17 +12263,17 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      pres_record(GL_PRES_CPU, 0, 0, src_w, src_h, lx, ly, lw, lh);
 -    hold_capture_drawable();
 +    ddgi_probe_begin_picture(0);
-+    const uint64_t probe_swap = s_pres_seq - 1u;
 +    render_host_ui_for_swap(ww, wh);
 +    shown_capture(0, 1.0f);
      latency_ring_mark(LAT_SWAP_BEGIN);
 -    gl_swap_with_osd();
-+    gl_window_swap(&s_game_clock, NULL);
-+    ddgi_probe_presented(0, 1.0f, probe_swap);
++    uint64_t finished = 0;
++    const int swapped = gl_window_swap(&s_game_clock, &finished);
      latency_ring_mark(LAT_SWAP_END);
 -    s_probe_swap++;
-+    interp_direct_presented(ww, wh);
-     present_force_consumed();
+-    present_force_consumed();
++    interp_direct_presented(ww, wh, swapped, finished);
++    if (swapped) present_force_consumed();
      s_last_present_path = GL_PRES_CPU;
  }
  
@@ -12040,20 +12300,20 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      pres_record(GL_PRES_BLANK, 0, 0, 0, 0, 0, 0, ww, wh);
 -    hold_capture_drawable();
 +    ddgi_probe_begin_picture(0);
-+    const uint64_t probe_swap = s_pres_seq - 1u;
 +    render_host_ui_for_swap(ww, wh);
 +    shown_capture(0, 1.0f);
      latency_ring_mark(LAT_SWAP_BEGIN);
 -    gl_swap_with_osd();
-+    gl_window_swap(&s_game_clock, NULL);
-+    ddgi_probe_presented(0, 1.0f, probe_swap);
++    uint64_t finished = 0;
++    const int swapped = gl_window_swap(&s_game_clock, &finished);
      latency_ring_mark(LAT_SWAP_END);
 -    s_probe_swap++;
-+    interp_direct_presented(ww, wh);
-     present_force_consumed();
+-    present_force_consumed();
++    interp_direct_presented(ww, wh, swapped, finished);
++    if (swapped) present_force_consumed();
      s_last_present_path = GL_PRES_BLANK;
  }
-@@ -6948,113 +7890,30 @@
+ 
  /* Sync the authoritative FBO down into CPU VRAM (no-op when current).
   * Screenshots / debug server. Not for 24-bit FMV scanout (see flush). */
  void gl_renderer_sync_cpu(void) {
@@ -12178,7 +12438,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (!s_raster_ok) return;
      flush_flat_batch();
      flush_tex_batch();
-@@ -7066,10 +7925,12 @@
+@@ -7066,10 +8135,12 @@
   * VRAM — lets a probe diff FBO truth against CPU truth. Returns 0 when the
   * GL pipeline is inactive (software backend). */
  int gl_renderer_fbo_peek(int x, int y, int w, int h, uint16_t *out) {
@@ -12192,7 +12452,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      flush_cpu_upload();
      rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
      pack_flush();
-@@ -7082,21 +7943,6 @@
+@@ -7082,21 +8153,6 @@
      return 1;
  }
  
@@ -12214,7 +12474,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  /* Diagnostic (debug server "gl_vram_diff"): full-VRAM comparison of the
   * GPU-side truth (FBO via pack) against the CPU array, WITHOUT writing
   * either. Reports mismatch count + bounding box + a few sample coords.
-@@ -7104,10 +7950,12 @@
+@@ -7104,10 +8160,12 @@
   * at upload-only scenes the two must match exactly. */
  int gl_renderer_vram_diff(uint32_t *count, int bbox[4],
                            int samples[8][2], uint16_t samples_px[8][2]) {
@@ -12228,7 +12488,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      flush_cpu_upload();
      /* Force a full pack: the diff must read FBO truth even where the
       * raw-mirror invariant (raw == FBO outside s_pack_dirty) is broken —
-@@ -7142,7 +7990,7 @@
+@@ -7142,7 +8200,7 @@
  
  /* Diagnostic state for the debug server: coherency flags + dirty rects. */
  void gl_renderer_diag(int *gpu_dirty, int pending[5], int pack[5]) {
@@ -12237,7 +12497,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (gpu_dirty) *gpu_dirty = s_gpu_dirty;
      if (pending) {
          /* [0] = pending rect count; [1..4] = union bbox (diagnostic only —
-@@ -7179,47 +8027,19 @@
+@@ -7179,47 +8237,19 @@
   * ------------------------------------------------------------------------- */
  
  static void wide_free_all(void) {
@@ -12292,7 +12552,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* Lazily allocate (or find) the wide FBO+tex for base_x. Returns the FBO id, or
-@@ -7228,40 +8048,32 @@
+@@ -7228,40 +8258,32 @@
      if (g_wide_w <= 0) return 0;
      for (int i = 0; i < WIDE_MAX_SURF; i++)
          if (s_wide_fbo[i] && s_wide_base[i] == base_x) return s_wide_fbo[i];
@@ -12355,7 +12615,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
              return s_wide_fbo[i];
          }
      }
-@@ -7271,39 +8083,30 @@
+@@ -7271,39 +8293,30 @@
  /* Enable native-wide with a wide width + centering offset (native px), or
   * disable (wide_w <= 0). Re-allocates if the width changed. Mirrors
   * sw_wide_configure. */
@@ -12407,7 +12667,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* Stop mirroring (offscreen draws that don't target a framebuffer). */
-@@ -7312,62 +8115,214 @@
+@@ -7312,62 +8325,214 @@
  /* Mirror a framebuffer clear: fill the full wide width over [y, y+h) of the
   * surface for base_x, so the revealed margins are clean. Mirrors sw_wide_clear:
   * a scissored glClear with the 1555 color converted to RGBA8 (alpha = bit15). */
@@ -12507,7 +12767,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +                s_geometry_correction?s_camera_mode:PSX_CAMERA_LEGACY,s_yaw_center_y_relative,s_yaw_focal_x,s_yaw_focal_y,
 +                s_off_y,gpu_scene_flow_clock(),teleport_warp));
 +        }
-+        const int atmospheric_fog = night_draw(&s_night_game, sky_view, sky_view, 1.0f, g_wide_w, y, s_scale, s_yaw_focal_x, s_yaw_focal_y, s_raw_tex);
++        const int atmospheric_fog = night_draw(&s_night_game, sky_view, sky_view, 1.0f, g_wide_w, y, s_scale, s_yaw_focal_x, s_yaw_focal_y, s_raw_tex, y0, y1, NIGHT_PRESERVE_STATE);
 +#ifdef PSX_HAS_GAME_HOST
 +        if (full_band && surface >= 0) cloud_store_band(surface,y,sky_view,atmospheric_fog);
 +#else
@@ -12647,7 +12907,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      glViewport(0, 0, W, H);
      glEnable(GL_SCISSOR_TEST);
      glClearColor(r, g, b, a);
-@@ -7384,112 +8339,7 @@
+@@ -7384,112 +8549,7 @@
      glDisable(GL_SCISSOR_TEST);
      p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
      gl_perf_mirror_end();
@@ -12761,7 +13021,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* Present source: read the wide FBO for the displayed buffer (base_x) into the
-@@ -7516,21 +8366,20 @@
+@@ -7516,21 +8576,20 @@
      /* Fold any pending CPU->VRAM uploads into the canonical FBO first (uploads
       * are never mirrored to wide, but draws after them are; keep op order) and
       * make sure all wide-FBO draws have completed before the readback. */
@@ -12789,7 +13049,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      uint32_t *tmp = (uint32_t *)malloc((size_t)W * out_h * sizeof(uint32_t));
      if (!tmp) return 0;
      p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, fbo);
-@@ -7570,12 +8419,12 @@
+@@ -7570,12 +8629,12 @@
      if (!fbo) return 0;
      flush_tex_batch();
      flush_cpu_upload();
@@ -12806,7 +13066,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      uint32_t *tmp = (uint32_t *)malloc((size_t)W * H * sizeof(uint32_t));
      if (!tmp) return 0;
      p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, fbo);
-@@ -7585,8 +8434,7 @@
+@@ -7585,8 +8644,7 @@
      /* Same orientation reasoning as glb_render_wide_display: glReadPixels row 0 =
       * PS1 top scanline, so copy straight (top-down). */
      int count = 0;
@@ -12816,7 +13076,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      free(tmp);
      if (ow) *ow = W;
      if (oh) *oh = H;
-@@ -7640,7 +8488,7 @@
+@@ -7640,7 +8698,7 @@
  static int    s_mq_open = 0;           /* begin issued, end pending        */
  static int    s_mq_ok = 0;             /* glQueryCounter available         */
  
@@ -12825,7 +13085,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static GLuint   s_pf_scene_q[GLPERF_NBUF];
  static GLuint   s_pf_present_q[GLPERF_NBUF];
  static int      s_pf_b = 0;            /* buffer for the CURRENT frame         */
-@@ -7662,13 +8510,6 @@
+@@ -7662,13 +8720,6 @@
  static GlPerfSample s_pf_ring[GLPERF_RING];
  static uint64_t     s_pf_ring_seq = 0;
  
@@ -12839,7 +13099,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  static void gl_perf_init(void) {
  #ifdef PSX_NO_DEBUG_TOOLS
      return;
-@@ -7702,13 +8543,15 @@
+@@ -7702,13 +8753,15 @@
  /* Bracket ONE native-wide mirror pass (called from the wide-mirror draw sites).
   * Timestamp pairs, not TIME_ELAPSED — see the pool comment above. */
  static void gl_perf_mirror_begin(void) {
@@ -12856,7 +13116,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (!s_pf_on || !s_mq_ok || !s_mq_open) return;
      int b = s_pf_b;
      p_glQueryCounter(s_mq_q[b][s_mq_n[b] * 2 + 1], GL_TIMESTAMP);
-@@ -7718,21 +8561,21 @@
+@@ -7718,21 +8771,21 @@
  
  /* Top of present (after flush_cpu_upload, before clear/blit). */
  static void gl_perf_present_enter(void) {
@@ -12884,7 +13144,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      uint64_t now = SDL_GetPerformanceCounter();
      s_pf_enter = now;
      s_pf_total_pending = s_pf_last_enter
-@@ -7753,7 +8596,9 @@
+@@ -7753,7 +8806,9 @@
  
  /* End of present (after SwapWindow). wide = native-wide path. */
  static void gl_perf_present_exit(int wide) {
@@ -12895,7 +13155,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      uint64_t now = SDL_GetPerformanceCounter();
      p_glEndQuery(GL_TIME_ELAPSED);   /* end present_q[b] */
      s_pf_buf_total[s_pf_b] = s_pf_total_pending;
-@@ -7805,21 +8650,13 @@
+@@ -7805,21 +8860,13 @@
  /* Cumulative textured fraction of scene prims (decides flat vs textured batching
   * priority). out_tex_frac = textured/total since boot; returns total prim count. */
  uint64_t gl_renderer_perf_prim_split(double *out_tex_frac) {
@@ -12919,7 +13179,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      for (int i = 0; i < 18; i++) out[i] = 0.0;
      if (!s_pf_on) return 0;
      int navail = (int)(s_pf_ring_seq < (uint64_t)GLPERF_RING ? s_pf_ring_seq : GLPERF_RING);
-@@ -7853,247 +8690,829 @@
+@@ -7853,247 +8900,993 @@
  }
  
  /* Native-wide mirror ablation (perf attribution): see s_ws_ablate. */
@@ -12994,15 +13254,15 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        glViewport(0, 0, t->w, t->h);
 +        return grown;
 +    }
-+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-+    glViewport(lx, ly, lw, lh);
++    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, output_target(thread));
++    glViewport(lx, output_row(thread, ly, lh), lw, lh);
 +    return 0;
 +}
 +
 +static void aa_end(int thread, GLuint vao, int grown, int edges, int lx, int ly, int lw, int lh) {
 +    if (!grown) return;
-+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-+    glViewport(lx, ly, lw, lh);
++    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, output_target(thread));
++    glViewport(lx, output_row(thread, ly, lh), lw, lh);
 +    p_glActiveTexture(PSXGL_TEXTURE0);
 +    glBindTexture(GL_TEXTURE_2D, s_aa_target[thread].tex);
 +    p_glUseProgram(s_aa_prog);
@@ -13030,6 +13290,8 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +typedef struct {
 +    GLuint depth_fbo, depth, shade_fbo, shade;
 +    int w, h, shade_w, shade_h;
++    GLuint mask_fbo, mask;
++    int mask_w, mask_h, mask_failed;
 +    SsaoCacheKey cached;
 +} SsaoTargets;
 +static SsaoTargets s_ssao_main, s_ssao_thread;
@@ -13037,12 +13299,16 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +static void ssao_targets_release(SsaoTargets *t) {
 +    delete_scale_target(&t->depth_fbo, &t->depth, NULL);
 +    delete_scale_target(&t->shade_fbo, &t->shade, NULL);
++    delete_scale_target(&t->mask_fbo, &t->mask, NULL);
 +    memset(t, 0, sizeof *t);
 +}
 +
 +static void ssao_main_release(int context_current) {
 +    if (s_ddgi_version_diag > 0) fprintf(stderr, "probe swap total: %llu\n", (unsigned long long)ddgi_probe_swaps());
 +    ddgi_probe_release(context_current);
++    if (context_current && s_ssao_mask_prog) p_glDeleteProgram(s_ssao_mask_prog);
++    s_ssao_mask_prog = 0;
++    s_ssao_uTapMask = -1;
 +    if (context_current) ssao_targets_release(&s_ssao_main);
 +    else memset(&s_ssao_main, 0, sizeof s_ssao_main);
 +}
@@ -13073,6 +13339,32 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        t->shade_h = lh;
 +    }
 +    return 1;
++}
++
++/* Each 4x4 block stores only the material test for the 16 spiral taps. Depth keeps its own sampling rule. */
++static int ssao_tap_mask(SsaoTargets *t, GLuint color, int w, int h) {
++    if (s_ssao_uTapMask < 0 || !s_ssao_mask_prog || t->mask_failed || s_ssao != 1 ||
++        (int64_t)w * h >= 16 * (int64_t)t->shade_w * t->shade_h) return 0;
++    const int cols = (w + 3) / 4, rows = (h + 3) / 4;
++    p_glActiveTexture(PSXGL_TEXTURE0);
++    if (!t->mask_fbo || t->mask_w < cols || t->mask_h < rows) {
++        delete_scale_target(&t->mask_fbo, &t->mask, NULL);
++        t->mask = make_tex(PSXGL_R16UI, cols, rows, PSXGL_RED_INTEGER, GL_UNSIGNED_SHORT);
++        const int ready = t->mask && make_fbo(&t->mask_fbo, t->mask, 0);
++        if (!wide_transfer_succeeded() || !ready || !t->mask_fbo) goto failed;
++        t->mask_w = cols;
++        t->mask_h = rows;
++    }
++    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, t->mask_fbo);
++    glViewport(0, 0, cols, rows);
++    glBindTexture(GL_TEXTURE_2D, color);
++    p_glUseProgram(s_ssao_mask_prog);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    if (wide_transfer_succeeded()) return 1;
++failed:
++    delete_scale_target(&t->mask_fbo, &t->mask, NULL);
++    t->mask_failed = 1;
++    return 0;
 +}
 +
 +static int temporal_expired(uint64_t expires) {
@@ -13137,6 +13429,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 +    p_glBindVertexArray(vao);
 +    if (shade && !cached) {
++        if (temporal_expired(expires)) return -1;
++        gz_begin_at(thread, GZ_SHADE_AO);
++        const int masked = light.ao[1] > 0.0f && ssao_tap_mask(t, color, w, h);
 +        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, t->shade_fbo);
 +        glViewport(0, 0, shade_w, shade_h);
 +        p_glActiveTexture(PSXGL_TEXTURE0 + 1);
@@ -13147,26 +13442,43 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        p_glUniform1i(s_ssao_uDepth, 0);
 +        p_glUniform1i(s_ssao_uTex, 1);
 +        p_glUniform4f(s_ssao_uUvRect, u0, v0, u1, v1);
-+        p_glUniform4f(s_ssao_uTexel, 1.0f / (float)w, 1.0f / (float)h, (float)s_ssao, 0.0f);
++        p_glUniform1i(s_ssao_uTapMask, 2);
++        p_glUniform4f(s_ssao_uTexel, 1.0f / (float)w, 1.0f / (float)h, (float)s_ssao, (float)masked);
 +        p_glUniform4fv(s_ssao_uProj,1,light.projection);
 +        p_glUniform4fv(s_ssao_uViewLens,1,light.view);
 +        p_glUniform4fv(s_ssao_uAo,1,light.ao);
 +        p_glUniform4f(s_ssao_uFade, s_ssao_fade_from, s_ssao_fade_to, s_ssao_tilt, 0.0f);
-+        if (temporal_expired(expires)) return -1;
-+        gz_begin_at(thread, GZ_SHADE_AO);
++        if (temporal_expired(expires)) {
++            gz_end_at(thread);
++            return -1;
++        }
++        if (masked) {
++            p_glActiveTexture(PSXGL_TEXTURE0 + 2);
++            glBindTexture(GL_TEXTURE_2D, t->mask);
++            p_glActiveTexture(PSXGL_TEXTURE0);
++        }
 +        glDrawArrays(GL_TRIANGLES, 0, 3);
 +        gz_end_at(thread);
++        if (masked) {
++            p_glActiveTexture(PSXGL_TEXTURE0 + 2);
++            glBindTexture(GL_TEXTURE_2D, 0);
++            p_glActiveTexture(PSXGL_TEXTURE0);
++        }
 +        if(retained_picture)t->cached=key;
 +    }
 +
 +    if (temporal_expired(expires)) return -1;
++    const GLuint tile_shade = shade && s_ssao == 1 && !s_ssao_view && !s_ddgi_light_view &&
++                              (grid_x < 1.0f || grid_y < 1.0f) ? t->shade : 0;
 +    gz_begin_at(thread, GZ_SHADE_LAMPS);
 +    ddgi_lamp_pass(thread, color, depth, focal_x, focal_y, centre_x, centre_y, w, h, scale,
-+                   u0, v0, u1, v1, lw, lh, lens, teleport_warp);
++                   u0, v0, u1, v1, lw, lh, lens, teleport_warp, tile_shade);
 +    gz_end_at(thread);
 +    if (temporal_expired(expires)) return -1;
 +    gz_begin_at(thread, GZ_SHADE_MIX);
 +    const int grown = aa_begin(thread, (int)((v1 - v0) * (float)h + 0.5f), 1, lx, ly, lw, lh);
++    /* Distance from the image's first row is positive for both clip origins. */
++    const float first_row = grown ? 0.0f : (float)output_row(thread, ly, 0);
 +    p_glActiveTexture(PSXGL_TEXTURE0 + 1);
 +    glBindTexture(GL_TEXTURE_2D, shade ? t->shade : 0);
 +    p_glActiveTexture(PSXGL_TEXTURE0);
@@ -13174,7 +13486,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
 +    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
 +    if (!ddgi_mix_begin(thread, color, depth, glow, focal_x, focal_y, centre_x, centre_y, w, h, scale, u0, v0, u1,
-+                        v1, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, mix_view, (float)grown, lens, grid_x, grid_y)) {
++                        v1, grown ? 0.0f : (float)lx, first_row, mix_view, (float)grown, lens, grid_x, grid_y)) {
 +        p_glUseProgram(s_ssao_mix_prog);
 +        p_glUniform1i(s_ssao_mix_uTex, 0);
 +        p_glUniform1i(s_ssao_mix_uShade, 1);
@@ -13186,7 +13498,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        p_glUniform1i(s_ssao_mix_uDepth, 2);
 +        p_glUniform4f(s_ssao_mix_uGrid, grid_x, grid_y, scale*(1.0f/w), scale*(1.0f/h));
 +        p_glUniform4f(s_ssao_mix_uUvRect, u0, v0, u1, v1);
-+        p_glUniform4f(s_ssao_mix_uSpan, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, mix_view, (float)grown);
++        p_glUniform4f(s_ssao_mix_uSpan, grown ? 0.0f : (float)lx, first_row, mix_view, (float)grown);
 +    }
 +    glDrawArrays(GL_TRIANGLES, 0, 3);
 +    p_glBindVertexArray(0);
@@ -13276,6 +13588,12 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
 +}
 +
++static void wide_present_lighting(int y, int height) {
++    gz_begin(GZ_DDGI);
++    ddgi_update((float)y + (float)height * 0.5f);
++    gz_end(GZ_DDGI);
++}
++
 +#ifndef PSX_DISABLE_FRAME_INTERPOLATION
 +static int s_temp_scene_depth;  /* the replay is drawing its scene, whose opaque fragments alone leave depth while the shading is on */
 +typedef struct {
@@ -13288,6 +13606,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    int camera_mode, teleport_warp;
 +    DdgiFrame lighting;
 +    GLsync ready, sampled;
++    int copy_observed;
 +} InterpPicture;
 +static InterpPicture s_interp_picture[INTERP_PICTURES];
 +
@@ -13363,6 +13682,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +}
 +
 +static int interp_picture_fence(InterpPicture *p, int checked) {
++    p->copy_observed = 0;
 +    p->ready = p_glFenceSync(PSXGL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 +    if (checked && !wide_transfer_succeeded()) return 0;
 +    if (p->ready) glFlush(); else glFinish();
@@ -13446,48 +13766,150 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +           (scene_current && s_temp_prev.active && ddgi_frame_retains(&s_temp_prev.ddgi, kind, slot, stamp));
 +}
 +
-+static GLuint s_native_clear_prog;
-+static TemporalUniforms s_native_clear_uniforms;
-+static GLint s_native_clear_xoff, s_native_clear_xscale, s_native_clear_xcenter, s_native_clear_camera;
++typedef struct {
++    GLuint program;
++    TemporalUniforms uniforms;
++    GLint xoff, xscale, xcenter, camera, pull, hold;
++} NativeMaterialProgram;
 +
-+static void native_clear_init(const char *vertex_shader) {
-+    s_native_clear_prog = build_depth_program(vertex_shader, s_depth_coverage_enabled);
-+    if (!s_native_clear_prog) { s_depth_coverage_enabled=0; return; }
-+    temporal_uniforms_init(s_native_clear_prog, &s_native_clear_uniforms);
-+    if (s_native_clear_uniforms.opaque_depth < 0) s_depth_coverage_enabled=0;
-+    s_native_clear_xoff = p_glGetUniformLocation(s_native_clear_prog, "u_xoff");
-+    s_native_clear_xscale = p_glGetUniformLocation(s_native_clear_prog, "u_xscale");
-+    s_native_clear_xcenter = p_glGetUniformLocation(s_native_clear_prog, "u_xcenter");
-+    s_native_clear_camera = p_glGetUniformLocation(s_native_clear_prog, "u_camera");
++static NativeMaterialProgram s_native_clear, s_native_solid, s_native_world, s_native_coverage, s_native_sprite;
++
++static void native_material_init(NativeMaterialProgram *material, GLuint program) {
++    *material = (NativeMaterialProgram){0};
++    if (!program) return;
++    material->program = program;
++    temporal_uniforms_init(program, &material->uniforms);
++    material->xoff = p_glGetUniformLocation(program, "u_xoff");
++    material->xscale = p_glGetUniformLocation(program, "u_xscale");
++    material->xcenter = p_glGetUniformLocation(program, "u_xcenter");
++    material->camera = p_glGetUniformLocation(program, "u_camera");
++    material->pull = p_glGetUniformLocation(program, "u_pull");
++    material->hold = p_glGetUniformLocation(program, "u_hold");
 +}
 +
-+static int native_bind_depth(int semi, int dx, int clear) {
-+    if (!s_native_clear_prog) return 0;
-+    TemporalUniforms *u = &s_native_clear_uniforms;
-+    p_glUseProgram(s_native_clear_prog);
++static void native_materials_release(int context_current) {
++    NativeMaterialProgram *programs[] = {&s_native_clear, &s_native_solid, &s_native_world, &s_native_coverage, &s_native_sprite};
++    for (size_t i = 0; i < sizeof programs / sizeof programs[0]; ++i) {
++        if (context_current && programs[i]->program) p_glDeleteProgram(programs[i]->program);
++        *programs[i] = (NativeMaterialProgram){0};
++    }
++    s_native_solid_prog = 0;
++    s_native_material = NATIVE_GENERAL;
++}
++
++static void native_clear_init(const char *vertex_shader, const char *marked_fragment) {
++    native_material_init(&s_native_clear, build_depth_program(vertex_shader, s_depth_coverage_enabled));
++    if (!s_native_clear.program || s_native_clear.uniforms.opaque_depth < 0) s_depth_coverage_enabled = 0;
++    s_native_solid_prog = s_depth_coverage_enabled ? build_solid_depth_program(vertex_shader) : 0;
++    native_material_init(&s_native_solid, s_native_solid_prog);
++    native_material_init(&s_native_coverage, build_world_coverage_program(vertex_shader));
++    native_material_init(&s_native_sprite, build_nearest_sprite_program(vertex_shader, marked_fragment));
++    if (SDL_GL_ExtensionSupported("GL_ARB_shader_image_load_store"))
++        native_material_init(&s_native_world, build_material_variant(vertex_shader, marked_fragment,
++            "#extension GL_ARB_shader_image_load_store : require\n#define PSX_WORLD_EARLY_TESTS\n"
++            "#define PSX_NEAREST_ONLY\n#define PSX_WORLD_TEX_DEPTH 3\n", "nearest world colour"));
++}
++
++/* Only the mirror's read-only world colour pass may run early tests before a texel discards. */
++static void native_choose_material(const float *vertices, int count, int semi, int world, int held, int supp) {
++    s_native_material = NATIVE_GENERAL;
++    if (count <= 0 || s_scale < 4 || s_msaa >= 2 || !s_visual_on || !mirror_depth() || s_mask_check || s_tb_mask ||
++        (s_tb_filter & 31) || s_uv_view || s_zbuffer_oracle) return;
++#ifdef PSX_HAS_GAME_HOST
++    if (s_cloud_tiles_game.enabled) return;
++#endif
++    if (held && !world && !supp && s_native_sprite.program) {
++        for (int i = 0; i < count; ++i)
++            if (!psx_nearest_sprite_vertex(vertices + (size_t)i * TEXV)) return;
++        s_native_material = NATIVE_SPRITE;
++    } else if (world && !held && (semi < 0 || semi == 4) && (s_native_world.program || s_native_coverage.program)) {
++        for (int i = 0; i < count; ++i)
++            if (!psx_plain_world_vertex(vertices + (size_t)i * TEXV)) return;
++        s_native_material = NATIVE_WORLD;
++    }
++}
++
++static void native_bind_geometry(NativeMaterialProgram *material, int dx) {
++    TemporalUniforms *u = &material->uniforms;
++    p_glUseProgram(material->program);
++    geometry_visual_uniforms(u->visual, material->camera, u->options, &u->lens, 1);
++    p_glUniform1f(u->shift, 0.5f / s_scale - 1.0f / 64.0f);
++    p_glUniform1f(material->xoff, (float)dx);
++    p_glUniform1f(u->xhalf, (float)g_wide_w / 2.0f);
++    wide_set_bd_scale(material->xscale, material->xcenter);
++}
++
++static void native_bind_material(NativeMaterialProgram *material, int semi, int dx) {
++    TemporalUniforms *u = &material->uniforms;
++    native_bind_geometry(material, dx);
 +    smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, 1.0f);
 +    edge_dissolve_batch(u->dissolve, u->clear, semi, s_mask_check);
 +    night_terrain_uniform(u->clear, &s_night_game);
-+    geometry_visual_uniforms(u->visual, s_native_clear_camera, u->options, &u->lens, 1);
-+    p_glUniform1f(u->shift, 0.5f / s_scale - 1.0f / 64.0f);
-+    p_glUniform1f(s_native_clear_xoff, (float)dx);
-+    p_glUniform1f(u->xhalf, (float)g_wide_w / 2.0f);
-+    wide_set_bd_scale(s_native_clear_xscale, s_native_clear_xcenter);
-+    sky_uniforms(u->sky, u->sky_frame, u->sky_cells, u->sky_shape, u->sky_irregular, u->sky_grown, u->sky_focal_scale, &u->sky_sent, &s_sky,
-+                 (float)g_wide_cur_base + s_yaw_center_x, (float)s_off_y + s_yaw_center_y_relative, s_yaw_focal_x,
-+                 s_yaw_center_y_relative - 120.0f, presentation_focal_scale());
++    if (material == &s_native_clear)
++        sky_uniforms(u->sky, u->sky_frame, u->sky_cells, u->sky_shape, u->sky_irregular, u->sky_grown, u->sky_focal_scale, &u->sky_sent, &s_sky,
++                     (float)g_wide_cur_base + s_yaw_center_x, (float)s_off_y + s_yaw_center_y_relative, s_yaw_focal_x,
++                     s_yaw_center_y_relative - 120.0f, presentation_focal_scale());
 +    p_glUniform4i(u->twin, s_tb_twin[0], s_tb_twin[1], s_tb_twin[2], s_tb_twin[3]);
 +    p_glUniform1i(u->filter, s_tb_filter);
-+    p_glUniform1i(u->semi, semi < 0 ? 0 : semi);
-+    p_glUniform1i(u->pass, semi < 0 ? 3 : 4);
-+    p_glUniform1i(u->opaque_depth, !clear && s_tb_opaque_any);
++    p_glUniform1i(u->mask, s_tb_mask);
++}
++
++static int native_bind_color(int semi, GLint *mode, GLint *pass) {
++    if (s_native_material == NATIVE_GENERAL) return 0;
++    NativeMaterialProgram *material = s_native_material == NATIVE_WORLD ? &s_native_world : &s_native_sprite;
++    if (!material->program) return 0;
++    TemporalUniforms *u = &material->uniforms;
++    native_bind_material(material, semi, wide_dx());
++    if (s_native_material == NATIVE_WORLD) {
++        p_glUniform1f(material->pull, s_tb_held_back || s_fill_pass != 0.0f ? 0.0f : s_world_margin);
++    } else {
++        const int read = hold_reads_depth(semi);
++        p_glUniform1f(material->hold, read ? 0.0f : s_sprite_hold_share);
++        p_glUniform1i(u->ground_samples, read);
++        if (read) {
++            p_glUniform1f(u->ground_share, s_sprite_hold_share);
++            p_glUniform4f(u->ground_view, (float)s_off_y + s_yaw_center_y_relative, (float)s_scale, s_yaw_focal_y, 0.0f);
++        }
++    }
++    *mode = u->semi;
++    *pass = u->pass;
 +    return 1;
 +}
 +
++static int native_sprite_depth(int semi, int count) {
++    if (s_native_material != NATIVE_SPRITE) return 0;
++    /* Same batch and texture as the colour pass. The ground sampler has already been released. */
++    TemporalUniforms *u = &s_native_sprite.uniforms;
++    p_glUseProgram(s_native_sprite.program);
++    p_glUniform1i(u->ground_samples, 0);
++    p_glUniform1f(s_native_sprite.hold, 0.0f);
++    p_glUniform1i(u->pass, semi < 0 ? 3 : 4);
++    glDrawArrays(GL_TRIANGLES, 0, count);
++    p_glUseProgram(s_tex_prog);
++    return 1;
++}
++
++static GLuint native_bind_depth(int semi, int dx, int clear) {
++    NativeMaterialProgram *material = s_native_material == NATIVE_WORLD && s_native_coverage.program
++        ? &s_native_coverage : &s_native_clear;
++    if (!material->program) return 0;
++    TemporalUniforms *u = &material->uniforms;
++    native_bind_material(material, semi, dx);
++    p_glUniform1i(u->semi, semi < 0 ? 0 : semi);
++    p_glUniform1i(u->pass, semi < 0 ? 3 : 4);
++    p_glUniform1i(u->opaque_depth, !clear && s_tb_opaque_any);
++    return material->program;
++}
++
 +static int native_depth_draw(int nverts, int semi, int dx, int clear,const CameraIndexDraw *indexed) {
-+    if (!native_bind_depth(semi, dx, clear)) return 0;
++    const GLuint depth_program = native_bind_depth(semi, dx, clear);
++    if (!depth_program) return 0;
 +    if (clear) clear_supplemental_depth(GL_TRIANGLES, nverts, s_mask_check,indexed);
-+    else draw_world_depth(s_tb, nverts, !s_tb_held_back, 0,indexed);
++    else if (s_native_solid_prog && s_tb_opaque_any && !s_tb_held_back && !s_tb_supp && s_msaa<2 &&
++             indexed && indexed->solid_count && nverts==indexed->count) {
++        native_bind_geometry(&s_native_solid, dx);
++        draw_partitioned_depth(indexed, depth_program);
++    } else draw_world_depth(s_tb, nverts, !s_tb_held_back, 0,indexed);
 +    p_glUseProgram(s_tex_prog);
 +    return 1;
 +}
@@ -13511,6 +13933,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      s_interp_w = s_interp_h = 0;
 -    s_interp_src_w = s_interp_src_h = 0;
 +    s_interp_start = s_interp_last_capture = 0;
++    s_interp_first_optional = s_interp_quarter_capture = 0;
 +    s_interp_duration = 1;
      s_interp_source_path = -1;
 -    frame_interpolation_schedule_reset(&s_interp_schedule);
@@ -13564,7 +13987,8 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            SDL_AtomicSet(&s_temp_worker_ready, 0);
 +            SDL_AtomicSet(&s_interp_thread_run, 1);
 +            s_interp_thread = SDL_CreateThread(interp_thread_main,
-+                                               "psx-gl-interp", NULL);
++                                               "psx-gl-interp", blend_mode == 2 && effective_hz > 0.0 &&
++                                                   effective_hz <= host_hz ? s_win : NULL);
 +            if (s_interp_thread) interp_match_start();
 +        }
 +        if (!s_interp_thread) {
@@ -13957,7 +14381,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      if (s_interp_valid == 0) {
          s_interp_cur = dst;
          s_interp_valid = 1;
-@@ -8102,2673 +9521,1768 @@
+@@ -8102,2673 +9895,1998 @@
          s_interp_cur = dst;
          s_interp_valid = 2;
      }
@@ -14316,7 +14740,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +}
 +
 +static int interp_capture(GLuint fbo, int x, int y, int w, int h,
-+                          int linear, int force_4_3, int source_path, int multisample_surface) {
++                          int linear, int force_4_3, int source_path, int multisample_surface, int *lighting_pending) {
 +    if (!s_interp_enabled || s_interp_suspended || !fbo || w <= 0 || h <= 0) return 0;
 +    if (s_interp_retry && SDL_GetPerformanceCounter() < s_interp_retry) return 0;
 +    const int capture_scale = source_path == GL_PRES_VRAM ? s_hr_scale : s_scale;
@@ -14377,6 +14801,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        s_interp_direct_cycle = 0;
 +        s_interp_direct_pending = 0;
 +        s_interp_native_pending.capture = 0;
++        s_interp_first_optional = s_interp_quarter_capture = 0;
 +        s_interp_valid = 0;
 +        s_interp_w = pw; s_interp_h = ph;
 +        s_interp_prev = s_interp_cur = 0;
@@ -14395,6 +14820,12 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    SDL_UnlockMutex(s_interp_mutex);
 +
 +    InterpPicture *picture = &s_interp_picture[dst];
++    /* The match worker only reads geometry and cannot publish until the copy is submitted.
++     * DDGI reserves shared banks under the presenter mutex, so run it outside that lock. */
++    if (lighting_pending && *lighting_pending) {
++        wide_present_lighting(y, h);
++        *lighting_pending = 0;
++    }
 +    const int direct_resolve = multisample_surface >= 0;
 +    const GLuint source = direct_resolve ? s_wide_ms_fbo[multisample_surface] : fbo;
 +    wide_depth_shown(fbo, y, h);
@@ -14449,6 +14880,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    int ready;
 +    if (matching) {
 +        ready = s_interp_valid >= 2;
++        if (lighting_pending) scene->ddgi = picture->lighting;
 +        s_match_retired = (int)(scene - s_temp_build);
 +        if (independent) {
 +            s_interp_native_pending = (InterpNativeCapture){s_interp_captures + 1u, presented, cycle,
@@ -14523,10 +14955,18 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    SDL_UnlockMutex(s_interp_mutex);
 +}
 +
-+static void interp_direct_presented(int ww, int wh) {
-+    if (!s_interp_enabled || !s_interp_mutex) return;
-+    const uint64_t swapped = SDL_GetPerformanceCounter();
++static void interp_direct_result(int ww, int wh, int accepted, uint64_t swapped) {
++    if (!s_interp_enabled || !s_interp_mutex) {
++        shown_finish(accepted, swapped);
++        return;
++    }
 +    SDL_LockMutex(s_interp_mutex);
++    if (!accepted) {
++        s_interp_direct_pending = 0;
++        shown_finish(0, 0);
++        SDL_UnlockMutex(s_interp_mutex);
++        return;
++    }
 +    s_interp_swap_at = swapped;
 +    if (s_interp_direct_pending) {
 +        s_interp_direct_cycle = s_interp_pending_cycle;
@@ -14536,6 +14976,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        s_interp_shown_hidden = s_game_clock.hidden_rows;
 +        s_interp_shown_layer = s_layer_generation;
 +    }
++    shown_finish(1, swapped);
 +    if (interp_direct_matches()) {
 +        psx_shown_script_presented(&s_script);
 +        SDL_CondBroadcast(s_script_cond);
@@ -14574,7 +15015,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    }
 +    if (alpha < 1.0f && s_interp_picture[prev].ready)
 +        gz_wait(1, s_interp_picture[prev].ready);
-+    if (s_interp_picture[image].ready)
++    if (s_interp_picture[image].ready && !s_interp_picture[image].copy_observed)
 +        gz_wait(1, s_interp_picture[image].ready);
 +    if (temporal_expired(expires)) return -1.0f;
 +    if (s_interp_blend_mode == 2 && alpha >= 1.0f && picture->has_depth) {
@@ -14667,6 +15108,14 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +}
 +int gl_renderer_recording_shown(void) { return s_shown_left > 0; }
 +
++static void shown_release(void) {
++    free(s_shown_pixels);
++    free(s_shown_meta);
++    s_shown_pixels = NULL;
++    s_shown_meta = NULL;
++    s_shown_left = 0;
++}
++
 +static void shown_write(void) {
 +    char path[640];
 +    FILE *list;
@@ -14713,39 +15162,55 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +#else
 +    (void)complete;
 +#endif
-+    free(s_shown_pixels);
-+    free(s_shown_meta);
-+    s_shown_pixels = NULL;
-+    s_shown_meta = NULL;
++    shown_release();
 +}
 +
 +/* The picture in `source`'s rectangle, the back buffer where `source` is 0, read back `width` by `height`. */
-+static void shown_read(GLuint source, int x, int y, int ww, int wh, int width, int height, uint8_t *into) {
-+    GLint bound = 0;
++static int shown_read(GLuint source, int x, int y, int ww, int wh, int width, int height, uint8_t *into) {
++    if (!wide_transfer_ready()) return 0;
++    GLint bound = 0, read = 0, draw = 0, alignment = 4, row_length = 0, skip_rows = 0, skip_pixels = 0, pack = 0;
++    int success = 0;
 +    GLuint fbo = 0, texture = 0;
 +    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
 +    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
++    glGetIntegerv(0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */, &read);
++    glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &draw);
++    glGetIntegerv(0x88ED /* GL_PIXEL_PACK_BUFFER_BINDING */, &pack);
++    glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
++    glGetIntegerv(GL_PACK_ROW_LENGTH, &row_length);
++    glGetIntegerv(GL_PACK_SKIP_ROWS, &skip_rows);
++    glGetIntegerv(GL_PACK_SKIP_PIXELS, &skip_pixels);
++    if (!wide_transfer_succeeded() || pack || row_length || skip_rows || skip_pixels) return 0;
 +    glGenTextures(1, &texture);
++    p_glGenFramebuffers(1, &fbo);
++    if (!wide_transfer_succeeded() || !texture || !fbo) goto cleanup;
 +    glBindTexture(GL_TEXTURE_2D, texture);
 +    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 +    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 +    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-+    p_glGenFramebuffers(1, &fbo);
 +    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, fbo);
 +    p_glFramebufferTexture2D(PSXGL_DRAW_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
++    if (!wide_transfer_succeeded() || p_glCheckFramebufferStatus(PSXGL_DRAW_FRAMEBUFFER) != PSXGL_FRAMEBUFFER_COMPLETE)
++        goto cleanup;
 +    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, source);
 +    if (!source) glReadBuffer(GL_BACK);
 +    glDisable(GL_SCISSOR_TEST);
 +    p_glBlitFramebuffer(x, y, x + ww, y + wh, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
++    if (!wide_transfer_succeeded()) goto cleanup;
 +    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, fbo);
 +    glPixelStorei(GL_PACK_ALIGNMENT, 1);
++    if (!wide_transfer_succeeded()) goto cleanup;
 +    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, into);
-+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-+    p_glDeleteFramebuffers(1, &fbo);
++    success = wide_transfer_succeeded();
++cleanup:
++    glPixelStorei(GL_PACK_ALIGNMENT, alignment);
++    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, (GLuint)read);
++    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, (GLuint)draw);
++    if (fbo) p_glDeleteFramebuffers(1, &fbo);
 +    glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
-+    glDeleteTextures(1, &texture);
++    if (texture) glDeleteTextures(1, &texture);
 +    if (scissor) glEnable(GL_SCISSOR_TEST);
++    return wide_transfer_succeeded() && success;
 +}
 +
 +/* A replay capsule's preview: one picture of what reaches the screen, read back the asked width wide and copied out once, rows top down.
@@ -14843,8 +15308,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    SDL_AtomicUnlock(&s_snap_lock);
 +    return width;
 +}
-+void gpu_shown_snapshot_store(uint8_t *down,int width,int height,int sequence) {
++static void shown_snapshot_finish(uint8_t *down, int width, int height, int sequence, int complete) {
 +    SDL_AtomicLock(&s_snap_lock);
++    const int retry = !complete && s_snap_state == SNAP_READING && !s_snap_dropped && !s_snap_queued_width;
 +    free(s_snap_pixels);
 +    s_snap_pixels = down;
 +    s_snap_w = width;
@@ -14852,7 +15318,10 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    s_snap_sequence = sequence;
 +    s_snap_state = down && !s_snap_dropped ? SNAP_WAITING : SNAP_NONE;
 +    s_snap_dropped = 0;
-+    if (s_snap_queued_width) {
++    if (retry) {
++        s_snap_state = SNAP_ASKED;
++        SDL_AtomicSet(&s_snap_pending,1);
++    } else if (s_snap_queued_width) {
 +        s_snap_width = s_snap_queued_width;
 +        s_snap_queued_width = 0;
 +        s_snap_deferred = 0;
@@ -14862,7 +15331,21 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    SDL_AtomicUnlock(&s_snap_lock);
 +}
 +
-+static void shown_snap(int sequence) {
++void gpu_shown_snapshot_store(uint8_t *down,int width,int height,int sequence) {
++    shown_snapshot_finish(down, width, height, sequence, 1);
++}
++
++/* Read the back buffer before swapping, publish the capture only once the window API accepts it. */
++typedef struct {
++    uint64_t session, tick;
++    int kind, width, height, kept, skipped, read_failed;
++    float alpha;
++    int claimed, snap_width, snap_height;
++    uint8_t *snapshot;
++} ShownPending;
++static _Thread_local ShownPending s_pending_shown;
++
++static void shown_snap(void) {
 +    int ww=0,wh=0,width=gpu_shown_snapshot_claim(),height=0;
 +    uint8_t *up=NULL,*down=NULL;
 +    if(!width)return;
@@ -14873,15 +15356,17 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        up = (uint8_t *)malloc((size_t)width * height * 3);
 +        down = (uint8_t *)malloc((size_t)width * height * 3);
 +    }
-+    if (up && down) {
-+        shown_read(0, 0, 0, ww, wh, width, height, up);
++    if (up && down && output_back() && shown_read(0, 0, 0, ww, wh, width, height, up)) {
 +        for (int y = 0; y < height; ++y) memcpy(down + (size_t)y * width * 3, up + (size_t)(height - 1 - y) * width * 3, (size_t)width * 3);
 +    } else {
 +        free(down);
 +        down = NULL;
 +    }
 +    free(up);
-+    gpu_shown_snapshot_store(down,width,height,sequence);
++    s_pending_shown.claimed = 1;
++    s_pending_shown.snapshot = down;
++    s_pending_shown.snap_width = width;
++    s_pending_shown.snap_height = height;
 +}
 +
 +/* A picture for the host's menu to show, made in the context that calls: 0 when it cannot be made. */
@@ -14928,12 +15413,11 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +#endif
 +}
 +
-+static void shown_count(int between) {
++static void shown_count(int between, uint64_t now) {
 +    if (!atomic_load(&s_detailed_logging)) return;
-+    const uint64_t now = SDL_GetPerformanceCounter();
 +    SDL_AtomicLock(&s_shown_count_lock);
-+    if (s_shown_last && now - s_shown_last > s_shown_gap) s_shown_gap = now - s_shown_last;
-+    s_shown_last = now;
++    if (s_shown_last && now > s_shown_last && now - s_shown_last > s_shown_gap) s_shown_gap = now - s_shown_last;
++    if (now > s_shown_last) s_shown_last = now;
 +    ++s_shown_pictures;
 +    if (between) ++s_shown_between;
 +    SDL_AtomicUnlock(&s_shown_count_lock);
@@ -14958,12 +15442,25 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    return only;
 +}
 +
++static void shown_advance(void) {
++    ++s_shown_count;
++    if (--s_shown_left == 0) shown_write();
++#ifdef PSX_SHOWN_CAPTURE_INDICES
++    else s_shown_skip = s_shown_gaps[s_shown_count];
++#endif
++}
++
 +/* kind: 0 a game frame's own swap, 1 the in-between presenter's, whose alpha is the picture's place between the last two
 + * game frames (1 is the later one), 2 a game frame as drawn. */
 +static void shown_keep(GLuint source, int x, int y, int ww, int wh, int kind, float alpha, int script, int logged) {
 +    if (s_shown_left <= 0) return;
-+    if (s_shown_skip > 0) { --s_shown_skip; return; }
++    if (s_shown_skip > 0) {
++        if (kind == 2) --s_shown_skip;
++        else s_pending_shown.skipped = 1;
++        return;
++    }
 +    if (ww <= 0 || wh <= 0) return;
++    uint8_t *pixels;
 +    if (!s_shown_pixels) {
 +        s_shown_w = s_shown_width < ww ? s_shown_width : ww;
 +        s_shown_h = s_shown_w * wh / ww > 0 ? s_shown_w * wh / ww : 1;
@@ -14976,16 +15473,15 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            free(s_shown_meta);
 +            s_shown_pixels = NULL;
 +            s_shown_meta = NULL;
-+            s_shown_left = 0;
-+            return;
++            goto failed;
 +        }
 +    }
-+    shown_read(source, x, y, ww, wh, s_shown_w, s_shown_h, s_shown_pixels + (size_t)s_shown_count * s_shown_w * s_shown_h * 3);
++    pixels = s_shown_pixels + (size_t)s_shown_count * s_shown_w * s_shown_h * 3;
++    if ((!source && !output_back()) || !shown_read(source, x, y, ww, wh, s_shown_w, s_shown_h, pixels)) goto failed;
 +    s_shown_meta[s_shown_count].tick = SDL_GetPerformanceCounter();
 +#ifdef PSX_SHOWN_CAPTURE_INDICES
 +    s_shown_cycles[s_shown_count] = kind == 1 ? s_interp_shown_cycle : rth_replaying() ? s_rthx_cycle : psx_get_cycle_count();
-+    /* Native presents enter the ring before capture. The interpolating presenter commits after its swap. */
-+    s_shown_presents[s_shown_count] = kind == 0 ? s_pres_seq - 1u : s_pres_seq;
++    s_shown_presents[s_shown_count] = s_pres_seq;
 +#endif
 +    s_shown_meta[s_shown_count].alpha = alpha;
 +    s_shown_meta[s_shown_count].kind = kind;
@@ -15004,11 +15500,13 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        placed[6] = s_temp_shown_stats.departed_faces;
 +    }
 +#endif
-+    ++s_shown_count;
-+    if (--s_shown_left == 0) shown_write();
-+#ifdef PSX_SHOWN_CAPTURE_INDICES
-+    else s_shown_skip = s_shown_gaps[s_shown_count];
-+#endif
++    if (kind == 2) shown_advance();
++    else s_pending_shown.kept = 1;
++    return;
++failed:
++    /* A rejected swap consumes no index. Only drawn frames bypass shown_finish. */
++    if (kind == 2) shown_release();
++    else s_pending_shown.read_failed = 1;
 +}
 +
 +static uint64_t shown_log_session(void) {
@@ -15039,12 +15537,33 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +static void shown_capture(int kind, float alpha) {
 +    int ww = 0, wh = 0;
 +    gl_visible_size(&ww, &wh);
-+    const int sequence = shown_log_picture(kind, alpha, ww, wh, 0, 0);
-+    shown_snap(sequence);
-+    shown_count(kind == 1 && alpha < 1.0f);
++    s_pending_shown = (ShownPending){.session = shown_log_session(), .tick = SDL_GetPerformanceCounter(),
++                                     .kind = kind, .width = ww, .height = wh, .alpha = alpha};
++    shown_snap();
 +    if (s_shown_left <= 0 || shown_drawn_only()) return;
 +    const int script = kind ? s_script_index : interp_direct_script_index();
-+    shown_keep(0, 0, 0, ww, wh, kind, alpha, script, sequence);
++    shown_keep(0, 0, 0, ww, wh, kind, alpha, script, -1);
++}
++
++static void shown_finish(int accepted, uint64_t swapped) {
++    const ShownPending pending = s_pending_shown;
++    s_pending_shown = (ShownPending){0};
++    int sequence = -1;
++    if (accepted && pending.session)
++        sequence = shown_log_picture(pending.kind, pending.alpha, pending.width, pending.height, pending.tick, pending.session);
++    if (pending.claimed) {
++        if (!accepted) free(pending.snapshot);
++        shown_snapshot_finish(accepted ? pending.snapshot : NULL, pending.snap_width, pending.snap_height,
++                              sequence, accepted && pending.snapshot);
++    }
++    if (!accepted) return;
++    shown_count(pending.kind == 1 && pending.alpha < 1.0f, swapped);
++    if (pending.read_failed) shown_release();
++    if (pending.skipped) --s_shown_skip;
++    if (pending.kept) {
++        s_shown_meta[s_shown_count].logged = sequence;
++        shown_advance();
++    }
 +}
 +
 +/* Its pictures name game frames by the VBlank of `period` cycles since the emulated clock `first`. */
@@ -15138,7 +15657,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    if (i < 0 || !s_layer_tex[i]) return;
 +    s_present_clock.layout = s_layer_layout;
 +    if (s_layer_fence[i]) gz_wait(1, s_layer_fence[i]);
-+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
++    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, output_target(1));
 +    glDisable(GL_SCISSOR_TEST);
 +    glViewport(0, 0, ww, wh);
 +    glEnable(GL_BLEND);
@@ -15152,9 +15671,10 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    p_glBindVertexArray(s_interp_thread_vao);
 +    const int clip = s_layer_crosshair && s_layer_drawn_w == ww && s_layer_drawn_h == wh &&
 +                     s_layer_scissor[2] > 0 && s_layer_scissor[3] > 0;
++    const int bottom = clip ? output_row(1, s_layer_scissor[1], s_layer_scissor[3]) : 0;
 +    if (clip) {
 +        glEnable(GL_SCISSOR_TEST);
-+        glScissor(s_layer_scissor[0], s_layer_scissor[1], s_layer_scissor[2], s_layer_scissor[3]);
++        glScissor(s_layer_scissor[0], bottom, s_layer_scissor[2], s_layer_scissor[3]);
 +    }
 +    glDrawArrays(GL_TRIANGLES, 0, 3);
 +    if (clip) glDisable(GL_SCISSOR_TEST);
@@ -15170,10 +15690,33 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    if (!picture->sampled) glFinish();
 +}
 +
-+static int interp_fence_signaled(GLsync fence) {
-+    if (!fence) return 1;
-+    const GLenum status = p_glClientWaitSync(fence, 0, 0);
++static GLenum interp_fence_status(GLsync fence) {
++    if (!fence) return PSXGL_ALREADY_SIGNALED;
++    return p_glClientWaitSync(fence, 0, 0);
++}
++
++static int interp_fence_signaled(GLenum status) {
 +    return status == PSXGL_ALREADY_SIGNALED || status == PSXGL_CONDITION_SATISFIED;
++}
++
++static int interp_draw_available(const PsxLivePresentation *plan, uint64_t capture, uint64_t window) {
++    const GLenum status = interp_fence_status(s_interp_draw_fence);
++    if (!interp_fence_signaled(status)) {
++        /* Once the quarter finishes only the half can remain in flight. Keep both draws' stream slices reserved. */
++        if (status != 0x911B /* GL_TIMEOUT_EXPIRED */ || !s_interp_quarter_fence || s_interp_quarter_capture != capture ||
++            window == UINT64_MAX || plan->slots != 4 || plan->extra != 3 || plan->capture != capture ||
++            plan->native_capture == capture || s_temp_current_stream.used >= TEMP_INDEX_PHASES ||
++            s_temp_departed_stream.used >= TEMP_INDEX_PHASES) return 0;
++        return interp_fence_signaled(interp_fence_status(s_interp_quarter_fence));
++    }
++    /* This fence follows every earlier draw, including cancelled phases. No extra driver poll. */
++    s_temp_current_stream.used=s_temp_departed_stream.used=0;
++    return 1;
++}
++
++static int interp_copy_available(InterpPicture *picture) {
++    if (!picture->copy_observed) picture->copy_observed = interp_fence_signaled(interp_fence_status(picture->ready));
++    return picture->copy_observed;
 +}
 +
 +static int shown_dump_readback_pending(void) {
@@ -15188,7 +15731,10 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +}
 +
 +static void interp_window(int ww, int wh, int lx, int ly, int lw, int lh) {
-+    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
++    const GLuint target = output_begin(s_interp_blend_mode == 2 && s_interp_target_hz > 0 &&
++                                       s_interp_target_hz <= s_interp_host_hz && s_swap_interval == 0 &&
++                                       s_present_clock.known && !s_present_clock.interval && !s_present_restore.pending, ww, wh);
++    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, target);
 +    glDisable(GL_SCISSOR_TEST);
 +    glViewport(0, 0, ww, wh);
 +    if (lx || ly || lw != ww || lh != wh) {
@@ -15198,14 +15744,19 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +}
 +
 +static void interp_submit_picture(int image, float shown, int ww, int wh) {
++    if (s_interp_quarter_fence) p_glDeleteSync(s_interp_quarter_fence);
++    s_interp_quarter_capture = shown == 0.5f ? s_interp_first_optional : 0;
++    s_interp_quarter_fence = s_interp_quarter_capture ? s_interp_draw_fence : NULL;
++    s_interp_first_optional = 0;
 +    if (shown >= 0.0f) {
 +        gz_begin(GZ_LAYER);
 +        interp_layer_draw(ww, wh);
 +        gz_end(GZ_LAYER);
 +    }
++    output_finish(shown);
 +    interp_picture_sampled(image);
 +    if (shown < 1.0f) interp_picture_sampled(s_interp_prev);
-+    if (s_interp_draw_fence) p_glDeleteSync(s_interp_draw_fence);
++    if (s_interp_draw_fence && !s_interp_quarter_fence) p_glDeleteSync(s_interp_draw_fence);
 +    s_interp_draw_fence = p_glFenceSync(PSXGL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 +    if (s_interp_draw_fence) glFlush(); else glFinish();
 +}
@@ -15222,7 +15773,36 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +                        receipt->lx, receipt->ly, receipt->lw, receipt->lh);
 +}
 +
++static uint64_t interp_wait_for_swap(uint64_t target, uint64_t freq, uint64_t period, int last_optional) {
++#if defined(_WIN32) && defined(PSX_SDL3)
++    /* A sub-millisecond timer can wake past the last intermediate picture's expiry on Windows. */
++    if (last_optional) {
++        const uint64_t start = SDL_GetPerformanceCounter();
++        if (start >= target) return 0;
++        if (target - start <= freq / 1000u) {
++            uint64_t now;
++            do {
++                SDL_CPUPauseInstruction();
++                now = SDL_GetPerformanceCounter();
++            } while (now < target);
++            return now - start;
++        }
++    }
++#else
++    (void)last_optional;
++#endif
++    return psx_host_wait_until(target, freq, period);
++}
++
 +static int interp_present(uint64_t freq, uint64_t period, uint64_t deadline, uint64_t *retry, uint64_t *paced_wait) {
++    /* The presenter owns the staged vertices and indices until the next attempt. */
++    static _Thread_local struct {
++        TemporalBatch batch;
++        uint64_t deadline, generation, scene, capture;
++        unsigned slots;
++    } pending;
++    const uint64_t retry_deadline = pending.deadline;
++    pending.deadline = 0;
 +    uint64_t now = SDL_GetPerformanceCounter();
 +    if (s_interp_native_pending.capture && !s_interp_direct_pending &&
 +        psx_temporal_native_due(s_interp_valid, s_interp_native_pending.presented, s_interp_duration, now, deadline)) {
@@ -15251,7 +15831,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    uint64_t swap_target = paced ? psx_live_presentation_swap_target(deadline, s_interp_swap_at, period, slack,
 +                                                                          s_present_clock.known && s_present_clock.interval > 0) : deadline;
 +    const uint64_t earliest = !paced && period && s_interp_swap_at ? s_interp_swap_at + (period > 1u ? period / 2u : 1u) : 0;
-+    const uint64_t window = psx_live_presentation_window(period, s_interp_last_capture, s_interp_duration, deadline,
++    const uint64_t anchor = psx_live_pair_anchor(s_interp_last_capture, s_interp_start, s_interp_ready_age,
++                                                  s_interp_duration, period);
++    const uint64_t window = psx_live_presentation_window(period, anchor, s_interp_duration, deadline,
 +                                                         scheduled && s_present_clock.known && s_present_clock.interval == 0);
 +    const uint64_t expires = scheduled ? swap_target + psx_live_presentation_grace(window, period, slack) : 0;
 +    const uint64_t cost = psx_live_presentation_cost(s_interp_optional_ticks, freq);
@@ -15283,22 +15865,45 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            PsxLivePresentation plan = s_interp_schedule;
 +            const float alpha = psx_live_presentation_sample(&plan, capture, s_interp_duration, period, room);
 +            a = psx_live_presentation_fit(&plan, alpha, window, period, slack);
++            const int same_retry = retry_deadline && retry_deadline == deadline && pending.capture == capture &&
++                                   pending.generation == s_temp_generation && pending.scene == s_temp_published &&
++                                   pending.slots == plan.slots;
 +            /* Even a zero-timeout GL fence query may drain the driver's command queue. */
-+            if (a<1.0 && window!=UINT64_MAX && s_temp_uploaded_scene==s_temp_published && s_temp_curr.active && s_temp_curr.moving &&
++            if (a<1.0 && window!=UINT64_MAX && s_temp_curr.active && s_temp_curr.moving &&
 +                !s_temp_curr.camera.stationary && !s_mesh_view && !s_uv_view && !s_zbuffer_oracle &&
 +                !(rt_running() && rt_frames_ahead())) {
-+                temporal_batch_view(&s_temp_curr,(float)a,&batch);
-+                temporal_prepare_batch(&s_temp_curr,(float)a,batch.first_world,batch.last_world,&batch,&plan);
++                if (same_retry && pending.batch.alpha == (float)a) {
++                    batch = pending.batch;
++                } else {
++                    temporal_batch_view(&s_temp_curr,(float)a,&batch);
++                    temporal_prepare_batch(&s_temp_curr,(float)a,batch.first_world,batch.last_world,&batch,&plan);
++                }
 +            }
-+            if (a < 1.0 && ((rt_running() && rt_frames_ahead()) || !interp_fence_signaled(s_interp_picture[s_interp_cur].ready) ||
-+                            !interp_fence_signaled(s_interp_draw_fence))) {
-+                const uint64_t poll = freq / 2000u + 1u;
++            const int follow = window != UINT64_MAX && psx_live_follow_draw(&plan, capture, s_interp_first_optional);
++            if (a < 1.0 && ((rt_running() && rt_frames_ahead()) || !interp_copy_available(&s_interp_picture[s_interp_cur]) ||
++                            (!follow && !interp_draw_available(&plan, capture, window)))) {
++                const uint64_t poll = freq / (batch.prepared ? 8000u : 2000u) + 1u;
 +                *retry = psx_live_presentation_retry(SDL_GetPerformanceCounter(), prepare_deadline, 0, poll);
-+                if (*retry) return 0;
++                if (*retry) {
++                    if (batch.prepared) {
++                        pending.batch = batch;
++                        pending.generation = s_temp_generation;
++                        pending.scene = s_temp_published;
++                        pending.capture = capture;
++                        pending.deadline = deadline;
++                        pending.slots = plan.slots;
++                    }
++                    return 0;
++                }
 +                a = 1.0;
 +            }
 +            if (a<1.0 && window!=UINT64_MAX)
 +                a=psx_live_presentation_after_poll((float)a,SDL_GetPerformanceCounter(),expires,freq);
++            /* A late first phase must not close a pair that still has time for two phases and its endpoint. */
++            if (s_interp_schedule.capture != capture && (plan.extra == 1 || same_retry) &&
++                psx_live_pair_can_replan(&plan, window, period, slack) && scene_ready &&
++                !dump_pending && !shown_snapshot_pending(0) &&
++                (a >= 1.0 || SDL_GetPerformanceCounter() >= swap_target)) return 0;
 +            s_interp_schedule = plan;
 +        }
 +    }
@@ -15322,14 +15927,26 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    }
 +    if ((directly_shown || (scheduled && s_interp_schedule.native_capture == s_interp_captures)) &&
 +        s_interp_shown_hidden == s_present_clock.hidden_rows &&
-+        ww == s_interp_shown_w && wh == s_interp_shown_h && s_interp_shown_layer == s_layer_generation &&
-+        !dump_pending) {
++        ww == s_interp_shown_w && wh == s_interp_shown_h && !dump_pending) {
 +        const int advancing = scheduled && now - s_interp_start < 2u * s_interp_duration;
-+        if (!shown_snapshot_pending(!advancing)) {
++        /* Give the copied pair's first phase time to carry the new UI in this slot. */
++        if (advancing && !paused && !directly_shown && s_interp_duration > period &&
++            s_interp_native_pending.capture == capture + 1u && !shown_snapshot_pending(1)) {
++            const uint64_t next = s_interp_native_pending.presented;
++            const uint64_t interval = next > s_interp_last_capture ? next - s_interp_last_capture : 0;
++            const uint64_t remaining = psx_live_presentation_window(period, next, interval, deadline,
++                s_present_clock.known && s_present_clock.interval == 0);
++            const uint64_t grace = psx_live_presentation_grace(remaining, period, slack);
++            *retry = psx_live_successor_retry(now, swap_target, cost, grace, freq);
++            if (*retry) return 0;
++        }
++        if (s_interp_shown_layer == s_layer_generation && !shown_snapshot_pending(!advancing)) {
 +            if (advancing && s_interp_duration > period) {
 +                const uint64_t source = s_interp_schedule.source_interval ? s_interp_schedule.source_interval : s_interp_duration;
 +                const uint64_t predicted = s_interp_last_capture + source + s_interp_ready_age;
 +                *retry = psx_live_presentation_retry(now, prepare_deadline, predicted, freq / 2000u + 1u);
++                if (!*retry) *retry = psx_live_pending_retry(now, prepare_deadline, predicted, freq,
++                    s_interp_native_pending.capture == capture + 1u);
 +            }
 +            return 0;
 +        }
@@ -15404,7 +16021,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        s_interp_swapping = 1;
 +        SDL_UnlockMutex(s_interp_mutex);
 +    }
-+    if (defer_log) *paced_wait += psx_host_wait_until(swap_target, freq, period);
++    if (defer_log) *paced_wait += interp_wait_for_swap(swap_target, freq, period, optional && window <= period + slack);
 +    const int accepted = gl_window_swap_timed_checked(&s_present_clock, &swapped, measure_swap ? &swap_ticks : NULL,
 +                                                     optional_expires, &receipt.before_swap, interp_prepare_swap, &receipt);
 +    if (unlock_swap) {
@@ -15417,10 +16034,20 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            psx_shown_script_missed(&s_script);
 +            SDL_CondBroadcast(s_script_cond);
 +        }
++        if (!defer_log) shown_finish(0, 0);
 +        psx_live_presentation_drop_optional(&s_interp_schedule, capture);
 +        return 0;
 +    }
++    if (shown>0.0f && shown<1.0f && batch.upload_ticks) {
++        s_temp_prepare_ticks+=batch.prepare_ticks;
++        s_temp_index_ticks+=batch.index_ticks;
++        s_temp_upload_ticks+=batch.upload_ticks;
++        ++s_temp_prepared_frames;
++    }
 +    ddgi_probe_presented(1, shown, s_pres_seq);
++    if (scheduled && shown > 0.0f && shown < 1.0f && s_interp_schedule.extra == 1 &&
++        s_interp_captures == capture && image == s_interp_cur && s_interp_draw_fence)
++        s_interp_first_optional = capture;
 +    s_pres_ring[s_pres_seq % GL_PRES_RING_CAP] = receipt.event;
 +    s_pres_seq++;
 +    s_interp_swap_at = swapped;
@@ -15428,7 +16055,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        interp_spread_add(&s_interp_swap, (double)swap_ticks * 1000.0 / (double)freq);
 +    if (defer_log) {
 +        if (log_session) shown_log_picture(1, shown, ww, wh, receipt.before_swap, log_session);
-+        shown_count(shown < 1.0f);
++        shown_count(shown < 1.0f, swapped);
++    } else {
++        shown_finish(1, swapped);
 +    }
 +    if (scripted >= 0.0f) {
 +        if (scripted_match) psx_shown_script_presented(&s_script);
@@ -15496,6 +16125,15 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        return -1;
 +    }
 +    p_glGenVertexArrays(1, &s_interp_thread_vao);
++#ifdef PSX_GL_COMPOSITION
++    int previous_output = 0;
++    SDL_LockMutex(s_interp_mutex);
++    const int initial_output = opaque && !s_swap_interval;
++    SDL_UnlockMutex(s_interp_mutex);
++    output_request(initial_output, &previous_output);
++#endif
++    /* Link the lighting programs before the first published pair can hold the scene lock. */
++    if (ddgi_wanted()) (void)ddgi_context(1);
 +    SDL_AtomicSet(&s_temp_worker_ready, temporal_worker_init() ? 1 : -1);
 +    uint64_t freq = SDL_GetPerformanceFrequency();
 +    uint64_t deadline = SDL_GetPerformanceCounter();
@@ -15511,6 +16149,10 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +        const int diag = s_interp_diag;
 +        const int swap_request = s_swap_interval;
 +        const int geometry = s_interp_blend_mode == 2;
++#ifdef PSX_GL_COMPOSITION
++        const int compatible = geometry && target_hz > 0.0 && target_hz <= s_interp_host_hz && !swap_request;
++        const int requested_output = s_interp_enabled ? compatible : previous_output;
++#endif
 +        const uint64_t last_swap = s_interp_swap_at, optional_ticks = s_interp_optional_ticks;
 +        const int first_pair = s_interp_valid >= 2 && !s_interp_schedule.capture;
 +        const uint64_t generation = s_temp_generation;
@@ -15519,6 +16161,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            set_context_swap_interval(&s_present_clock, swap_request);
 +            last_swap_request = swap_request;
 +        }
++#ifdef PSX_GL_COMPOSITION
++        output_request(requested_output, &previous_output);
++#endif
 +        double hz = target_hz;
 +        int uncapped = hz < 0.0 || scripted;  /* a script's pictures come as fast as their frames do */
 +        uint64_t now = SDL_GetPerformanceCounter();
@@ -15538,6 +16183,13 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            if (geometry) {
 +                const uint64_t slack = psx_live_presentation_slack(period, freq);
 +                lead = psx_live_presentation_lead(period, psx_live_presentation_cost(optional_ticks, freq), slack);
++#ifdef PSX_GL_COMPOSITION
++                if (s_output.active && !s_output.failed && !swap_request && s_present_clock.known && !s_present_clock.interval) {
++                    /* Include the transfer in preparation without moving the target or its expiry. */
++                    const uint64_t prepare = (period - period / 4u) < 3u * freq / 1000u ? period - period / 4u : 3u * freq / 1000u;
++                    if (lead < prepare && prepare <= period - slack) lead = prepare;
++                }
++#endif
 +                if (retry && retry >= deadline + slack) retry = 0;
 +                if (!retry) {
 +                    if (first_pair && !clock_pair_aligned) {
@@ -15689,6 +16341,9 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    temporal_reuse_release_context();
 +    ssao_targets_release(&s_ssao_thread);
 +    p_glBindVertexArray(0);
++#ifdef PSX_GL_COMPOSITION
++    output_close();
++#endif
 +    glcap_make_current(s_win, NULL);
 +    return 0;
 +}
@@ -15722,7 +16377,6 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +            host_hz);
 +}
 +void gl_renderer_set_interpolation_suspended(int suspended) { (void)suspended; }
-+void gl_renderer_set_hidden_rows(int rows) { (void)rows; }
 +void gl_renderer_set_host_ui_suspended(int suspended) { (void)suspended; }
 +int gl_renderer_temporal_mode(void) { return 0; }
 +int gl_renderer_host_ui_layer_failed(void) { return 0; }
@@ -18315,7 +18969,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -        disp_x, disp_y,
 -        present_dirty_test(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1));
 +    int interp_pair = interp_capture(s_hr_fbo, disp_x, disp_y, w, h,
-+                                     linear, force_4_3, GL_PRES_VRAM, -1);
++                                     linear, force_4_3, GL_PRES_VRAM, -1, NULL);
      if (interp_pair) {
 -        /* Temporal blending owns this stock frame interval. Capture hold-last
 -         * before pacing; every blend and Swap remains on this context/thread. */
@@ -18326,7 +18980,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
          gl_perf_present_exit(0);
          present_dirty_rect(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1, 0);
          present_force_consumed();
-@@ -10776,28 +11290,25 @@
+@@ -10776,29 +11894,26 @@
          s_last_dx = disp_x; s_last_dy = disp_y; s_last_dw = w; s_last_dh = h;
          return;
      }
@@ -18358,20 +19012,21 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -                      (uint32_t)disp_x | ((uint32_t)disp_y << 16));
 -    hold_capture_drawable();
 +    ddgi_probe_begin_picture(0);
-+    const uint64_t probe_swap = s_pres_seq - 1u;
 +    render_host_ui_for_swap(ww, wh);
 +    shown_capture(0, 1.0f);
      latency_ring_mark(LAT_SWAP_BEGIN);
 -    gl_swap_with_osd();
-+    gl_window_swap(&s_game_clock, NULL);
-+    ddgi_probe_presented(0, 1.0f, probe_swap);
++    uint64_t finished = 0;
++    const int swapped = gl_window_swap(&s_game_clock, &finished);
      latency_ring_mark(LAT_SWAP_END);
 -    s_probe_swap++;
-+    interp_direct_presented(ww, wh);
++    interp_direct_presented(ww, wh, swapped, finished);
      gl_perf_present_exit(0);
++    if (!swapped) return;
      present_dirty_rect(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1, 0);
      present_force_consumed();
-@@ -10813,20 +11324,19 @@
+     s_last_present_path = GL_PRES_VRAM;
+@@ -10813,20 +11928,19 @@
   * produced by the mirror; this leaves them untouched. One FBO->FBO blit,
   * x-translated by the reveal offset. No-op when s_wide_fast is off (then the
   * mirror drew the full surface, as before). Shared by both present paths. */
@@ -18403,7 +19058,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      /* Copy the canonical framebuffer column into the wide surface CENTRE over the
       * FULL VRAM height, not just the current display band [disp_y, disp_y+disp_h].
       * The wide surface holds BOTH vertical double-buffer bands (Ape flips
-@@ -10835,47 +11345,18 @@
+@@ -10835,47 +11949,18 @@
       * column makes the wide CENTRE bit-identical to what the full mirror would
       * have drawn there for every band, so nothing the present reads is ever left
       * black. The margins (x outside the centre) are untouched. */
@@ -18456,7 +19111,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  /* GPU-direct native-wide present: blit the displayed buffer's wide FBO straight
-@@ -10884,687 +11365,280 @@
+@@ -10884,687 +11969,287 @@
   * disp_y+disp_h] region into the letterbox, V-flipped like present_vram (FBO y
   * bottom-origin → window top). Returns 0 if there's no wide surface for base_x
   * (caller falls back). disp_x is the displayed buffer base (the wide-surface key). */
@@ -18670,9 +19325,14 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      gl_perf_present_enter();
 -    int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
 +    s_ui_drawn = ctx_ui_flags() != 0;
-+    gz_begin(GZ_DDGI);
-+    ddgi_update((float)disp_y + (float)disp_h * 0.5f);
-+    gz_end(GZ_DDGI);
++    int lighting_pending = 0;
++#ifndef PSX_DISABLE_FRAME_INTERPOLATION
++    /* The canonical VRAM policy can change while these same wide scenes are being captured. */
++    lighting_pending = rth_replaying() && s_match_thread && temporal_recording() &&
++                       !s_script.pictures && s_ddgi_ready && ddgi_wanted() &&
++                       psx_camera_present_covers(wide_view_pose(fbo, disp_y), disp_y, disp_h);
++#endif
++    if (!lighting_pending) wide_present_lighting(disp_y, disp_h);
 +    int ww = 0, wh = 0; gl_swap_size(&s_game_clock, &ww, &wh);
      int lx, ly, lw, lh;
      letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
@@ -18696,13 +19356,15 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 +    if (interp_wide_resolve(surface, disp_y, disp_h)) multisample_surface = surface;
 +#endif
 +    if (multisample_surface < 0 && !wide_prepare_present(fbo, disp_x, disp_y, disp_h, 1)) {
++        if (lighting_pending) wide_present_lighting(disp_y, disp_h);
 +        gl_perf_present_exit(0);
 +        return 0;
 +    }
 +    gz_begin(GZ_CAPTURE);
 +    int interp_pair = interp_capture(fbo, 0, disp_y, g_wide_w, disp_h,
-+                                     linear, 0, GL_PRES_WIDE, multisample_surface);
++                                     linear, 0, GL_PRES_WIDE, multisample_surface, &lighting_pending);
 +    gz_end(GZ_CAPTURE);
++    if (lighting_pending) wide_present_lighting(disp_y, disp_h);
      if (interp_pair) {
 -        hold_publish_interpolated(interp_pair, fbo, 0, disp_y, g_wide_w, disp_h, 0, linear);
 -        completed_image_cost_end();
@@ -18762,19 +19424,19 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
 -    gpu_timeline_note(GTL_PRESENT, GTL_PATH_WIDE_FBO,
 -                      (uint32_t)disp_x | ((uint32_t)disp_y << 16));
 -    hold_capture_drawable();
-+    const uint64_t probe_swap = s_pres_seq - 1u;
 +    gz_begin(GZ_UI);
 +    render_host_ui_for_swap(ww, wh);
 +    gz_end(GZ_UI);
 +    shown_capture(0, 1.0f);
      latency_ring_mark(LAT_SWAP_BEGIN);
 -    gl_swap_with_osd();
-+    gl_window_swap(&s_game_clock, NULL);
-+    ddgi_probe_presented(0, 1.0f, probe_swap);
++    uint64_t finished = 0;
++    const int swapped = gl_window_swap(&s_game_clock, &finished);
      latency_ring_mark(LAT_SWAP_END);
 -    s_probe_swap++;
-+    interp_direct_presented(ww, wh);
++    interp_direct_presented(ww, wh, swapped, finished);
      gl_perf_present_exit(1);
++    if (!swapped) return 1;
      present_dirty_rect(0, disp_y, VRAM_W - 1, disp_y + disp_h - 1, 0);
      present_force_consumed();
      s_last_present_path = GL_PRES_WIDE;
@@ -19377,7 +20039,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
  }
  
  static const GpuRenderBackend GL_BACKEND = {
-@@ -11573,9 +11647,31 @@
+@@ -11573,9 +12258,31 @@
      .set_texture_filter = glb_set_texture_filter, .texture_filter = glb_texture_filter,
      .set_semi_transparency = glb_set_semi_transparency, .set_mask_bits = glb_set_mask_bits,
      .set_texture_window = glb_set_texture_window, .set_color_modulation = glb_set_color_modulation,
@@ -19410,7 +20072,7 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..21add4dd07433f7115f8e916c3f84af8
      .fill_rect = glb_fill_rect, .copy_rect = glb_copy_rect,
      .draw_flat_triangle = glb_draw_flat_triangle, .draw_gouraud_triangle = glb_draw_gouraud_triangle,
      .draw_textured_triangle = glb_draw_textured_triangle,
-@@ -11589,3517 +11685,44 @@
+@@ -11589,3517 +12296,44 @@
      .set_draw_area = glb_set_draw_area, .get_draw_area = glb_get_draw_area,
      .set_draw_offset = glb_set_draw_offset,
      .wide_configure = glb_wide_configure,

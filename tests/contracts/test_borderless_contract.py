@@ -62,7 +62,7 @@ require(
     and renderer.count("gl_swap_size(&s_game_clock, &ww, &wh);") == 4
     and renderer.count("gl_swap_size(&s_present_clock, &ww, &wh);") == 1
     and renderer.count("SDL_GL_GetDrawableSize(") == 1
-    and "void gl_renderer_set_hidden_rows(int rows) { (void)rows; }\n" in renderer,
+    and renderer.count("void gl_renderer_set_hidden_rows(int rows) {") == 1,
     "every present of the OpenGL renderer fits its picture to the rows that are on the screen",
 )
 require(

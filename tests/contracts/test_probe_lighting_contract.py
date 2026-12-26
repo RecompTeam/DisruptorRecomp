@@ -439,6 +439,26 @@ def program_source(name: str) -> str:
 
 
 lamp_shader = re.sub(r"/\*.*?\*/|//[^\n]*", "", program_source("DDGI_LAMP_FS"), flags=re.DOTALL)
+light_context = function_body(lighting, "static DdgiContext *ddgi_context(int thread) {")
+require(
+    'shader_variant(DDGI_LAMP_FS, "#define PSX_DDGI_CELL_WEIGHTS\\n", "", "")' in light_context
+    and light_context.index("ctx->lamp_prog = weighted ? build_program(DDGI_VS, weighted) : 0;")
+    < light_context.index("if (!ctx->lamp_prog) ctx->lamp_prog = build_program(DDGI_VS, DDGI_LAMP_FS);")
+    < light_context.index("if (!ctx->mix_prog || !ctx->lamp_prog)")
+    and "#ifdef PSX_DDGI_CELL_WEIGHTS" in lamp_shader
+    and "#else\n    for (int i = 0; i < list.y; ++i)" in lamp_shader,
+    "both contexts retry the original lamp loop if the optional table program is unavailable",
+)
+require(
+    lamp_shader.index("total += give;")
+    < lamp_shader.index("if (i<4) cached[i]=give;")
+    < lamp_shader.index("if (i<32 && give>0.03*total) candidates |= 1u<<uint(i);")
+    < lamp_shader.index("i=low_bit(candidates); candidates &= candidates-1u;")
+    < lamp_shader.index("if(list.y<=32) break; i=32;")
+    < lamp_shader.index("share=cached[i]; if (share <= 0.03*total) continue;")
+    < lamp_shader.index("share=fitted_give(base, p, n, false, a, l, dist);"),
+    "all fitted lights contribute in order before the final cutoff, including the uncached tail",
+)
 for signature, call in (
     ("float caster_hides(", "picture_hides(p, l, size/max(dist, 1.0), dist, i, own, ivec3(info.xyz))"),
     ("float caster_hides_far(", "picture_hides(p, dir, angle, 1e9, i, false, ivec3(info.xyz))"),

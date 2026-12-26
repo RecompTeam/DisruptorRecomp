@@ -262,8 +262,29 @@ require(
     and "const int shade = !teleport_warp &&" in shade
     and "if (teleport_warp && !ddgi_wanted()) return 0;" in shade
     and shade.count("if (temporal_expired(expires)) return -1;") == 3
+    and shade.index("if (temporal_expired(expires)) return -1;")
+    < shade.index("gz_begin_at(thread, GZ_SHADE_AO);")
+    < shade.index("ssao_tap_mask(t, color, w, h)")
+    < shade.index("if (temporal_expired(expires)) {\n            gz_end_at(thread);\n            return -1;")
+    < shade.index("glBindTexture(GL_TEXTURE_2D, t->mask);")
+    < shade.index("glDrawArrays(GL_TRIANGLES, 0, 3);\n        gz_end_at(thread);")
     and "ddgi_lamp_pass(" in shade
-    and "u0, v0, u1, v1, lw, lh, lens, teleport_warp);" in shade,
+    and "const GLuint tile_shade = shade && s_ssao == 1 && !s_ssao_view && !s_ddgi_light_view" in shade
+    and "u0, v0, u1, v1, lw, lh, lens, teleport_warp, tile_shade);" in shade,
     "a drawn teleport band carries its warp state through threading, AO, lighting and interpolation",
+)
+
+lamp_shader = read("psxrecomp/runtime/src/gpu_gl_ddgi.c.inc")
+require(
+    "radial_cutoff && vv >= r2 && !isinf(vv)" in ao_shader
+    and ao_shader.index("if (radial_cutoff") < ao_shader.index("float fall = max(r2 - vv, 0.0);")
+    and "u_flat_valid==2 &&" in renderer
+    and "texelFetch(u_flat_mask,middle/4,0).g" in renderer
+    and "ctx->flat_ready = ctx->ao_tiles && shade ? 2 : 1;" in lamp_shader
+    and "ao_tile(ivec2(gl_FragCoord.xy)*4)" in lamp_shader
+    and "textureGather(u_ao_shade,vec2(origin+2)*texel)" in lamp_shader
+    and "for(int y=-1;y<=5;y+=2) for(int x=-1;x<=5;x+=2)" in lamp_shader
+    and "if (!ctx->flat_prog) ctx->ao_tiles = 0;" in lamp_shader,
+    "only a current, complete AO tile can bypass the full 5x5 darkness check",
 )
 print("Disruptor ambient occlusion source contract: PASS")

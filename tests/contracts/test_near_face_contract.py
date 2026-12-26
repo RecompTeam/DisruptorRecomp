@@ -238,8 +238,8 @@ require(
     "                else psx_near_between(nx[k],ny[k],weight[k],alpha,&v[20]);\n"
     in presenter
     and "if (p->gone[c->first_tri+j/3]) s_temp_departed[count++]=j;" in presenter
-    and "const int j=s_temp_departed[at];\n            const int ti=c->first_tri+j/3;" in presenter
-    and "int show=p->gone[ti];\n            if (t && source[19]>3.5f && source[19]<4.5f) {\n" in presenter
+    and "const int j=s_temp_departed[at];\n        const int ti=c->first_tri+j/3;" in presenter
+    and "int show=p->gone[ti];\n        if (t && source[19]>3.5f && source[19]<4.5f) {\n" in presenter
     and "if (!(c->semi<0 || (c->textured && c->semi==4)) || !s->onward_ok) return 0;" in presenter
     and "if(!gpu_temporal_camera_project_h(&s->onward,v[20],v[21],v[22],&nx[k],&ny[k],&weight[k]))return 0;"
     in presenter
@@ -271,13 +271,14 @@ require(
     and over is not None
     and clearance is not None
     and "static inline void psx_near_farther(float place[3], float clearance) { place[2] *= clearance; }\n" in header
-    and "    glDepthFunc(covered ? GL_LESS : GL_ALWAYS); glDepthMask(covered ? GL_FALSE : GL_TRUE);\n"
+    and "    glDepthFunc(temporal_prior_depth(covered));\n    glDepthMask(covered ? GL_FALSE : GL_TRUE);\n"
     "    if (covered) glDepthRange(TEMP_ORDER_OVER_NEAREST,1.0);\n"
     in presenter
     and "    glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE); glDepthRange(0.0,1.0);\n"
     "    s_temp_scene_depth=1; s_temp_underlaying=0;\n"
     in presenter
-    and presenter.count("glDepthRange(") == 2
+    and re.findall(r"glDepthRange\(([^)]*)\)", presenter)
+    == ["0.99996, 0.99996", "0, 1", "TEMP_ORDER_OVER_NEAREST,1.0", "0.0,1.0"]
     and presenter.count("psx_near_farther(") == 1
     and window_step(float(nearest[1])) < round(float(over[1]) * (2**24 - 1))
     and float(over[1]) < (1.0 - 1.0 / float(clearance[1])) * 16.0 / 65535.0,

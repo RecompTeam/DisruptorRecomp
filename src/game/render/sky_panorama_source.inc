@@ -58,12 +58,22 @@ static SDL_Surface *night_preview_bmp(NightSky sky) {
 }
 #endif
 
-static SDL_Surface *night_pixels(NightSky sky) {
-    if (sky == SKY_ROOFTOPS) return night_webp(disruptor_sky_rooftops_clouds, disruptor_sky_rooftops_clouds_size);
+static inline SDL_Surface *night_preview_pixels(NightSky sky) {
 #if defined(DISRUPTOR_DEV_TOOLS)
-    SDL_Surface *preview = night_preview_bmp(sky);
-    if (preview) return preview;
+    if (sky != SKY_ROOFTOPS) return night_preview_bmp(sky);
+#else
+    (void)sky;
 #endif
+    return NULL;
+}
+
+static inline SDL_Surface *night_embedded_pixels(NightSky sky) {
+    if (sky == SKY_ROOFTOPS) return night_webp(disruptor_sky_rooftops_clouds, disruptor_sky_rooftops_clouds_size);
     if (sky == SKY_CHEMICAL) return night_webp(disruptor_sky_chemical_factory, disruptor_sky_chemical_factory_size);
     return night_webp(disruptor_sky_triton_night, disruptor_sky_triton_night_size);
+}
+
+static inline SDL_Surface *night_pixels(NightSky sky) {
+    SDL_Surface *preview = night_preview_pixels(sky);
+    return preview ? preview : night_embedded_pixels(sky);
 }

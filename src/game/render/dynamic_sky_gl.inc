@@ -15,6 +15,42 @@ extern const size_t disruptor_sky_orbit_earth_size;
 #define CLOUD_FIELD_UNIT 18
 
 typedef struct {
+    _Atomic GLuint name;
+    GLsync ready;
+} SharedSkyTexture;
+
+static GLuint sky_texture_name(const SharedSkyTexture *texture) {
+    return atomic_load_explicit(&texture->name, memory_order_acquire);
+}
+
+/* Only the source context publishes an immutable texture to its sharing context. */
+static void sky_texture_publish(SharedSkyTexture *texture, GLuint name) {
+#ifndef PSX_DISABLE_FRAME_INTERPOLATION
+    if (!name || !p_glFenceSync || !p_glWaitSync ||
+        !(SDL_AtomicGet(&s_interp_mode_bits) & GL_TEMPORAL_CAPTURE) || sky_texture_name(texture)) return;
+    GLsync ready = p_glFenceSync(PSXGL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!ready) return;
+    glFlush();
+    texture->ready = ready;
+    atomic_store_explicit(&texture->name, name, memory_order_release);
+#else
+    (void)texture;
+    (void)name;
+#endif
+}
+
+static GLuint sky_texture_acquire(const SharedSkyTexture *texture) {
+    const GLuint name = sky_texture_name(texture);
+    if (name) p_glWaitSync(texture->ready, 0, PSXGL_TIMEOUT_IGNORED);
+    return name;
+}
+
+static void sky_texture_forget(SharedSkyTexture *texture) {
+    atomic_store_explicit(&texture->name, 0, memory_order_relaxed);
+    texture->ready = NULL;
+}
+
+typedef struct {
     GLuint texture;
     int attempted, orbit;
     unsigned char veil[SKY_VEIL_SIDE * SKY_VEIL_SIDE];
@@ -27,6 +63,7 @@ typedef struct {
 
 static CloudField s_cloud_game, s_cloud_between;
 static CloudUniforms s_cloud_tiles_game, s_cloud_tiles_between;
+static SharedSkyTexture s_cloud_shared;
 
 static NightView s_cloud_bands[WIDE_MAX_SURF][2];
 static int s_cloud_fog_bands[WIDE_MAX_SURF][2];
@@ -62,10 +99,6 @@ static void cloud_field_sampler(GLuint program) {
 static void cloud_field_prepare(CloudField *field) {
     if (field->attempted) return;
     field->attempted = 1;
-#if defined(DISRUPTOR_DEV_TOOLS)
-    const char *legacy = getenv("DISRUPTOR_STATIC_SKY");
-    if (legacy && legacy[0] == '1') return;
-#endif
     if (!wide_transfer_ready()) return;
     const unsigned char *art = field->orbit ? disruptor_sky_orbit_earth : disruptor_sky_cloud_field;
     const size_t bytes = field->orbit ? disruptor_sky_orbit_earth_size : disruptor_sky_cloud_field_size;
@@ -118,13 +151,35 @@ static void cloud_field_prepare(CloudField *field) {
 }
 
 static int cloud_field_bind(CloudField *field, int orbit) {
-    if (field->attempted && field->orbit == orbit) return field->texture != 0;
+    const int native = field == &s_cloud_game;
+    if (field->attempted && field->orbit == orbit) {
+        if (native && !orbit) sky_texture_publish(&s_cloud_shared, field->texture);
+        return field->texture != 0;
+    }
     GLint active;
     glGetIntegerv(0x84E0, &active);
     p_glActiveTexture(PSXGL_TEXTURE0+CLOUD_FIELD_UNIT);
-    if (field->texture) glDeleteTextures(1, &field->texture);
-    field->texture = 0; field->attempted = 0; field->orbit = orbit;
-    cloud_field_prepare(field);
+    const GLuint regular = sky_texture_name(&s_cloud_shared);
+    if (field->texture) {
+        if (field->texture == regular) {
+            GLint bound;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+            if ((GLuint)bound == regular) glBindTexture(GL_TEXTURE_2D, 0);
+        } else glDeleteTextures(1, &field->texture);
+    }
+    int allowed = 1;
+#if defined(DISRUPTOR_DEV_TOOLS)
+    const char *legacy = getenv("DISRUPTOR_STATIC_SKY");
+    allowed = !legacy || legacy[0] != '1';
+#endif
+    field->texture = 0;
+    if (allowed && !orbit) field->texture = native ? regular : sky_texture_acquire(&s_cloud_shared);
+    field->attempted = !allowed || field->texture != 0;
+    field->orbit = orbit;
+    if (!field->attempted) {
+        cloud_field_prepare(field);
+        if (native && !orbit) sky_texture_publish(&s_cloud_shared, field->texture);
+    }
     if (field->texture) glBindTexture(GL_TEXTURE_2D, field->texture);
     p_glActiveTexture((GLenum)active);
     return field->texture != 0;
@@ -217,12 +272,12 @@ static void cloud_uniforms(CloudUniforms *uniforms, CloudField *field,
 
 static void cloud_scene_uniforms(GLuint program, CloudUniforms *uniforms, CloudField *field,
                         const NightView *current, const NightView *prior, float alpha,
-                        int width, int top, int scale, float focal_x, float focal_y, int fog) {
+                        int width, int top, int scale, float focal_x, float focal_y, int fog, int preserve_program) {
     const SkyAtmosphereProfile *profile = sky_atmosphere_profile(current->atmosphere);
     const int allowed = profile && (fog || (profile->tiled && current->atmosphere_clut_x >= 0 && current->atmosphere_clut_y >= 0));
     if (uniforms->motion < 0 || (!allowed && !uniforms->enabled && current->atmosphere!=4)) return;
-    GLint active;
-    glGetIntegerv(0x8B8D, &active);
+    GLint active = 0;
+    if (preserve_program) glGetIntegerv(0x8B8D, &active);
     p_glUseProgram(program);
     cloud_uniforms(uniforms,field,current,prior,alpha,width,top,scale,focal_x,focal_y,allowed);
     p_glUseProgram((GLuint)active);
@@ -232,10 +287,10 @@ static void cloud_bands_changed(void) {
     ++s_cloud_band_revision;
 }
 
-static void cloud_fog_uniform(GLuint program, CloudUniforms *uniforms, int active) {
+static void cloud_fog_uniform(GLuint program, CloudUniforms *uniforms, int active, int preserve_program) {
     if (uniforms->fog < 0 || uniforms->fog_enabled == active) return;
-    GLint previous;
-    glGetIntegerv(0x8B8D, &previous);
+    GLint previous = 0;
+    if (preserve_program) glGetIntegerv(0x8B8D, &previous);
     p_glUseProgram(program);
     p_glUniform1i(uniforms->fog, active);
     p_glUseProgram((GLuint)previous);
@@ -263,13 +318,13 @@ static void cloud_native_for_draw(void) {
         fog = s_cloud_fog_bands[surface][band];
         // The special backdrop was drawn at the band's first row, not its possibly shifted projection origin.
         cloud_scene_uniforms(s_tex_prog,&s_cloud_tiles_game,&s_cloud_game,view,view,1.f,
-                    g_wide_w,fog ? pose->top : pose->projection_top,s_scale,pose->fx,pose->fy,fog);
+                    g_wide_w,fog ? pose->top : pose->projection_top,s_scale,pose->fx,pose->fy,fog,1);
     } else if (s_cloud_tiles_game.enabled) {
         const NightView missing = {0};
         cloud_scene_uniforms(s_tex_prog,&s_cloud_tiles_game,&s_cloud_game,&missing,&missing,1.f,
-                    g_wide_w,0,s_scale,160.f,160.f,0);
+                    g_wide_w,0,s_scale,160.f,160.f,0,1);
     }
-    cloud_fog_uniform(s_tex_prog,&s_cloud_tiles_game,fog && s_cloud_tiles_game.enabled);
+    cloud_fog_uniform(s_tex_prog,&s_cloud_tiles_game,fog && s_cloud_tiles_game.enabled,1);
     s_cloud_bound_fbo = g_wide_cur;
     s_cloud_bound_row = s_area_y1;
     s_cloud_bound_offset = s_off_y;
@@ -277,6 +332,7 @@ static void cloud_native_for_draw(void) {
 }
 
 static void cloud_reset(void) {
+    sky_texture_forget(&s_cloud_shared);
     memset(&s_cloud_game, 0, sizeof s_cloud_game);
     memset(&s_cloud_between, 0, sizeof s_cloud_between);
     memset(&s_cloud_tiles_game, 0, sizeof s_cloud_tiles_game);

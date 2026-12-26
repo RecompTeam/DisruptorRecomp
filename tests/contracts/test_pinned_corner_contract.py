@@ -207,10 +207,13 @@ require(
 )
 
 underlay = body(temporal, "static void temporal_underlay(float alpha,int covered)")
+departed = body(temporal, "static int temporal_departed_command(")
+packed = body(temporal, "static void temporal_pack_underlay(")
 require(
-    "            int show=p->gone[ti];\n" in underlay
-    and "            else show=opaque && !(t && source[18]!=0.0f) && (!covered || (was->modelled && show==1));"
-    in underlay,
+    "temporal_departed_command(p,s,i,alpha,covered,batch)" in underlay
+    and "temporal_departed_command(p,s,i,batch->alpha,0,vertices)" in packed
+    and "int show=p->gone[ti];" in departed
+    and "else show=opaque && !(t && source[18]!=0.0f) && (!covered || (was->modelled && show==1));" in departed,
     "a departed face with a held corner must go under the current world only: its depth there is not the face's",
 )
 prepare = body(mesh, "static inline int gpu_temporal_mesh_prepare_scene_with_pose(")
@@ -221,7 +224,7 @@ require(
     "            if (!known) break;\n"
     "            ++carried;\n"
     in prepare
-    and "        if (!known || !carried || !gpu_temporal_mesh_camera_safe(&prev[triangle], &to) ||\n" in prepare
+    and "if (!known || !carried || !gpu_temporal_mesh_camera_safe(&prev[triangle], &to)) continue;" in prepare
     and "        departed[triangle] = carried == 3 ? 1 : 2;\n" in prepare,
     "a departed face must be carried when at least one corner has a depth, a corner without one held where it was drawn",
 )

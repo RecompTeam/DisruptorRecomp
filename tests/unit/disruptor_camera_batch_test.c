@@ -40,6 +40,14 @@ static void test_shared_edge(int temporal,int palette) {
     int count=9;
     const float *result=camera_split_batch(&buffer,source,&count,1,30,&view);
     require(result!=source && count>9,"the actual display batch is split into projective strips");
+    float limited[9*30+1]={0};
+    limited[9*30]=42.0f;
+    CameraBatchBuffer borrowed={limited,9*30,0,1};
+    int limited_count=9;
+    require(camera_split_batch(&borrowed,source,&limited_count,1,30,&view)==source && borrowed.warned &&
+            limited_count==9 && borrowed.vertices==limited && limited[9*30]==42.0f,
+            "a full borrowed buffer returns the original batch without extending the scratch range");
+    camera_batch_release(&borrowed);
     unsigned seen[25]={0};int edge_vertices=0;
     for(int i=0;i<count;++i){
         const float *v=result+i*30;
@@ -456,6 +464,12 @@ static void test_terrain_fog(void) {
             "fall back outside the precision range of the terrain transform");
     const double half_x = 213.0 / 128.0;
     PsxCameraProjection lens = view_lens(PSX_CAMERA_PANINI,426,104,128,128);
+    const int covered_row = night_terrain_fog_row(lens,half_x,316,256,1280,0);
+    require(covered_row >= 0 && covered_row < 120 &&
+            night_terrain_fog_row(lens,half_x,316,256,1280,3) < 0 &&
+            night_terrain_fog_row(lens,half_x,316,1280,1280,0) < 0 &&
+            night_terrain_fog_row(lens,2.01,316,256,1280,0) < 0,
+            "clip only solid terrain without a window or a degenerate fog interval");
     PsxNightVertex triangle[3] = {0};
     require(night_terrain_fog_covers_horizon(lens,half_x,316,256,1280,0) &&
             night_terrain_below_eye(triangle,3.01f),"a solid face entirely inside the haze is redundant");
@@ -477,11 +491,20 @@ static void test_terrain_fog(void) {
     require(!night_terrain_fog_covers_horizon(lens,half_x,threshold-0.001,256,1280,0) &&
             night_terrain_fog_covers_horizon(lens,half_x,threshold+0.001,256,1280,0),
             "keep the four-row margin on both sides of the fog threshold");
-    int checked = 0;
+    int checked = 0, clipped = 0, pitched_up = 0, pitched_down = 0;
     for (int width = 288; width <= 512; width += 32) {
         for (int horizon = 40; horizon <= 200; horizon += 8) {
             lens = view_lens(PSX_CAMERA_PANINI,(float)width,(float)horizon,128,128);
             for (int height = 32; height <= 1280; height += 64) {
+                const int row = night_terrain_fog_row(lens,width/(2.0*lens.focal_x),height,256,1280,0);
+                if (row >= 0 && horizon == 104) ++pitched_up;
+                if (row >= 0 && horizon == 144) ++pitched_down;
+                if (row >= 0) for (int x = -width / 2; x <= width / 2; ++x) {
+                    const PsxCameraRay ray = psx_camera_ray(lens,x,row-120.0);
+                    const double up = -ray.y / fmax(ray.z,0.0001) * 128.0;
+                    require(height*128.0/fmax(up,0.0001) >= 1280.0, "the first clipped row has no sky contribution");
+                    ++clipped;
+                }
                 if (!night_terrain_fog_covers_horizon(lens,width/256.0,height,256,1280,0)) continue;
                 const double top = lens.focal_y * lens.sine / lens.cosine;
                 for (int x = 0; x <= width / 2; x += 4) {
@@ -493,6 +516,7 @@ static void test_terrain_fog(void) {
             }
         }
     }
+    require(clipped > 10000 && pitched_up && pitched_down, "exercise solid terrain clipping at both pitches");
     require(checked>10000,"exercise active cuts across Panini strips and camera pitches");
 }
 
@@ -519,7 +543,50 @@ static void test_original_camera_corner(void) {
     require(out[22]==0.f,"affine face ignores an individual corner's positive weight");
 }
 
+static void test_solid_depth_indices(void) {
+    const float mark=-65536.0f;
+    float vertices[9*30]={0};
+    for (int i=0;i<9;++i) vertices[i*30+24]=mark;
+    vertices[4*30+26]=1;
+    vertices[8*30+24]=0;
+    CameraIndexBuffer buffer={0};
+    require(camera_index_copy_run(&buffer,vertices,9,30),"allocate indexed depth example");
+    CameraIndexDraw draw={&buffer,0,SIZE_MAX,9,0,0,0,0};
+    camera_index_solid_depth(&buffer,&draw,30,mark);
+    require(draw.solid_count==3 && draw.depth_index==9 && buffer.index_count==18,"only a fully proven triangle is solid");
+    for (unsigned i=0;i<9;++i) require(buffer.indices[i]==i,"retain colour order");
+    for (unsigned i=0;i<9;++i) {
+        const unsigned expected[]={0,1,2,6,7,8,3,4,5};
+        require(buffer.indices[draw.depth_index+i]==expected[i],"partition preserves each corner and winding");
+    }
+    draw.reverse_index=9;
+    buffer.storage.vertices[4*30+26]=0;
+    buffer.storage.vertices[8*30+24]=mark;
+    camera_index_solid_depth(&buffer,&draw,30,mark);
+    require(draw.solid_count==9 && draw.depth_index==9 && buffer.index_count==18,"reuse a fully solid depth list");
+    camera_index_solid_depth(&buffer,&draw,30,1.0f);
+    require(!draw.solid_count && buffer.index_count==18,"an unproved range retains its normal material pass");
+    for (int wide=0;wide<=1;++wide) {
+        buffer.vertex_count=(size_t)UINT16_MAX+(wide?2u:0u);
+        if (wide) buffer.indices[0]=buffer.indices[9]=UINT16_MAX+1u;
+        require(camera_index_pack(&buffer,30)!=0 && buffer.index_size==(wide?4u:2u),"pack both index widths");
+        const unsigned char *packed=(const unsigned char *)buffer.storage.vertices+buffer.index_offset;
+        for(size_t index=0;index<buffer.index_count;++index) {
+            uint32_t value=0;
+            if (wide) memcpy(&value,packed+index*4,4);
+            else {
+                uint16_t narrow;
+                memcpy(&narrow,packed+index*2,2);
+                value=narrow;
+            }
+            require(value==buffer.indices[index],"packed colour and solid ranges retain the same absolute indices");
+        }
+    }
+    camera_index_release(&buffer);
+}
+
 int main(void) {
+    test_solid_depth_indices();
     test_original_camera_corner();
     test_shared_edge(0,228);test_shared_edge(1,228);test_near_flow_coordinates(228);
     test_shared_edge(0,264);test_shared_edge(1,264);test_near_flow_coordinates(264);

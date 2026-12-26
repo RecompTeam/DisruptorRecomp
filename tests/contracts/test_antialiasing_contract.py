@@ -52,6 +52,8 @@ require(
     "rescale_into(s_hr_fbo, s_hr_tex, fbo, VRAM_W, s_hr_scale, scale);" in canonical_resize
     and canonical_resize.index("rebuild_replacement_stencil(fbo, scratch_fbo ? scratch_fbo : s_scratch_fbo")
     < canonical_resize.index("delete_scale_target(&s_hr_fbo, &s_hr_tex, &s_hr_rb);")
+    < canonical_resize.index("(void)replace_scratch_target(w, h);")
+    and "const int w = VRAM_W * scale, h = VRAM_H * scale;" in canonical_resize
     and "wide_free_all" not in canonical_resize
     and "deferred_vram_flush();" not in canonical_resize
     and "psx_camera_present_covers(wide_view_pose(fbo, disp_y), disp_y, disp_h);" in renderer
@@ -87,7 +89,8 @@ require(
     "        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);\n"
     in renderer
     and "    if (on && t->fbo) {\n        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, t->fbo);\n        glViewport(0, 0, t->w, t->h);\n        return grown;\n    }\n"
-    "    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);\n    glViewport(lx, ly, lw, lh);\n    return 0;\n}\n"
+    "    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, output_target(thread));\n"
+    "    glViewport(lx, output_row(thread, ly, lh), lw, lh);\n    return 0;\n}\n"
     in renderer,
     "both filters start off and without them a picture's last draw goes to the window as before: with one the draw goes to a "
     "target, twice the picture's size on screen where a finer source is averaged down and the picture's size where only its "
@@ -109,8 +112,8 @@ require(
 require(
     "static void aa_end(int thread, GLuint vao, int grown, int edges, int lx, int ly, int lw, int lh) {\n"
     "    if (!grown) return;\n"
-    "    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);\n"
-    "    glViewport(lx, ly, lw, lh);\n"
+    "    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, output_target(thread));\n"
+    "    glViewport(lx, output_row(thread, ly, lh), lw, lh);\n"
     "    p_glActiveTexture(PSXGL_TEXTURE0);\n"
     "    glBindTexture(GL_TEXTURE_2D, s_aa_target[thread].tex);\n"
     "    p_glUseProgram(s_aa_prog);\n"
@@ -174,16 +177,17 @@ require(
 require(
     "    const int thread = t == &s_ssao_thread;\n    glDisable(GL_SCISSOR_TEST);\n" in renderer
     and "    gz_begin_at(thread, GZ_SHADE_LAMPS);\n    ddgi_lamp_pass(thread, " in renderer
-    and "                   u0, v0, u1, v1, lw, lh, lens, teleport_warp);\n    gz_end_at(thread);\n    if (temporal_expired(expires)) return -1;\n    gz_begin_at(thread, GZ_SHADE_MIX);\n"
+    and "                   u0, v0, u1, v1, lw, lh, lens, teleport_warp, tile_shade);\n    gz_end_at(thread);\n    if (temporal_expired(expires)) return -1;\n    gz_begin_at(thread, GZ_SHADE_MIX);\n"
     "    const int grown = aa_begin(thread, (int)((v1 - v0) * (float)h + 0.5f), 1, lx, ly, lw, lh);\n"
     in renderer
-    and "                        v1, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, mix_view, (float)grown, lens, grid_x, grid_y)) {\n"
+    and "    const float first_row = grown ? 0.0f : (float)output_row(thread, ly, 0);\n" in renderer
+    and "                        v1, grown ? 0.0f : (float)lx, first_row, mix_view, (float)grown, lens, grid_x, grid_y)) {\n"
     in renderer
-    and "        p_glUniform4f(s_ssao_mix_uSpan, grown ? 0.0f : (float)lx, grown ? 0.0f : (float)ly, mix_view, (float)grown);\n"
+    and "        p_glUniform4f(s_ssao_mix_uSpan, grown ? 0.0f : (float)lx, first_row, mix_view, (float)grown);\n"
     "    }\n    glDrawArrays(GL_TRIANGLES, 0, 3);\n    p_glBindVertexArray(0);\n    p_glUseProgram(0);\n"
     "    aa_end(thread, vao, grown, 1, lx, ly, lw, lh);\n"
     in renderer
-    and '    "  vec2 pixel = (gl_FragCoord.xy-u_span.xy)/max(u_span.w, 1.0);\\n"\n' in renderer
+    and '    "  vec2 pixel = abs(gl_FragCoord.xy-u_span.xy)/max(u_span.w, 1.0);\\n"\n' in renderer
     and '    "  ivec2 at = ivec2(pixel), most = textureSize(u_shade, 0) - 1;\\n"\n' in renderer
     and '    "  vec2 at = pixel*u_ao_grid.xy-0.5;\\n"' in renderer
     and "p_glUniform4f(s_ssao_mix_uGrid, grid_x, grid_y, scale*(1.0f/w), scale*(1.0f/h));" in renderer
@@ -221,7 +225,10 @@ require(
     '        "  else if (v_bill > 1.5) frag.a = 0.5;\\n"\n'
     in renderer
     and '    "  if(c.a<0.5 || (c.a>0.7 && c.a<0.8)) discard; frag=vec4(0.0); }\\n";' in renderer
-    and "return ((mark > 0.2 && mark < 0.3) || (mark > 0.7 && mark < 0.8)) ? 0.0 : cam(uv);" in ambient
+    and "return (mark > 0.2 && mark < 0.3) || (mark > 0.7 && mark < 0.8);" in ambient
+    and "return ao_reject_tap(ao_mark(uv));" in ambient
+    and "float depth = cam(uv);" in ambient
+    and "depths[j] = ao_excluded(uv) ? 0.0 : depth;" in ambient
     and '    "  return ((mark > 0.2 && mark < 0.6) || (mark > 0.7 && mark < 0.8)) ? 0.0 : ao_cam(uv, band, half_pixel); }\\n"'
     in renderer
     and '    "  return (mark > 0.2 && mark < 0.6) || (mark > 0.7 && mark < 0.8) || abs(mark-0.95) < 0.02; }\\n"'
@@ -233,6 +240,28 @@ require(
     "opaque with the mask bit and 0.75 elsewhere, blended or not. The shading takes 0.75 as it took such a picture's blends, "
     "no surface and nothing to shade, leaves 0.95 alone as a picture with no depth of its own, and the stencil rebuilt from "
     "the alpha takes 0.75 for no mask bit, as that pixel had before",
+)
+masked_pass = renderer.partition("const int masked = light.ao[1] > 0.0f && ssao_tap_mask(t, color, w, h);")[2]
+masked_pass = masked_pass.partition("if(retained_picture)t->cached=key;")[0]
+require(
+    "layout(location = 0) out uint mask;" in ambient
+    and "ivec2 pixel = min(first + ivec2(i & 3, i >> 2), last);" in ambient
+    and "if (ao_reject_tap(texelFetch(u_tex, pixel, 0).a)) bits |= 1u << uint(i);" in ambient
+    and "u_span.w > 0.5 && all(equal(textureSize(u_tex, 0), ivec2(round(1.0/u_texel))))" in ambient
+    and "ivec2 pixel = clamp(ivec2(uv*vec2(size)), ivec2(0), size-1);" in ambient
+    and "uint bits = texelFetch(u_tap_mask, pixel >> 2, 0).r;" in ambient
+    and "return (bits & (1u << uint((pixel.x & 3) + 4*(pixel.y & 3)))) != 0u;" in ambient
+    and "if (!wide_transfer_succeeded() || !ready || !t->mask_fbo) goto failed;" in renderer
+    and "if (wide_transfer_succeeded()) return 1;" in renderer
+    and "p_glUniform1i(s_ssao_uTapMask, 2);" in masked_pass
+    and "(float)s_ssao, (float)masked);" in masked_pass
+    and "if (masked) {\n            p_glActiveTexture(PSXGL_TEXTURE0 + 2);\n"
+    "            glBindTexture(GL_TEXTURE_2D, t->mask);"
+    in masked_pass
+    and masked_pass.index("glBindTexture(GL_TEXTURE_2D, t->mask);")
+    < masked_pass.index("glDrawArrays(GL_TRIANGLES, 0, 3);")
+    < masked_pass.index("glBindTexture(GL_TEXTURE_2D, 0);"),
+    "the material mask uses the same 4x4 row order and texel address in both shaders, with direct reads on failure",
 )
 require(
     "static int s_msaa_asked = 0, s_msaa = 0;\n" in renderer

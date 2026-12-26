@@ -102,14 +102,18 @@ require(
     glLineWidth(filler_line_width(s_scale));
     if (semi < 0) opaque_blend(!s_uv_view && night_terrain_active(&s_night_game)); else glDisable(GL_BLEND);
     mask_stencil(s_tb_mask);
-    p_glUniform1i(s_uSemimode, semi < 0 ? 0 : semi);
-    p_glUniform1i(s_uSemipass, semi < 0 ? 0 : 4);
+    GLint mode = s_uSemimode, pass = s_uSemipass;
+    const int specialized = s_native_material == NATIVE_WORLD && native_bind_color(semi, &mode, &pass);
+    p_glUniform1i(mode, semi < 0 ? 0 : semi);
+    p_glUniform1i(pass, semi < 0 ? 0 : 4);
     camera_draw_arrays(indexed,GL_TRIANGLES,0,nverts);
+    if (specialized) p_glUseProgram(s_tex_prog);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     filler_pass_end();
 }
 """
-    in renderer,
+    in renderer
+    and "p_glUniform1f(material->pull, s_tb_held_back || s_fill_pass != 0.0f ? 0.0f : s_world_margin);" in renderer,
     "the outline of a batch's exact polygons is a line of the asked width within what the context draws, drawn as a "
     "filler pass, and the fill mode is put back",
 )

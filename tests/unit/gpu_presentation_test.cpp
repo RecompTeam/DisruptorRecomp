@@ -194,6 +194,28 @@ void test_live_display_clock_keeps_slots_and_never_catches_up() {
            "the recorded 4.96 ms catch-up interval is rejected at 120 FPS");
 }
 
+void test_live_pair_preparation_and_ordered_draws() {
+    constexpr uint64_t capture = 100000, source = 16667, period = 4167;
+    expect(psx_live_pair_anchor(capture, 102000, 3400, source, period) == 102000 &&
+               psx_live_pair_anchor(capture, 105000, 3400, source, period) == 103400 &&
+               psx_live_pair_anchor(capture, 112000, 9200, source, period) == 104167,
+           "pair timing credits only measured publication delay capped at a single host slot");
+    expect(psx_live_pair_anchor(capture, 116667, 4500, source, period) == capture &&
+               psx_live_pair_anchor(capture, 99000, 4500, source, period) == capture &&
+               psx_live_pair_anchor(capture, 105000, 4500, source, 8333) == capture,
+           "stale captures and lower display ratios retain their source time");
+    PsxLivePresentation plan{};
+    plan.capture = 11;
+    plan.extra = 2;
+    expect(psx_live_follow_draw(&plan, 11, 11) && !psx_live_follow_draw(&plan, 11, 10) &&
+               !psx_live_follow_draw(&plan, 12, 12), "only the immediately preceding phase of this pair qualifies");
+    plan.native_capture = 11;
+    expect(!psx_live_follow_draw(&plan, 11, 11), "a native endpoint closes the pair");
+    plan.native_capture = 10;
+    plan.extra = 3;
+    expect(!psx_live_follow_draw(&plan, 11, 11), "a third draw must check progress again");
+}
+
 void test_high_rate_immediate_window() {
     constexpr uint64_t source = 16667, period = 4167, slack = 520, capture = 100000;
     expect(psx_live_presentation_window(period, capture, source, 110000, 0) == UINT64_MAX &&
@@ -205,6 +227,22 @@ void test_high_rate_immediate_window() {
     expect(psx_live_presentation_optional_on_time(109999, 110000) &&
                !psx_live_presentation_optional_on_time(110000, 110000),
            "window setup reaching the target must cancel an optional draw admitted one tick before it");
+    PsxLivePresentation late{};
+    late.capture = 42;
+    late.native_capture = 41;
+    late.slots = 4;
+    late.extra = 1;
+    const uint64_t boundary = 2 * period + slack;
+    expect(psx_live_pair_can_replan(&late, boundary + 1, period, slack) &&
+               !psx_live_pair_can_replan(&late, boundary, period, slack) &&
+               !psx_live_pair_can_replan(&late, UINT64_MAX, period, slack) &&
+               !psx_live_pair_can_replan(&late, 0, period, slack),
+           "a missed first quarter can be replanned only inside a sufficiently long immediate window");
+    late.extra = 2;
+    expect(!psx_live_pair_can_replan(&late, source, period, slack), "a later phase cannot reopen a pair");
+    late.extra = 0;
+    late.native_capture = late.capture;
+    expect(!psx_live_pair_can_replan(&late, source, period, slack), "a shown endpoint remains closed");
     const auto grace = psx_live_presentation_grace(5000, period, slack);
     const auto next = psx_live_presentation_next_slot(110000, 110000 + grace - 1, 110000 + grace - 1,
                                                        period, 1000, slack);
@@ -280,6 +318,21 @@ void test_live_display_prepares_and_retries_inside_the_same_slot() {
     expect(psx_live_presentation_retry(100000, 103000, 104000, 500) == 0 &&
                psx_live_presentation_retry(102700, 103000, 0, 500) == 0,
            "a retry cannot shift an expired slot or steal the next one");
+    expect(psx_live_pending_retry(100000, 103000, 104000, freq, 1) == 100251 &&
+               !psx_live_pending_retry(100000, 103000, 104000, freq, 0) &&
+               !psx_live_pending_retry(102749, 103000, 104000, freq, 1) &&
+               !psx_live_pending_retry(103001, 103000, 104000, freq, 1) &&
+               !psx_live_pending_retry(100000, 103000, 101500, freq, 1),
+           "only a pending copy can retry a stale prediction and only inside its preparation window");
+    const uint64_t upcoming = psx_live_presentation_window(4166, 100000, 16667, 104166, 1);
+    const uint64_t grace = psx_live_presentation_grace(upcoming, 4166, 520);
+    expect(psx_live_successor_retry(101000, 104166, 3900, grace, freq) == 101251 &&
+               !psx_live_successor_retry(101000, 104166, 3900, 520, freq),
+           "the first phase of the copied pair can still fit after the old endpoint ran out of time");
+    expect(!psx_live_successor_retry(102915, 104166, 1000, grace, freq) &&
+               !psx_live_successor_retry(104167, 104166, 1000, grace, freq) &&
+               !psx_live_successor_retry(1, 999, 1000, grace, freq),
+           "a retry leaves a full millisecond for the UI, including near clock startup");
 }
 
 void test_live_display_keeps_a_ready_pairs_endpoint_at_the_next_slot() {
@@ -479,6 +532,7 @@ int main() {
     test_live_display_preserves_endpoints_when_the_source_rate_changes();
     test_live_display_clock_keeps_slots_and_never_catches_up();
     test_high_rate_immediate_window();
+    test_live_pair_preparation_and_ordered_draws();
     test_late_endpoint_preserves_the_next_slot();
     test_live_display_prepares_and_retries_inside_the_same_slot();
     test_live_display_keeps_a_ready_pairs_endpoint_at_the_next_slot();

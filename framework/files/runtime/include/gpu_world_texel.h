@@ -205,6 +205,20 @@ static inline int psx_world_flow_material_vertex(const float *vertex) {
     return psx_world_flow_material(vertex[28],vertex[11]);
 }
 
+static inline int psx_plain_world_vertex(const float *vertex) {
+    return vertex[13] == 0.0f && vertex[27] == 0.0f && vertex[28] == 0.0f && vertex[29] == 0.0f &&
+           (vertex[12] == 0.0f || vertex[12] == 1.0f || vertex[12] == 2.0f);
+}
+
+/* A billboard has no world fade or sky column. Blast tags still use the animated colour sampler. */
+static inline int psx_nearest_sprite_vertex(const float *vertex) {
+    const float raw = vertex[13];
+    if (vertex[19] != 1.0f || vertex[27] != 0.0f || !(raw >= 0.0f && raw < 16384.0f) || raw != (float)(int)raw)
+        return 0;
+    if (raw >= 2.0f && !((int)raw & 2)) return 0;
+    return (vertex[28] == 0.0f && vertex[29] == 0.0f) || vertex[28] <= -1048577.0f;
+}
+
 static inline int psx_fortress_pool_grid(int64_t world, int uv) {
     const int scale = 512 * 31;
     const int64_t position = -31 * world - 512 * (uv & 31);

@@ -116,6 +116,17 @@ static inline int psx_coverage_word(PsxDepthCoverage *coverage, int x, int y, ui
     return 1;
 }
 
+/* An unknown word ends the proof. An odd width may conservatively include the next texel. */
+static inline int psx_coverage_blank_rows8(PsxDepthCoverage *coverage,int tx,int ty,int cx,int cy,int width,int height) {
+    uint16_t word;
+    if (width<1 || width>256 || height<1 || height>256 || !psx_coverage_word(coverage,cx,cy,&word) || word) return 0;
+    const int words=(width+1)/2;
+    for (int row=0;row<height-1;++row)
+        for (int x=0;x<words;++x)
+            if (!psx_coverage_word(coverage,tx+x,ty+row,&word) || word) return row;
+    return height-1;
+}
+
 static inline int psx_coverage_summary(PsxDepthCoverage *coverage,PsxCoverageTile *tile,int tx,int ty) {
     if (tile->summary) return tile->summary==1;
     for(int row=0;row<PSX_COVERAGE_TILE;++row)

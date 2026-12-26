@@ -55,7 +55,7 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     const float fx = light->projection[0], fy = light->projection[1];
     const float cx = light->projection[2], cy = light->centre_y;
     ddgi_lamp_pass(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, fx, fy, cx, cy, w, h, scale, 0, lower, 1,
-                   upper, target_w, target_h, lens, light->teleport_warp);
+                   upper, target_w, target_h, lens, light->teleport_warp, 0);
     vk_light_fbo(PSXGL_FRAMEBUFFER, 0);
     vk_light_rect(0, x, y, target_w, target_h);
     vk_light_enable(GL_BLEND, 0);

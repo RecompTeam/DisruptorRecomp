@@ -148,16 +148,12 @@ static void between_shutdown(void) {
                                     &s_matches_buf,
                                     &s_old_from_buf,
                                     &s_old_to_buf,
-                                    &s_gone_buf,
-                                    &s_motion_workspace.arrays,
-                                    &s_motion_workspace.pair_tables,
-                                    &s_motion_workspace.reverse_index};
+                                    &s_gone_buf};
     for (unsigned i = 0; i < sizeof scratch / sizeof *scratch; ++i) {
         free(scratch[i]->data);
         *scratch[i] = (GpuTemporalBuffer){0};
     }
-    free(s_motion_workspace.nodes);
-    s_motion_workspace = (GpuTemporalMeshWorkspace){0};
+    gpu_temporal_mesh_workspace_release(&s_motion_workspace);
     free(s_vk_script.pictures);
     s_vk_script = (PsxShownScript){0};
     s_between_scripted = 0;

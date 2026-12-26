@@ -152,6 +152,23 @@ void the_last_texel_of_a_page_carries_its_mark() {
 
 }  // namespace
 
+static void test_sprite_blank_rows() {
+    static PsxDepthCoverage coverage{};
+    static uint16_t raw[PSX_COVERAGE_WORDS_W * PSX_COVERAGE_WORDS_H]{};
+    const int stride=PSX_COVERAGE_WORDS_W;
+    const auto rows=[&] { return psx_coverage_blank_rows8(&coverage,960,0,512,136,117,133); };
+    raw[107*stride+1018]=0x0001;
+    psx_depth_coverage_upload(&coverage,raw,stride,960,0,59,133);
+    expect(rows()==0,"an unknown palette keeps the whole sprite");
+    psx_depth_coverage_upload(&coverage,raw,stride,512,136,1,1);
+    expect(rows()==107,"the last packed word of an odd row can stop the empty prefix");
+    psx_depth_coverage_invalidate(&coverage,960,48,1,1);
+    expect(rows()==48,"a GPU write ends the proof at the first unknown row");
+    raw[136*stride+512]=0x8000;
+    psx_depth_coverage_upload(&coverage,raw,stride,512,136,1,1);
+    expect(rows()==0,"a nonzero palette entry zero makes zero indices visible");
+}
+
 static void test_depth_coverage_proof() {
     static PsxDepthCoverage coverage{};
     static uint16_t raw[PSX_COVERAGE_WORDS_W * PSX_COVERAGE_WORDS_H]{};
@@ -220,9 +237,48 @@ static void check_coverage_bounds() {
     expect(bounds[0] == -1.f && bounds[1] == -1.f && bounds[2] == 256.f && uv[1] == 1.f, "retain out-of-page bounds");
 }
 
+static void test_nearest_materials() {
+    float vertex[30]{};
+    for (float depth : {0.f, 1.f, 2.f}) {
+        vertex[12] = depth;
+        expect(psx_plain_world_vertex(vertex), "ordinary texture depths can share a world program");
+    }
+    for (int attribute : {13, 27, 28, 29}) {
+        vertex[attribute] = 1.f;
+        expect(!psx_plain_world_vertex(vertex), "special sampling needs the original world program");
+        vertex[attribute] = 0.f;
+    }
+    vertex[12] = 3.f;
+    expect(!psx_plain_world_vertex(vertex), "unknown depths retain the general program");
+    vertex[12] = vertex[19] = 1.f;
+    for (float raw : {0.f, 1.f, 2.f, 10610.f, 16383.f}) {
+        vertex[13] = raw;
+        expect(psx_nearest_sprite_vertex(vertex), "simple and palette-faded billboards");
+    }
+    for (float raw : {-1.f, 2.5f, 4.f, 16386.f, 2097154.f}) {
+        vertex[13] = raw;
+        expect(!psx_nearest_sprite_vertex(vertex), "reject invalid flags, glyphs and local fog");
+    }
+    vertex[13] = 2.f;
+    vertex[29] = 42.f;
+    for (float tag : {0.f, 4.f, 8.f, 12.f, -1048576.f}) {
+        vertex[28] = tag;
+        expect(!psx_nearest_sprite_vertex(vertex), "non-blast materials keep their own samplers");
+    }
+    vertex[28] = -1048577.f;
+    expect(psx_nearest_sprite_vertex(vertex), "blast frames use the dedicated animation path");
+    vertex[27] = 1.f;
+    expect(!psx_nearest_sprite_vertex(vertex), "a sky column cannot become a billboard");
+    vertex[27] = 0.f;
+    vertex[19] = 3.f;
+    expect(!psx_nearest_sprite_vertex(vertex), "a world corner may require distance fog");
+}
+
 int main() {
+    test_nearest_materials();
     check_coverage_bounds();
     test_depth_coverage_proof();
+    test_sprite_blank_rows();
     const int left = psx_fortress_pool_shift(8, 31, 0, -5120, 0);
     const int right = psx_fortress_pool_shift(4, 0, 0, -5120, 0);
     expect(left == 3 && right == 0, "adjacent water repeats align the same shared world corner");

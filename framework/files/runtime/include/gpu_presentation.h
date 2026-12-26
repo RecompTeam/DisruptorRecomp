@@ -188,6 +188,31 @@ static inline uint64_t psx_live_presentation_window(uint64_t period, uint64_t ca
     return age < duration ? duration - age : 0;
 }
 
+/* Refit a missed quarter on the next slot only with two further periods still available. */
+static inline int psx_live_pair_can_replan(const PsxLivePresentation *plan, uint64_t window,
+                                            uint64_t period, uint64_t slack) {
+    return plan->slots == 4 && plan->extra <= 1 && plan->native_capture != plan->capture &&
+           period && window != UINT64_MAX && window > slack && period <= (window - slack - 1u) / 2u;
+}
+
+/* A live pair is usable until its successor is published. Credit only observed, recurring
+ * preparation time, never more than one display period or a stalled source interval. */
+static inline uint64_t psx_live_pair_anchor(uint64_t captured, uint64_t published, uint64_t ready_age,
+                                            uint64_t duration, uint64_t period) {
+    if (!captured || published <= captured || !period || period > duration / 3u) return captured;
+    const uint64_t age = published - captured;
+    if (age >= duration) return captured;
+    const uint64_t credit = age < ready_age ? age : ready_age;
+    return captured + (credit < period ? credit : period);
+}
+
+/* The first optional draw passed both fences. Its immediate successor uses the same
+ * read-only pictures on the same GL context. Later draws must observe progress again. */
+static inline int psx_live_follow_draw(const PsxLivePresentation *plan, uint64_t capture, uint64_t last_optional) {
+    return capture && last_optional == capture && plan->capture == capture && plan->extra == 2 &&
+           plan->native_capture != capture;
+}
+
 /* After a missed slot, limit the native frame's rounding delay without moving the output clock. */
 static inline uint64_t psx_live_presentation_endpoint_target(uint64_t slot, uint64_t last_swap, uint64_t period,
                                                             uint64_t captured, uint64_t duration) {
@@ -254,6 +279,23 @@ static inline uint64_t psx_live_presentation_retry(uint64_t now, uint64_t prepar
     const uint64_t soon = now + poll;
     const uint64_t wake = predicted > soon ? predicted : soon;
     return wake < prepare ? wake : 0;
+}
+
+/* Keep enough time to draw the UI on the existing picture if the next scene misses this slot. */
+static inline uint64_t psx_live_successor_retry(uint64_t now, uint64_t target, uint64_t cost,
+                                                uint64_t grace, uint64_t frequency) {
+    const uint64_t reserve = psx_live_presentation_cost(0, frequency);
+    const uint64_t lead = cost > grace + reserve ? cost - grace : reserve;
+    if (target <= lead) return 0;
+    return psx_live_presentation_retry(now, target - lead, 0, frequency / 4000u + 1u);
+}
+
+/* A copied frame waiting only for its mesh can beat a stale moving average. Never extend its slot. */
+static inline uint64_t psx_live_pending_retry(uint64_t now, uint64_t prepare, uint64_t predicted,
+                                              uint64_t frequency, int pending) {
+    if (!pending || predicted < prepare || now >= prepare) return 0;
+    const uint64_t poll = frequency / 4000u + 1u;
+    return prepare - now > poll ? now + poll : 0;
 }
 
 /* The VBlank since `first` that the emulated clock `cycle` falls in, 0 for a clock before it or no period. */

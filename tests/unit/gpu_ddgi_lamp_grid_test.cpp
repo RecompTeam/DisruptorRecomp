@@ -207,7 +207,8 @@ int main() {
     DdgiFit fit{};
     std::vector<float> packed(32768 * 4);
     if (psx_ddgi_pack_lamp_grid(packed.data(), 32768, &fit) != DDGI_LAMP_GRID_META ||
-        psx_ddgi_pack_lamp_grid(packed.data(), 16, &fit) != 0) return 1;
+        psx_ddgi_pack_lamp_grid(packed.data(), 16, &fit) != 0 ||
+        psx_ddgi_append_lamp_weights(packed.data(), DDGI_LAMP_GRID_META, 32768) != DDGI_LAMP_GRID_META) return 1;
     for (int hz : {50, 60}) {
         for (uint32_t end : {0u, static_cast<uint32_t>(16 * hz)}) {
             const float previous = psx_ddgi_emitter_phase(end - 1u, hz, 0.0f);
@@ -235,9 +236,28 @@ int main() {
     for (const float x : {-4096.125f, -4096.0f, -0.125f, 0.0f, 4095.875f, 4096.0f})
         if (!grid_matches(packed, fit, {x, -4096.0f, 8192.0f})) return 1;
 
+    const int lists = static_cast<int>(packed[11]), entries = static_cast<int>(packed[3]);
+    const int start = used + 2, end = start + 2 * entries;
+    if (entries <= 0 || end >= 32768 || lists + (entries + 1) / 2 != used) return 1;
+    packed[4 * used] = 17.0f;
+    packed[4 * start - 1] = 23.0f;
+    packed[4 * end] = 29.0f;
+    const auto original = packed;
+    if (psx_ddgi_append_lamp_weights(packed.data(), start, end - 1) != start || packed != original) return 1;
+    if (psx_ddgi_append_lamp_weights(packed.data(), start, end) != end || packed[7] != static_cast<float>(start) ||
+        psx_ddgi_append_lamp_weights(packed.data(), end, 32768) != end || packed[4 * end] != 29.0f) return 1;
+    for (int i = 0; i < start * 4; ++i)
+        if (i != 7 && packed[i] != original[i]) return 1;
+    for (int i = 0; i < entries; ++i) {
+        const int lamp = static_cast<int>(original[4 * lists + 2 * i]);
+        const int base = DDGI_LAMP_GRID_META + lamp * DDGI_LAMP_GRID_STRIDE;
+        if (std::memcmp(packed.data() + 4 * (start + 2 * i), original.data() + 4 * base, 8 * sizeof(float))) return 1;
+    }
+
     fit.lamp[0].position[0] = -3.0e9f;
     fit.lamp[1].position[0] = 3.0e9f;
     const int fallback = psx_ddgi_pack_lamp_grid(packed.data(), 1024, &fit);
-    if (fallback != 15 || packed[0] != 0.0f || packed[1] != 4.0f) return 1;
+    if (fallback != 15 || packed[0] != 0.0f || packed[1] != 4.0f || packed[7] != 0.0f ||
+        psx_ddgi_append_lamp_weights(packed.data(), fallback, 32768) != fallback) return 1;
     return 0;
 }

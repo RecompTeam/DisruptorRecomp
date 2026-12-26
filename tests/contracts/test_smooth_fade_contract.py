@@ -244,7 +244,10 @@ require(
     in renderer
     and "    hr_begin(1);\n    p_glUseProgram(s_tex_prog);\n    smooth_fade_uniforms(s_tex_uFade, s_tex_uFadeAt, s_tex_uFadePower, s_tex_uFadeBlocks, s_tex_uFadeBlockCount, 1.0f);\n    edge_dissolve_batch(s_tex_uDissolve, s_tex_uClear, semi, s_mask_check);\n"
     in renderer
-    and "    p_glUseProgram(s_native_clear_prog);\n"
+    and "    p_glUseProgram(material->program);\n"
+    "    geometry_visual_uniforms(u->visual, material->camera, u->options, &u->lens, 1);\n"
+    in renderer
+    and "    native_bind_geometry(material, dx);\n"
     "    smooth_fade_uniforms(u->fade, u->fade_at, u->fade_power, u->fade_blocks, u->fade_block_count, 1.0f);\n"
     in renderer
     and renderer.count("smooth_fade_uniforms(") == 3
@@ -432,7 +435,7 @@ require("    disruptor_contract(smooth_fade)\n" in cmake, "this contract must re
 
 night_draw = read("src/game/render/night_sky_gl.inc").partition("static int night_draw(")[2]
 require(
-    "const GLboolean depth_clamp = sky == NIGHT_TERRAIN && glIsEnabled(PSXGL_DEPTH_CLAMP);" in night_draw
+    "const GLboolean depth_clamp = sky == NIGHT_TERRAIN && (!preserve || glIsEnabled(PSXGL_DEPTH_CLAMP));" in night_draw
     and night_draw.count("if (depth_clamp) glDisable(PSXGL_DEPTH_CLAMP);") == 1
     and night_draw.count("if (depth_clamp) glEnable(PSXGL_DEPTH_CLAMP);") == 1
     and night_draw.index("glDisable(PSXGL_DEPTH_CLAMP)")

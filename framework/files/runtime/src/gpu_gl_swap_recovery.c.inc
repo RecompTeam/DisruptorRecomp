@@ -111,6 +111,40 @@ static void apply_swap_interval(void) {
     if (s_ctx) set_context_swap_interval(&s_game_clock, s_swap_interval);
 }
 
+#ifdef PSX_GL_COMPOSITION
+static void output_request(int compatible, int *previous) {
+    if (compatible && !*previous && !s_output.surface && !s_output.failed && !s_wide_context_lost)
+        output_open();
+    *previous = compatible;
+}
+
+static GLuint output_begin(int enabled, int width, int height) {
+    s_output.copied = s_output.queued = 0;
+    s_output.active = enabled && s_output.surface && !s_output.failed && !s_wide_context_lost &&
+                      width == s_output.width && height == s_output.height;
+    if (s_output.active) {
+        s_output.acquired = gl_composition_lock(s_output.surface);
+        if (!s_output.acquired) {
+            s_output.failed = 1;
+            s_output.active = 0;
+        }
+    }
+    return s_output.active ? s_output.fbo : 0;
+}
+
+static uint64_t output_ticks(void) {
+    return SDL_GetPerformanceCounter();
+}
+
+static int output_present(int allowed, uint64_t expires, uint64_t *submitted) {
+    if (!s_output.active || !s_output.queued || !allowed) return 0;
+    const int result = gl_composition_present(s_output.surface, s_output.endpoint, output_ticks, expires, submitted);
+    if (result == GL_OUTPUT_WAIT_FOR_ENDPOINT) return 0;
+    if (!result) s_output.failed = 1;
+    return result;
+}
+#endif
+
 static int gl_window_swap_timed_checked(GlSwapClock *clock, uint64_t *finished, uint64_t *elapsed,
                                         uint64_t expires, uint64_t *submitted,
                                         void (*prepare)(void *), void *opaque) {
@@ -128,14 +162,41 @@ static int gl_window_swap_timed_checked(GlSwapClock *clock, uint64_t *finished, 
     if (expires && SDL_GetPerformanceCounter() >= expires) return 0;
     if (prepare) prepare(opaque);
     /* Driver restores and diagnostic preparation can block; the final measured timestamp decides the swap. */
-    const uint64_t start = observe || elapsed || expires || submitted ? SDL_GetPerformanceCounter() : 0;
+    const int measure_start = observe || elapsed || expires || submitted;
+    uint64_t start = measure_start ? SDL_GetPerformanceCounter() : 0;
     if (expires && start >= expires) return 0;
 #ifdef PSX_SDL3
-    const int swapped = SDL_GL_SwapWindow(s_win) ? 1 : 0;
+    int composed = 0;
+#ifdef PSX_GL_COMPOSITION
+    if (clock == &s_present_clock && s_output.active) {
+        composed = output_present(clock->known && clock->interval == 0 && !clock->restore->pending, expires, &start);
+        if (composed < 0) return 0;
+    }
+    if (!composed && clock == &s_present_clock && (s_output.surface || expires)) {
+        /* Reserve a blocking fallback or a visual handoff for an unrestricted frame. */
+        if (expires && (s_output.failed || gl_composition_visible())) return 0;
+        if (expires && SDL_GetPerformanceCounter() >= expires) return 0;
+        if (s_output.active && (!output_size_current() || !output_copy_back(!expires) || !output_size_current())) return 0;
+        if (measure_start) start = SDL_GetPerformanceCounter();
+        if (expires && (s_output.failed || start >= expires)) return 0;
+    }
+#endif
+    const int swapped = (composed || SDL_GL_SwapWindow(s_win)) ? 1 : 0;
+    const uint64_t end = finished || observe || elapsed ? SDL_GetPerformanceCounter() : 0;
+#ifdef PSX_GL_COMPOSITION
+    if (swapped && !composed) {
+        if (!gl_composition_hide()) {
+            psx_video_telemetry_present(0);
+            return 0;
+        }
+        if (clock == &s_present_clock && s_output.failed) output_close();
+    }
+#endif
     psx_video_telemetry_present(swapped);
     if (!swapped) return 0;
 #else
     SDL_GL_SwapWindow(s_win);
+    const uint64_t end = finished || observe || elapsed ? SDL_GetPerformanceCounter() : 0;
     psx_video_telemetry_present(-1);
 #endif
 #ifdef PSX_HAS_GAME_HOST
@@ -146,7 +207,6 @@ static int gl_window_swap_timed_checked(GlSwapClock *clock, uint64_t *finished, 
         if (submitted) *submitted = start;
         return 1;
     }
-    const uint64_t end = SDL_GetPerformanceCounter();
     if (submitted) *submitted = start;
     if (finished) *finished = end;
     if (elapsed) *elapsed = end >= start ? end - start : 0;
@@ -170,12 +230,12 @@ static int gl_window_swap_timed_checked(GlSwapClock *clock, uint64_t *finished, 
     return 1;
 }
 
-static void gl_window_swap_timed(GlSwapClock *clock, uint64_t *finished, uint64_t *elapsed) {
-    (void)gl_window_swap_timed_checked(clock, finished, elapsed, 0, NULL, NULL, NULL);
+static int gl_window_swap_timed(GlSwapClock *clock, uint64_t *finished, uint64_t *elapsed) {
+    return gl_window_swap_timed_checked(clock, finished, elapsed, 0, NULL, NULL, NULL);
 }
 
-static void gl_window_swap(GlSwapClock *clock, uint64_t *finished) {
-    gl_window_swap_timed(clock, finished, NULL);
+static int gl_window_swap(GlSwapClock *clock, uint64_t *finished) {
+    return gl_window_swap_timed(clock, finished, NULL);
 }
 
 static int software_swap_interval(SDL_Renderer *renderer, int *interval) {

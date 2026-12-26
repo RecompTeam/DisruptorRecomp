@@ -3,7 +3,7 @@
 #include "gpu_world_texel.h"
 #include <limits.h>
 
-typedef struct { float *vertices; size_t capacity; int warned; } CameraBatchBuffer;
+typedef struct { float *vertices; size_t capacity; int warned, borrowed; } CameraBatchBuffer;
 static CameraBatchBuffer s_camera_game_batch, s_camera_between_batch;
 
 typedef struct {
@@ -18,6 +18,8 @@ typedef struct CameraIndexDraw {
     int count;
     size_t grown_index;
     int grown_count;
+    size_t depth_index;
+    int solid_count;
 } CameraIndexDraw;
 
 static CameraIndexBuffer s_camera_game_indices, s_camera_between_indices;
@@ -37,11 +39,13 @@ static CameraBatchView camera_batch_view(int mode, float width, float cx, float 
 }
 
 static void camera_batch_release(CameraBatchBuffer *buffer) {
-    free(buffer->vertices); memset(buffer,0,sizeof *buffer);
+    if (!buffer->borrowed) free(buffer->vertices);
+    memset(buffer,0,sizeof *buffer);
 }
 
 static int camera_batch_room(CameraBatchBuffer *buffer, size_t values) {
     if(values<=buffer->capacity)return 1;
+    if (buffer->borrowed) { buffer->warned=1; return 0; }
     size_t room=buffer->capacity?buffer->capacity:4096u;
     while(room<values) {
         if(room>SIZE_MAX/2u/sizeof(float))return 0;
@@ -304,7 +308,7 @@ static int camera_index_append(CameraIndexBuffer *buffer,const float *source,int
     if(!camera_index_copy_run(buffer,source+(size_t)run*stride,count-run,stride))goto fail;
     const size_t logical=buffer->index_count-start_index;
     if(logical>INT_MAX)goto fail;
-    *draw=(CameraIndexDraw){buffer,start_index,SIZE_MAX,(int)logical,0,0};
+    *draw=(CameraIndexDraw){buffer,start_index,SIZE_MAX,(int)logical,0,0,0,0};
     if(reverse_depth && textured && logical>=6u && logical<=(size_t)reverse_limit){
         float front=0.0f,back=0.0f;
         for(int corner=0;corner<3;++corner){
@@ -324,6 +328,31 @@ static int camera_index_append(CameraIndexBuffer *buffer,const float *source,int
 fail:
     buffer->vertex_count=start_vertex;buffer->index_count=start_index;*draw=(CameraIndexDraw){0};
     return -1;
+}
+
+/* Partition only a private depth list. The colour and fallback lists retain their exact ordering. */
+static void camera_index_solid_depth(CameraIndexBuffer *buffer, CameraIndexDraw *draw, int stride, float mark) {
+    draw->solid_count=0;
+    if (draw->buffer!=buffer || stride<27 || draw->count<3 || draw->count%3 ||
+        !camera_index_room(buffer,0,(size_t)draw->count,stride)) return;
+    const size_t begin=draw->reverse_index!=SIZE_MAX ? draw->reverse_index : draw->first_index;
+    const uint32_t *faces=buffer->indices+begin;
+    uint32_t *partition=buffer->indices+buffer->index_count;
+    int front=0,back=draw->count;
+    for (int i=0;i<draw->count;i+=3) {
+        int solid=1;
+        for (int j=0;j<3;++j) {
+            const float *vertex=buffer->storage.vertices+(size_t)faces[i+j]*stride;
+            if (vertex[24]!=mark || vertex[26]!=0.0f) { solid=0;break; }
+        }
+        if (!solid) back-=3;
+        memcpy(partition+(solid?front:back),faces+i,3*sizeof(*faces));
+        if (solid) front+=3;
+    }
+    if (!front) return;
+    draw->solid_count=front;
+    draw->depth_index=front==draw->count ? begin : buffer->index_count;
+    if (front!=draw->count) buffer->index_count+=(size_t)draw->count;
 }
 
 /* Both marked shaders clip all three ordinary corners during the grown-copy pass. Preserve mixed triangles. */
@@ -348,6 +377,7 @@ static const CameraIndexDraw *camera_grown_draw(const CameraIndexDraw *draw, Cam
     *range = *draw;
     range->first_index = draw->grown_index;
     range->reverse_index = SIZE_MAX;
+    range->solid_count = 0;
     *count = range->count = draw->grown_count;
     return range;
 }

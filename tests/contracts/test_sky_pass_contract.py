@@ -273,6 +273,25 @@ require(
 )
 
 night = read("src/game/render/night_sky_gl.inc")
+require(
+    "s_temp_early_depth ? NIGHT_TEMPORAL_DEPTH : NIGHT_TEMPORAL_STATE" in presenter
+    and night.index("if (state == NIGHT_TEMPORAL_DEPTH)")
+    < night.index("glEnable(GL_DEPTH_TEST);")
+    < night.index("glDepthFunc(GL_EQUAL);")
+    < night.index("glDepthMask(GL_FALSE);")
+    < night.index("glDepthRange(1.0, 1.0);")
+    < night.index("glDrawArrays(GL_TRIANGLES, 0, frame.solid_count);")
+    < night.rindex("if (state == NIGHT_TEMPORAL_DEPTH)")
+    < night.index("glDepthRange(0.0, 1.0);")
+    < night.index("glDepthMask(GL_TRUE);")
+    < night.index("glDepthFunc(GL_ALWAYS);"),
+    "the temporal sky only shades the far plane and restores the depth state for world rendering",
+)
+sky_draw = between(night, "if (state == NIGHT_TEMPORAL_DEPTH)", "glDrawArrays(GL_TRIANGLES, 0, frame.solid_count);")
+require(
+    sky_draw.count("glDisable(GL_DEPTH_TEST);") == 1 and "} else glDisable(GL_DEPTH_TEST);" in sky_draw,
+    "the seeded sky must keep the depth test enabled through the terrain draw",
+)
 smoke_prepare = between(night, "static int night_prepare_smoke(", "static int night_smoke_elapsed(")
 require(
     "    if (cells.rows == 0 || !enhanced()) return;\n" in grower
@@ -307,7 +326,7 @@ require(
     and "cloud_store_band(surface,y,sky_view,atmospheric_fog);" in renderer
     and "cloud_store_band(surface,dst_y,s_cloud_bands[source_surface]" in renderer
     and "s_cloud_fog_bands[source_surface][src_y >= PSX_CAMERA_FRAME_ROWS]" in renderer
-    and "cloud_fog_uniform(s_tex_prog,&s_cloud_tiles_game,fog && s_cloud_tiles_game.enabled);" in clouds
+    and "cloud_fog_uniform(s_tex_prog,&s_cloud_tiles_game,fog && s_cloud_tiles_game.enabled,1);" in clouds
     and "psx_camera_present_find(s_wide_view[surface],s_area_y1)" in clouds
     and "pose->projection_top >= 0 && pose->projection_top == s_off_y" in clouds
     and "g_wide_w,fog ? pose->top : pose->projection_top,s_scale,pose->fx,pose->fy,fog" in clouds
@@ -330,8 +349,9 @@ require(
     and "atmosphere=towers.rgb+atmosphere*(1.-towers.a);" in sample
     and "if (u_sky_shape.w == 1 && at.y < float(u_sky_grown.y))" in sample
     and "cloud_scene_uniforms(s_temp_tex_prog,&s_cloud_tiles_between,&s_cloud_between,&s->night_view," in presenter
-    and "cloud_fog_uniform(s_temp_tex_prog,&s_cloud_tiles_between,atmospheric_fog && s_cloud_tiles_between.enabled);"
-    in presenter,
+    and "s_temp_cloud_fog=atmospheric_fog && s_cloud_tiles_between.enabled;" in presenter
+    and "night_prepare_programs(&s_night_between,0);" in presenter
+    and "cloud_fog_uniform(s_temp_tex_prog,&s_cloud_tiles_between,s_temp_cloud_fog,preserve_sky_state);" in presenter,
     "the new atmosphere is presentation-only, uses a captured game clock and frame's camera in both contexts, "
     "and follows the same validated band as the copied or retained picture",
 )
@@ -416,6 +436,11 @@ terrain_prepare = between(night, "static int night_prepare_terrain_frame(", "sta
 require(
     "if (!night_terrain_source_ready(&night->terrain)) return 0;" in terrain_prepare
     and "frame->window_count < 0 || (frame->window_count && !night_aux_bind" in terrain_prepare
+    and terrain_prepare.index("frame->window_count = night_window_mesh(")
+    < terrain_prepare.index("fog_cull = fog_cull && frame->window_count == 0;")
+    < terrain_prepare.index("night->projected_fog_cull == fog_cull")
+    < terrain_prepare.index("frame->terrain_count = night_terrain_mesh(")
+    and "night_terrain_fog_row(lens, width / (2.0 * lens.focal_x), ceiling, start, end, frame.window_count)" in night
     and "frame->terrain_count < 0 || (frame->terrain_count && !night_aux_bind" in terrain_prepare
     and "stride==3?&night->aux_window_vbo:&night->aux_vbo" in night
     and "has_windows, needs_terrain, vram, &frame)) {\n                night->outdoor_exposure = fmaxf(outside, basin);"

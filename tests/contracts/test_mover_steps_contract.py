@@ -271,9 +271,10 @@ require(
     and "                (trusted[a->triangle] == 3) == (trusted[b->triangle] == 3) &&\n" in mesh
     and "        if (has_camera && trusted[triangle] >= 2) dynamic = 1;\n" in mesh
     and "        if (trusted && trusted[triangle] >= 2) continue;" in mesh
-    and mesh.index(
-        "    twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift,"
-    )
+    and "pairing->twins = gpu_temporal_mesh_pairs_with_storage(" in mesh
+    and mesh.index("GpuTemporalPairJob pairing =")
+    < mesh.index("if (parallel) work->join_camera();")
+    < mesh.index("twins = pairing.twins;")
     < mesh.index("if (!gpu_temporal_mesh_weld_points(nodes, major, minor, order, trusted, point_count,"),
     "in an in-between picture riders can share the scene's horizontal shift while following the camera vertically, the pairs "
     "are known before corners are welded, and no corner of a rider is welded to one of the world",

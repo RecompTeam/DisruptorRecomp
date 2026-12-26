@@ -71,7 +71,43 @@ require(
     in presenter
     and "temporal_bind_depth_program(s,c,0,NULL)" in presenter
     and "temporal_bind_depth_program(s,c,!c->supp,NULL)" in presenter,
-    "depth-only bypass uses checked raw data and matching retained fade state, never supplemental clearing",
+    "depth-only bypass uses checked raw data and matching retained fade state, never native clearing",
+)
+early_depth = between(presenter, "static int temporal_seed_depth(", "\n}")
+early_clear = between(presenter, "static void temporal_clear_supplemental_depth(", "\n}")
+require(
+    "!s_temp_camera_active || !s_temp_marked || !s_temp_solid_prog || !s_world_depth" in early_depth
+    and "!(s_ssao || (s_sprite_hold && s_geometry_correction))" in early_depth
+    and "s_temp_samples>=2 || s_temp_damage_clip.set || last_mask_test>=0" in early_depth
+    and "(s_edge_sky && edge_dissolving())" in early_depth
+    and "s_temp_camera_known[i]!=2 || !temporal_index_eligible(c,first_world)" in early_depth
+    and "c->first_tri<=first_world || c->mask || (c->semi>=0 && c->semi!=4)" in early_depth
+    and early_depth.index("c->coverage_revision!=revision")
+    < early_depth.index("if (!draw->solid_count || bottom<=top) continue;")
+    < early_depth.index("if (temporal_expired(expires)) break;")
+    < early_depth.index("temporal_scissor(0,top*s->scale,s->width*s->scale,(bottom-top)*s->scale);")
+    < early_depth.index("camera_draw_elements(draw->buffer,GL_TRIANGLES,draw->depth_index,draw->solid_count);")
+    < early_depth.index("glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);")
+    < early_depth.index("temporal_scissor(0,0,s->width*s->scale,s->height*s->scale);")
+    and presenter.index("temporal_validate_scene_upload(s,index_bytes);")
+    < presenter.index("!reuse && !use_msaa && temporal_seed_depth(s,first_world,last_mask_test,expires)")
+    < presenter.index("if (packing_underlay) temporal_underlay_join();")
+    < presenter.index("s_temp_stream_active=s_temp_camera_active=s_temp_early_depth=0;")
+    < presenter.index("return temporal_incomplete(1);", presenter.index("s_temp_early_depth=!reuse"))
+    < presenter.index("night_draw(&s_night_between,")
+    < presenter.index("temporal_underlay(alpha,0);"),
+    "only uploaded, solid world indices with current coverage can hide the sky and previous scene",
+)
+require(
+    "temporal_clear_supplemental_depth(s,c,count,sy,sh,indexed,partition ? depth_program : 0);" in presenter
+    and "draw_partitioned_depth(indexed,depth_program);" in presenter
+    and "temporal_depth_uniforms(temporal_depth_locations(program),s,c,allow_coverage,gap_fade);" in presenter
+    and "draw_partitioned_depth(indexed, depth_program);" in renderer
+    and early_clear.index("begin_supplemental_clear(c->check);")
+    < early_clear.index("if (!temporal_solid_depth(s,indexed,count,depth_program))")
+    < early_clear.index("camera_draw_arrays(indexed,(GLenum)c->mode,0,count);")
+    < early_clear.index("end_supplemental_clear();"),
+    "partitioned depth clearing keeps the material fallback within the same stencil and depth range",
 )
 
 require(
@@ -189,8 +225,14 @@ int gl_renderer_world_depth(void) { return s_world_depth; }
 )
 
 require(
-    "        p_glUniform1f(s_temp_uPull,c->supp?0.0f:s_world_margin);\n" in presenter
-    and "        p_glUniform1f(s_temp_uPull,0.0f); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);\n" in presenter
+    "p_glUniform1f(s_temp_uPull,c->supp?0.0f:s_world_margin);" in presenter
+    and "p_glUniform1f(world->pull,c->supp?0.0f:s_world_margin);" in presenter
+    and "s_temp_underlaying && !s_temp_fill && !write_after && !c->supp && world && world->program" in presenter
+    and "TemporalUniforms *u=prior_world?&world->uniforms:&s_temp_uniforms[t];" in presenter
+    and "if (prior_world) p_glUseProgram(s_temp_tex_prog);" in presenter
+    and "!s_temp_write_psx_mask && !s_temp_cloud_fog && !c->check" in presenter
+    and "temporal_nearest_scene(scene) && (!s_temp_prev.active || temporal_nearest_scene(&s_temp_prev))" in presenter
+    and "p_glUniform1f(s_temp_uPull,0.0f);\n        glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);" in presenter
     and "last_world=gpu_temporal_last_ordinary_world(s->triangles,c->first_tri,c->count/3,c->supp);" in presenter
     and "        if (s_world_depth && (now->world || ti<last_world))\n" in presenter
     and "                if (!(now->world && now->depth[k]>0.0f)) scratch[(j+k)*TEXV+(t?23:9)]=TEMP_ORDER_FAR;\n"
@@ -277,11 +319,48 @@ require(
     in flush
     and "            if (held) glDepthFunc(GL_LEQUAL);" in flush
     and flush.index("            if (held) glDepthFunc(GL_LEQUAL);")
-    < flush.index("            glDrawArrays(GL_TRIANGLES, 0, nverts);\n            glDepthFunc(GL_ALWAYS);\n"),
+    < flush.index("            if (!native_sprite_depth(semi, nverts)) {")
+    < flush.index(
+        "                glDrawArrays(GL_TRIANGLES, 0, nverts);\n            }\n            glDepthFunc(GL_ALWAYS);\n"
+    )
+    and "    p_glUniform1i(u->ground_samples, 0);\n"
+    "    p_glUniform1f(s_native_sprite.hold, 0.0f);\n"
+    "    p_glUniform1i(u->pass, semi < 0 ? 3 : 4);\n"
+    "    glDrawArrays(GL_TRIANGLES, 0, count);\n"
+    "    p_glUseProgram(s_tex_prog);"
+    in renderer,
     "a sprite batch draws its colours tested and without writing depth, then writes the true depth where it is not "
     "behind what is there, and leaves the depth test and the share as it found them",
 )
+warmup = between(presenter, "static void temporal_warm_programs(void)", "static int temporal_worker_init(void)")
+require(
+    warmup.rindex("glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);")
+    < warmup.rindex("glDrawArrays(")
+    < warmup.rindex("glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);"),
+    "the first menu draw must be able to write all channels after the depth-only shader warms up",
+)
+require(
+    "if (animated && !(vertex[28]<=-1048577.f)) c->animated_depth=1;" in presenter
+    and "if(v_material_animation.x<=-1048577.)" in renderer
+    and "(u_twin.x|u_twin.y)==0 && u_semipass<3" in read("src/game/render/blast_animation_glsl.h")
+    and "if (!depth_program || !temporal_depth_locations(depth_program)->coverage_active || !s_temp_solid_prog"
+    in presenter
+    and "c->coverage_revision==fade_revision" in presenter
+    and "p_glUniform1i(u->opaque_depth,u->coverage_active);" in presenter
+    and "const int sprite_depth=!sprite && !c->animated_depth && !c->supp && !c->check && (c->semi==4 || c->semi==2) &&\n"
+    "            s_temp_tex_prog==s_temp_nearest_prog && temporal_compact_depth() &&\n"
+    "            temporal_bind_depth_program(s,c,0,NULL);"
+    in presenter
+    and "if (clear) clear_supplemental_depth(" in renderer
+    and "else if (s_native_solid_prog && s_tb_opaque_any && !s_tb_held_back && !s_tb_supp" in renderer,
+    "the solid depth list requires a valid opacity proof and blast interpolation affects colour only",
+)
 held = between(presenter, "    if (!round && held) {", "        continue;\n    }")
+require(
+    '"#ifdef PSX_WORLD_TEX_DEPTH\\n"\n    "const vec4 v_sky=vec4(0.0); const int v_sky_on=0;\\n"\n'
+    '    "#else\\n"\n    "noperspective in vec4 v_sky; flat in int v_sky_on;\\n"' in renderer,
+    "the sprite program keeps the sky inputs used by the full material shader for matching blast colours",
+)
 require(
     '"flat out float v_bill; noperspective out float v_deep; uniform float u_pull; uniform float u_hold; '
     'flat out vec3 v_ground; noperspective out float v_texel;\\n"'
@@ -295,14 +374,21 @@ require(
     in presenter
     and "    const int held=c->held && s_temp_marked && s_temp_scene_depth && !s_temp_underlaying && t &&\n"
     in presenter
-    and held.startswith(
-        "    if (!round && held) {\n        const int read=temporal_hold_reads(s);\n        const GLuint write_mask=read ? 0 : 1;\n"
+    and held.startswith("    if (!round && held) {\n        const int read=temporal_hold_reads(s);\n")
+    and held.index("int sprite=read && s_temp_sprite_prog && s_temp_tex_prog==s_temp_nearest_prog")
+    < held.index("sprite=psx_nearest_sprite_vertex(")
+    < held.index("p_glUniform1f(s_temp_sprite_blast,s_temp_blast_phase);")
+    < held.index(
+        "        const GLuint write_mask=read ? 0 : 1;\n"
         "        if (read) temporal_hold_begin(s,u);\n"
         "        else { glDepthFunc(GL_LEQUAL); glDepthMask(GL_FALSE); p_glUniform1f(s_temp_uHold,s_sprite_hold_share); }\n"
     )
-    and "        p_glUniform1f(s_temp_uHold,0.0f);\n" in held
     and held.count("glDepthMask(GL_TRUE)") == 1
-    and held.index("        p_glUniform1f(s_temp_uHold,0.0f);\n") < held.index("glDepthMask(GL_TRUE)")
+    and held.index("if (read) temporal_hold_end(u);")
+    < held.index("if (!sprite) p_glUniform1f(s_temp_uHold,0.0f);")
+    < held.index("glDepthMask(GL_TRUE)")
+    < held.index("if (sprite_depth || sprite) {")
+    < held.index("p_glUseProgram(s_temp_tex_prog);")
     and held.rstrip().endswith("glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glDepthFunc(GL_ALWAYS);")
     and presenter.index("    if (!round && held) {")
     < presenter.index("    if (!c->check && c->semi==4) {\n        dual_source_blend(0);"),
@@ -356,12 +442,19 @@ require(
         "static int temporal_hold_reads(const TemporalScene *s) {\n    if (!s_hold_reads || !p_glTextureBarrier ||"
     )
     and held_presenter.count("glStencilMask(write_mask);") == 4
+    and held_presenter.count("temporal_draw_sprite(indexed,first,count,clip);") == 5
+    and "if (top>sy) temporal_scissor(0,sy*s->scale,s->width*s->scale,sh*s->scale);" in held_presenter
     and held_presenter.index(
         "        glDepthFunc(GL_LEQUAL);  /* a farther sprite leaves the nearer surface's depth */\n"
     )
     < held_presenter.index(
-        "camera_draw_arrays(indexed,GL_TRIANGLES,first,count);\n        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glDepthFunc(GL_ALWAYS);"
-    ),
+        "const int sprite_depth=!sprite && !c->animated_depth && !c->supp && !c->check && (c->semi==4 || c->semi==2)"
+    )
+    < held_presenter.index("temporal_bind_depth_program(s,c,0,NULL)")
+    < held_presenter.rindex("temporal_draw_sprite(indexed,first,count,clip);")
+    < held_presenter.index("if (sprite_depth || sprite) {")
+    < held_presenter.index("p_glUseProgram(s_temp_tex_prog);")
+    < held_presenter.index("glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE); glDepthFunc(GL_ALWAYS);"),
     "an in-between frame reads the depth only in a scene that checks no mask, writes no mask bits while it reads, and "
     "writes the sprite's depth after under the depth test",
 )

@@ -326,19 +326,37 @@ require(
     and "const int width=s_snap_state==SNAP_ASKED?s_snap_width:0;" in renderer
     and "if(width)s_snap_state=SNAP_READING;" in renderer
     and "width=gpu_shown_snapshot_claim()" in renderer
-    and "gpu_shown_snapshot_store(down,width,height,sequence);" in renderer
+    and "glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, into);\n    success = wide_transfer_succeeded();"
+    in renderer
+    and "if (up && down && output_back() && shown_read(0, 0, 0, ww, wh, width, height, up)) {" in renderer
+    and "!shown_read(source, x, y, ww, wh, s_shown_w, s_shown_h, pixels)) goto failed;" in renderer
+    and "if (kind == 2) shown_release();\n    else s_pending_shown.read_failed = 1;" in renderer
+    and "shown_snapshot_finish(accepted ? pending.snapshot : NULL, pending.snap_width, pending.snap_height,\n"
+    "                              sequence, accepted && pending.snapshot);"
+    in renderer
+    and "const int retry = !complete && s_snap_state == SNAP_READING && !s_snap_dropped && !s_snap_queued_width;"
+    in renderer
     and "        for (int y = 0; y < height; ++y) memcpy(down + (size_t)y * width * 3, up + (size_t)(height - 1 - y) * width * 3, (size_t)width * 3);\n"
     in renderer
     and "    s_snap_state = down && !s_snap_dropped ? SNAP_WAITING : SNAP_NONE;\n    s_snap_dropped = 0;\n"
-    "    if (s_snap_queued_width) {\n        s_snap_width = s_snap_queued_width;\n        s_snap_queued_width = 0;\n"
+    "    if (retry) {\n        s_snap_state = SNAP_ASKED;\n        SDL_AtomicSet(&s_snap_pending,1);\n"
+    "    } else if (s_snap_queued_width) {\n        s_snap_width = s_snap_queued_width;\n        s_snap_queued_width = 0;\n"
     "        s_snap_deferred = 0;\n        s_snap_state = SNAP_ASKED;\n        SDL_AtomicSet(&s_snap_pending,1);\n    }\n    SDL_AtomicUnlock(&s_snap_lock);\n"
     in renderer
     and renderer.count("SDL_AtomicLock(&s_snap_lock);") == 7
     and renderer.count("SDL_AtomicUnlock(&s_snap_lock);") == 7
     and "static void shown_capture(int kind, float alpha) {\n    int ww = 0, wh = 0;\n    gl_visible_size(&ww, &wh);\n"
-    "    const int sequence = shown_log_picture(kind, alpha, ww, wh, 0, 0);\n"
+    "    s_pending_shown = (ShownPending){.session = shown_log_session(), .tick = SDL_GetPerformanceCounter(),\n"
     in renderer
-    and "    shown_snap(sequence);\n    shown_count(kind == 1 && alpha < 1.0f);\n" in renderer
+    and "    shown_snap();\n" in renderer
+    and "    if (!defer_log) shown_finish(0, 0);" in renderer
+    and "if (accepted && pending.session)\n        sequence = shown_log_picture(" in renderer
+    and "    if (!accepted) return;\n    shown_count(pending.kind == 1 && pending.alpha < 1.0f, swapped);\n"
+    "    if (pending.read_failed) shown_release();\n"
+    in renderer
+    and "shown_count(shown < 1.0f, swapped);" in renderer
+    and "if (pending.kept) {\n        s_shown_meta[s_shown_count].logged = sequence;\n        shown_advance();"
+    in renderer
     and "static void shown_keep(GLuint source, int x, int y, int ww, int wh, int kind, float alpha, int script, int logged) {\n"
     "    if (s_shown_left <= 0) return;\n"
     in renderer

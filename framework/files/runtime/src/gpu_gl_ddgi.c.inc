@@ -46,6 +46,7 @@ _Static_assert(sizeof(DdgiStaticOverride) == 2 * sizeof(float), "probe face over
 #define DDGI_GL_RG32F 0x8230
 #define DDGI_GL_RG 0x8227
 #define DDGI_GL_R8 0x8229
+#define DDGI_GL_RG8 0x822B
 #define DDGI_GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
 #define DDGI_GL_READ_FRAMEBUFFER_BINDING 0x8CAA
 #define DDGI_GL_CURRENT_PROGRAM 0x8B8D
@@ -149,6 +150,11 @@ _Static_assert(sizeof(DdgiStaticOverride) == 2 * sizeof(float), "probe face over
     "  best = 1000000.0;\n"                                                                                                           \
     "  return u_level.x > 0.5 && level_hit(o, u_sun.xyz, 1.0, best, hu, hv, true, true) >= 0; }\n"
 
+#define DDGI_GLSL_FITTED_RESPONSE \
+    "  float side = dot(b.xyz,b.xyz) > 0.25 ? max(0.15,dot(b.xyz,-l)) : 1.0;\n" \
+    "  float edge = d2 > 0.64*reach*reach ? 1.0-smoothstep(0.8*reach,reach,dist) : 1.0;\n" \
+    "  return b.w*cosine*side*edge/(d2+a.w*a.w); }\n"
+
 #define DDGI_GLSL_FITTED \
     "vec4 fitted_at(int i){ return fetch(u_level_tris, " DDGI_STR(DDGI_LEVEL_ROWS) "*1024+i); }\n" \
     "ivec3 fitted_list(vec3 p){\n" \
@@ -166,9 +172,7 @@ _Static_assert(sizeof(DdgiStaticOverride) == 2 * sizeof(float), "probe face over
     "  a = fitted_at(base); l = a.xyz-point; float d2 = dot(l,l), reach = float(" DDGI_STR(DDGI_FIT_REACH) ");\n" \
     "  dist = 0.0; if (d2 >= reach*reach) return 0.0;\n" \
     "  dist = sqrt(d2); l /= max(dist, 1e-3); float cosine = air ? 1.0 : dot(normal,l); if (cosine <= 0.0) return 0.0;\n" \
-    "  vec4 b = fitted_at(base+1); float side = dot(b.xyz,b.xyz) > 0.25 ? max(0.15,dot(b.xyz,-l)) : 1.0;\n" \
-    "  float edge = d2 > 0.64*reach*reach ? 1.0-smoothstep(0.8*reach,reach,dist) : 1.0;\n" \
-    "  return b.w*cosine*side*edge/(d2+a.w*a.w); }\n"
+    "  vec4 b = fitted_at(base+1);\n" DDGI_GLSL_FITTED_RESPONSE
 
 static const char *DDGI_VS =
     "#version 330\n"
@@ -461,7 +465,10 @@ static DdgiGlow ddgi_multisample_glow(GLuint texture, int samples) {
 /* A 3x3 neighbourhood with identical light needs no full-resolution bilateral reconstruction. */
 static const char *DDGI_FLAT_FS =
     "#version 330\n"
-    "uniform sampler2D u_lamps, u_air; uniform int u_has_air; out float frag;\n"
+    "uniform sampler2D u_lamps, u_air; uniform int u_has_air;\n"
+    "#ifdef PSX_DDGI_AO_TILES\n"
+    "out vec2 masks;\n#define frag masks.r\n"
+    "#else\nout float frag;\n#endif\n"
     "void main(){ ivec2 at=ivec2(gl_FragCoord.xy), most=textureSize(u_lamps,0)-1;\n"
     "  vec4 light=texelFetch(u_lamps,at,0), air=u_has_air!=0 ? texelFetch(u_air,at,0) : vec4(0.0);\n"
     "  frag=0.0; for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x){\n"
@@ -469,6 +476,23 @@ static const char *DDGI_FLAT_FS =
     "    if(any(notEqual(light,texelFetch(u_lamps,q,0))) || (u_has_air!=0 && any(notEqual(air,texelFetch(u_air,q,0))))) return; }\n"
     "  bool neutral=all(equal(light,vec4(0.,0.,0.,1.))) && all(equal(air,vec4(0.)));\n"
     "  frag=neutral?1.0:0.75; }\n";
+
+/* The same draw can classify 4x4 blocks of AO centres in its second channel. */
+static const char *DDGI_FLAT_AO_END =
+    "#undef main\n"
+    "uniform sampler2D u_ao_shade;\n"
+    "uniform int u_has_ao;\n"
+    "float ao_tile(ivec2 origin){\n"
+    "  ivec2 size=textureSize(u_ao_shade,0);\n"
+    "  if(any(greaterThanEqual(origin,size)))return 0.0;\n"
+    "  vec2 texel=1.0/vec2(size);\n"
+    "  /* Every 5x5 footprint contains the middle 2x2. Their union spans offsets -2 through 5. */\n"
+    "  if(any(lessThan(textureGather(u_ao_shade,vec2(origin+2)*texel),vec4(1.0))))return 0.5;\n"
+    "  for(int y=-1;y<=5;y+=2) for(int x=-1;x<=5;x+=2)\n"
+    "    if(any(lessThan(textureGather(u_ao_shade,vec2(origin+ivec2(x,y))*texel),vec4(1.0))))return 0.0;\n"
+    "  return 1.0;\n"
+    "}\n"
+    "void main(){lamp_mask();masks.g=u_has_ao!=0 ? ao_tile(ivec2(gl_FragCoord.xy)*4) : 0.0;}\n";
 
 /* The shading's mix with the lamps': SSAO_MIX_FS, then the casters' shadow and the added light from the lamp pass. */
 static const char *DDGI_MIX_FS =
@@ -562,7 +586,7 @@ static const char *DDGI_MIX_FS =
     "  bool reduced = u_span.z >= 0.5 && (u_ao_grid.x < 1.0 || u_ao_grid.y < 1.0);\n"
     "  vec4 here = vec4(1.0); ivec2 at_shade = ivec2(0), most = ivec2(0);\n"
     "  if (u_span.z >= 0.5 && !reduced) {\n"
-    "  at_shade = ivec2((gl_FragCoord.xy - u_span.xy) / max(u_span.w, 1.0)); most = textureSize(u_shade, 0) - 1;\n"
+    "  at_shade = ivec2(abs(gl_FragCoord.xy - u_span.xy) / max(u_span.w, 1.0)); most = textureSize(u_shade, 0) - 1;\n"
     "  here = texelFetch(u_shade, clamp(at_shade, ivec2(0), most), 0);\n"
     "  if (u_span.z > 4.5) { frag = vec4(here.g == 0.0 ? vec3(0.0, 0.0, 0.25) : vec3(here.r), 1.0); return; }\n"
     "  if (u_span.z > 2.5) { frag = vec4(here.g == 0.0 ? vec3(0.0, 0.0, 0.25) : here.rgb, 1.0); return; }\n"
@@ -579,7 +603,7 @@ static const char *DDGI_MIX_FS =
     "  if (u_span.z < 0.5 || (!reduced && here.g == 0.0)) {\n"
     "    frag = vec4(u_span.z > 1.5 || u_ddgi.y > 0.5 ? vec3(0.0, 0.0, 0.25) : lamped(seen, vec3(1.0), lamp, f, sky_air), seen.a);\n"
     "    return; }\n"
-    "  if (reduced) { float lit = ao_scaled((gl_FragCoord.xy-u_span.xy)/max(u_span.w, 1.0), v_uv);\n"
+    "  if (reduced) { float lit = ao_scaled(abs(gl_FragCoord.xy-u_span.xy)/max(u_span.w, 1.0), v_uv);\n"
     "    frag = vec4(lamped(seen, vec3(lit), lamp, f, sky_air), seen.a); return; }\n"
     "  float lit = 0.0, count = 0.0;\n"
     "  for (int y = -2; y < 2; ++y) for (int x = -2; x < 2; ++x) {\n"
@@ -597,6 +621,13 @@ static const char *DDGI_LAMP_FS =
     "#if __VERSION__ < 400 && defined(GL_ARB_gpu_shader5)\n#extension GL_ARB_gpu_shader5 : enable\n#endif\n"
     DDGI_GLSL_COMMON DDGI_GLSL_APPLY DDGI_GLSL_BVH DDGI_GLSL_FITTED DDGI_GLSL_RECEIVER DDGI_GLOW_FROM_MARK
     DDGI_FLASH_MIX
+    "#ifdef PSX_DDGI_CELL_WEIGHTS\n"
+    "float cell_weight(int base, vec3 point, vec3 normal){\n"
+    "  vec4 a=fitted_at(base), b=fitted_at(base+1); vec3 l=a.xyz-point;\n"
+    "  float d2=dot(l,l), dist=sqrt(d2), reach=float(" DDGI_STR(DDGI_FIT_REACH) ");\n"
+    "  l/=max(dist,1e-3); float cosine=dot(normal,l);\n"
+    "  if (d2>=reach*reach || cosine<=0.0) return 0.0;\n" DDGI_GLSL_FITTED_RESPONSE
+    "#endif\n"
     "#define CASTERS " DDGI_STR(GPU_DDGI_CASTERS) "\n#define LAMPS " DDGI_STR(GPU_DDGI_RENDER_LAMPS) "\n"
     "layout(location = 0) out vec4 frag;\n"
     "layout(location = 1) out vec4 geo;  /* camera normal (0 for a sprite) and its depth */\n"
@@ -1003,12 +1034,40 @@ static const char *DDGI_LAMP_FS =
     "    float shade = 0.0, open = 1.0, total = u_count.w;\n"
     "    ivec3 list = u_count.z > 0.5 && u_shadow.x > 0.0 ? fitted_list(p) : ivec3(0);\n"
     "    if (list.y>0 && fitted_entry(list,0).y<=0.03*total) list.y=0;\n"
+    /* Contributions are nonnegative. A light below the running cutoff cannot reach the final one. */
+    "    uint candidates=0u; vec4 cached=vec4(0.0);\n"
+    "#ifdef PSX_DDGI_CELL_WEIGHTS\n"
+    "    int bank = list.y>0 && list.z>=0 ? int(fitted_at(1).w) : 0;\n"
+    "    int start=bank+2*list.x, head=bank>0 ? min(list.y,32) : list.y;\n"
+    "    for (int i = 0; i < head; ++i) { vec4 a; vec3 l; float dist;\n"
+    "      float give=bank>0 ? cell_weight(start+2*i,p,n) :\n"
+    "          fitted_give(fitted_base(int(fitted_entry(list,i).x)), p, n, false, a, l, dist);\n"
+    "#else\n"
     "    for (int i = 0; i < list.y; ++i) { vec4 a; vec3 l; float dist;\n"
-    "      total += fitted_give(fitted_base(int(fitted_entry(list,i).x)), p, n, false, a, l, dist); }\n"
-    "    for (int i = 0; i < list.y; ++i) {\n"
+    "      float give=fitted_give(fitted_base(int(fitted_entry(list,i).x)), p, n, false, a, l, dist);\n"
+    "#endif\n"
+    "      total += give;\n"
+    "      if (i<4) cached[i]=give;\n"
+    "      if (i<32 && give>0.03*total) candidates |= 1u<<uint(i); }\n"
+    /* Issue independent fetches together, preserving the original summation and the final threshold. */
+    "#ifdef PSX_DDGI_CELL_WEIGHTS\n"
+    "    for (int i=head; i<list.y; i+=4) {\n"
+    "      int last=list.y-1;\n"
+    "      float w0=cell_weight(start+2*i,p,n), w1=cell_weight(start+2*min(i+1,last),p,n);\n"
+    "      float w2=cell_weight(start+2*min(i+2,last),p,n), w3=cell_weight(start+2*min(i+3,last),p,n);\n"
+    "      total+=w0; if(i+1<=last)total+=w1; if(i+2<=last)total+=w2; if(i+3<=last)total+=w3; }\n"
+    "#endif\n"
+    "    for (int i=0; i<list.y; ++i) {\n"
+    "      if (i<32) {\n"
+    "        if (candidates!=0u) { i=low_bit(candidates); candidates &= candidates-1u; }\n"
+    "        else { if(list.y<=32) break; i=32; } }\n"
     "      vec2 entry = fitted_entry(list,i); if (entry.y <= 0.03*total) break;\n"
-    "      vec4 a; vec3 l; float dist; float share = fitted_give(fitted_base(int(entry.x)), p, n, false, a, l, dist);\n"
-    "      if (share <= 0.03*total) continue; float h = 0.0;\n"
+    "      vec4 a; vec3 l; float dist,share; int base=fitted_base(int(entry.x));\n"
+    "      if (i<4) {\n"
+    "        share=cached[i]; if (share <= 0.03*total) continue;\n"
+    "        a=fitted_at(base); l=a.xyz-p; dist=sqrt(dot(l,l)); l/=max(dist,1e-3);\n"
+    "      } else { share=fitted_give(base, p, n, false, a, l, dist); if (share <= 0.03*total) continue; }\n"
+    "      float h = 0.0;\n"
     "      for (uvec2 scan=near; (scan.x|scan.y)!=0u;) h = max(h, caster_hides(p, a.xyz, a.w, l, dist, next_caster(scan), false));\n"
     "      if (h > 0.01 && blocked(p + n*8.0, a.xyz, false)) h = 0.0;\n"
     "      shade += share/total*h; }\n"
@@ -1154,8 +1213,8 @@ typedef struct {
     int grid_valid;
     uint32_t grid_cache[DDGI_CASTER_GRID_WORDS];
     GLuint flat_prog, flat_tex, flat_fbo;
-    GLint flat_air, mix_flat_mask, mix_flat_valid;
-    int flat_ready, flat_failed;
+    GLint flat_air, flat_has_ao, mix_flat_mask, mix_flat_valid;
+    int flat_ready, flat_failed, ao_tiles;
     DdgiFrame frame;
 } DdgiContext;
 
@@ -1668,6 +1727,7 @@ static int ddgi_level_main(void *opaque) {
                 count, mission, s_ddgi_level_nodes, s_ddgi_level_faces) : 0;
             s_ddgi_emitter_base = extra ? s_ddgi_lamp_texels : 0;
             s_ddgi_lamp_texels += extra;
+            s_ddgi_lamp_texels = psx_ddgi_append_lamp_weights(s_ddgi_lamp_staging, s_ddgi_lamp_texels, DDGI_LAMP_GRID_ROWS * 1024);
             if (getenv("PSX_DDGI") && extra)
                 fprintf(stderr, "lighting: %d luminous surfaces in %d texels\n", (int)s_ddgi_lamp_staging[4*s_ddgi_emitter_base+3], extra);
             const int padding = (1024 - s_ddgi_lamp_texels % 1024) % 1024;
@@ -3313,8 +3373,17 @@ static DdgiContext *ddgi_context(int thread) {
     DdgiContext *ctx = &s_ddgi_ctx[thread ? 1 : 0];
     if (ctx->failed) return NULL;
     if (ctx->built) return ctx;
-    ctx->mix_prog = build_program(PRESENT_VS, DDGI_MIX_FS);
-    ctx->lamp_prog = build_program(DDGI_VS, DDGI_LAMP_FS);
+    if (!s_ddgi_vk_active && SDL_GL_ExtensionSupported("GL_ARB_texture_gather") && !getenv("PSX_DDGI_NO_FLAT_MASK")) {
+        char *tiled = shader_variant(DDGI_MIX_FS, "#define PSX_DDGI_AO_TILES\n", "", "");
+        if (tiled) ctx->mix_prog = build_program(PRESENT_VS, tiled);
+        free(tiled);
+        ctx->ao_tiles = ctx->mix_prog != 0;
+    }
+    if (!ctx->mix_prog) ctx->mix_prog = build_program(PRESENT_VS, DDGI_MIX_FS);
+    char *weighted = shader_variant(DDGI_LAMP_FS, "#define PSX_DDGI_CELL_WEIGHTS\n", "", "");
+    ctx->lamp_prog = weighted ? build_program(DDGI_VS, weighted) : 0;
+    free(weighted);
+    if (!ctx->lamp_prog) ctx->lamp_prog = build_program(DDGI_VS, DDGI_LAMP_FS);
     if (!ctx->mix_prog || !ctx->lamp_prog) {
         fprintf(stdout, "psxrecomp: GL probe lighting programs could not be made in a context\n");
         ctx->failed = 1;
@@ -3352,39 +3421,70 @@ static DdgiContext *ddgi_context(int thread) {
     return ctx;
 }
 
-static void ddgi_flat_mask(DdgiContext *ctx) {
+static int ddgi_flat_target(DdgiContext *ctx) {
+    const int made = ddgi_target(&ctx->flat_tex, &ctx->flat_fbo, ctx->ao_tiles ? DDGI_GL_RG8 : DDGI_GL_R8,
+                                 ctx->lamp_w, ctx->lamp_h, ctx->ao_tiles ? DDGI_GL_RG : GL_RED, 0);
+    if (wide_transfer_succeeded() && made && ctx->flat_fbo) return 1;
+    if (ctx->flat_tex) glDeleteTextures(1, &ctx->flat_tex);
+    if (ctx->flat_fbo) p_glDeleteFramebuffers(1, &ctx->flat_fbo);
+    ctx->flat_tex = ctx->flat_fbo = 0;
+    return 0;
+}
+
+static void ddgi_flat_mask(DdgiContext *ctx, GLuint shade) {
     if (ctx->flat_failed) return;
     if (!ctx->flat_prog) {
         if (getenv("PSX_DDGI_NO_FLAT_MASK")) { ctx->flat_failed = 1; return; }
-        ctx->flat_prog = build_program(DDGI_VS, DDGI_FLAT_FS);
+        if (ctx->ao_tiles) {
+            char *joint = shader_variant(DDGI_FLAT_FS,
+                "#extension GL_ARB_texture_gather : require\n#define PSX_DDGI_AO_TILES\n#define main lamp_mask\n",
+                "", DDGI_FLAT_AO_END);
+            if (joint) ctx->flat_prog = build_program(DDGI_VS, joint);
+            free(joint);
+            if (!ctx->flat_prog) ctx->ao_tiles = 0;
+        }
+        if (!ctx->flat_prog) ctx->flat_prog = build_program(DDGI_VS, DDGI_FLAT_FS);
         if (!ctx->flat_prog) { ctx->flat_failed = 1; return; }
         p_glUseProgram(ctx->flat_prog);
         p_glUniform1i(ddgi_uniform(ctx->flat_prog, "u_lamps"), 0);
         p_glUniform1i(ddgi_uniform(ctx->flat_prog, "u_air"), 1);
         ctx->flat_air = ddgi_uniform(ctx->flat_prog, "u_has_air");
+        if (ctx->ao_tiles) {
+            p_glUniform1i(ddgi_uniform(ctx->flat_prog, "u_ao_shade"), 7);
+            ctx->flat_has_ao = ddgi_uniform(ctx->flat_prog, "u_has_ao");
+        }
     }
     if (!ctx->flat_tex) {
         GLfloat clear_colour[4];
         glGetFloatv(GL_COLOR_CLEAR_VALUE, clear_colour);
-        const int made = ddgi_target(&ctx->flat_tex, &ctx->flat_fbo, DDGI_GL_R8, ctx->lamp_w, ctx->lamp_h, GL_RED, 0);
+        int made = ddgi_flat_target(ctx);
+        if (!made && ctx->ao_tiles && wide_transfer_ready()) {
+            /* R8 keeps the lamp mask and drops the second channel, also on resize. */
+            ctx->ao_tiles = 0;
+            p_glUseProgram(ctx->flat_prog);
+            p_glUniform1i(ctx->flat_has_ao, 0);
+            made = ddgi_flat_target(ctx);
+        }
         glClearColor(clear_colour[0], clear_colour[1], clear_colour[2], clear_colour[3]);
         if (!made) {
-            if (ctx->flat_tex) glDeleteTextures(1, &ctx->flat_tex);
-            if (ctx->flat_fbo) p_glDeleteFramebuffers(1, &ctx->flat_fbo);
-            ctx->flat_tex = ctx->flat_fbo = 0;
             ctx->flat_failed = 1;
             return;
         }
     }
     p_glUseProgram(ctx->flat_prog);
     p_glUniform1i(ctx->flat_air, ctx->lamp_air);
+    if (ctx->ao_tiles) {
+        p_glUniform1i(ctx->flat_has_ao, shade != 0);
+        p_glActiveTexture(PSXGL_TEXTURE0 + 7);
+        glBindTexture(GL_TEXTURE_2D, shade ? shade : ctx->lamp_tex);
+    }
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, ctx->lamp_tex);
     p_glActiveTexture(PSXGL_TEXTURE0 + 1);
     glBindTexture(GL_TEXTURE_2D, ctx->lamp_air ? ctx->air_tex : 0);
     p_glActiveTexture(PSXGL_TEXTURE0);
     ddgi_draw(ctx->flat_fbo, ctx->lamp_w, ctx->lamp_h);
-    ctx->flat_ready = wide_get_error() == GL_NO_ERROR;
+    if (wide_get_error() == GL_NO_ERROR) ctx->flat_ready = ctx->ao_tiles && shade ? 2 : 1;
 }
 
 /* Both masks belong to the same retained frame as the eye. Unit 13 holds its R32UI texture. */
@@ -3400,7 +3500,7 @@ static void ddgi_upload_coverage(GLint eye, const DdgiFrame *frame, int sky) {
 /* The casters' shadows and the dynamic lights' light at half the picture's size, before the mix's target is bound. */
 static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x, float focal_y, float centre_x, float centre_y,
                            int w, int h, int scale, float u0, float v0, float u1, float v1, int shown_w, int shown_h,
-                           PsxCameraProjection lens, int teleport_warp) {
+                           PsxCameraProjection lens, int teleport_warp, GLuint shade) {
     DdgiContext *ctx = s_ddgi_ready ? ddgi_context(thread) : NULL;
     int complete = 1;
     if (ctx) ctx->lamp_ready = ctx->flat_ready = 0;
@@ -3732,7 +3832,7 @@ static void ddgi_lamp_pass(int thread, GLuint color, GLuint depth, float focal_x
             free(pixels);
         }
     }
-    ddgi_flat_mask(ctx);
+    ddgi_flat_mask(ctx, shade);
 cleanup:
     p_glActiveTexture(PSXGL_TEXTURE0 + 7);
     glBindTexture(GL_TEXTURE_2D, 0);

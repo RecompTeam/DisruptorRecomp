@@ -38,6 +38,22 @@ static inline int night_terrain_fog_covers_horizon(PsxCameraProjection lens, dou
     return max_rise * end < ceiling * cosine * min_z;
 }
 
+/* First logical row where the whole sky already contains the opaque terrain's haze and zero alpha. */
+static inline int night_terrain_fog_row(PsxCameraProjection lens, double half_x, double ceiling,
+                                         double start, double end, int window_count) {
+    if (window_count != 0 || !(lens.compression > 0.0 && lens.compression <= 0.5 && half_x >= 1.0 && half_x <= 2.0 &&
+        lens.focal_y >= 64.0 && lens.focal_y <= 512.0 && fabs(lens.sine) <= 0.4 && lens.cosine >= 0.9 &&
+        lens.cosine <= 1.0 && start >= 0.0 && end >= start + 1.0 && end <= 65536.0 && ceiling >= 1.0 && ceiling <= end))
+        return -1;
+    /* Fog covers the ray when ray.y + (ceiling/end)*ray.z >= 0. Use the worst strip across the viewport. */
+    const double d = lens.compression, ratio = ceiling / end;
+    const double min_z = (1.0 + d - d * half_x) / (1.0 + d - d * PSX_CAMERA_PLANAR_EDGE);
+    const double rise = lens.sine - ratio * lens.cosine;
+    const double slope = lens.cosine + ratio * lens.sine;
+    const double row = 124.0 + ceil(lens.focal_y * rise * (rise < 0.0 ? min_z : 1.0) / slope);
+    return row > 0.0 ? (int)row : 0;
+}
+
 static inline int night_terrain_below_eye(const PsxNightVertex *face, float eye_y) {
     /* Leave three world units between every corner and the horizon, also after strip clipping. */
     for (int i = 0; i < 3; ++i)
@@ -82,7 +98,8 @@ static inline void night_terrain_refresh(NightTerrainCache *mesh, int area, uint
         mesh->fog_coordinates_safe = 1;
         for (int i = 0; i < count; ++i) {
             if (vertices[i].position[1] > mesh->ceiling) mesh->ceiling = vertices[i].position[1];
-            if (!night_terrain_position_safe(vertices[i].position)) mesh->fog_coordinates_safe = 0;
+            if (!night_terrain_position_safe(vertices[i].position) ||
+                (i < mesh->solid_count && vertices[i].page == 0xffffu)) mesh->fog_coordinates_safe = 0;
         }
         mesh->count = count;
     }

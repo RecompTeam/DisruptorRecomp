@@ -46,28 +46,72 @@ typedef struct GpuTemporalMeshStats {
 #error Temporal mesh indices need wider storage
 #endif
 
-typedef struct GpuTemporalMeshNode {
-    int parent, first, next, pending_next, link;
-    float depth;
-    uint16_t size, votes, statics;
-    uint8_t conflict, held, pending, camera, near_anchor;
-    double min_dx, max_dx, min_dy, max_dy, dx, dy;
-    double nx, ny, weight; /* a camera corner's previous position, homogeneous */
-} GpuTemporalMeshNode;
+typedef struct GpuTemporalMeshNodes {
+    double *min_dx, *max_dx, *min_dy, *max_dy;
+    double *nx, *ny, *weight;
+    double *dx, *dy;
+    int *parent, *first, *next, *pending_next, *link;
+    float *depth;
+    uint16_t *size, *votes, *statics;
+    uint8_t *conflict, *held, *pending, *camera, *near_anchor;
+    size_t clear_bytes;
+} GpuTemporalMeshNodes;
+
+/* Keep the doubles first so odd corner counts need no alignment padding. */
+static inline int gpu_temporal_mesh_reserve_nodes(GpuTemporalBuffer *storage, GpuTemporalMeshNodes *nodes, int count) {
+    if (count <= 0 || count > GPU_TEMPORAL_MAX_TRIANGLES * 3) return 0;
+    const size_t clear_bytes = (size_t)count * (2 * sizeof(double) + 5 * sizeof(int) + sizeof(float) +
+                                                 3 * sizeof(uint16_t) + 5 * sizeof(uint8_t));
+    const size_t bytes = (size_t)count * 7 * sizeof(double) + clear_bytes;
+    /* This is the largest mesh allocation. Keep its existing exact growth policy. */
+    if (bytes > storage->capacity) {
+        void *grown = realloc(storage->data, bytes);
+        if (!grown) return 0;
+        storage->data = grown;
+        storage->capacity = bytes;
+    }
+
+    /* The first vote writes all four bounds. Only projected corners read homogeneous coordinates. */
+    nodes->min_dx = (double *)storage->data;
+    nodes->max_dx = nodes->min_dx + count;
+    nodes->min_dy = nodes->max_dx + count;
+    nodes->max_dy = nodes->min_dy + count;
+    nodes->nx = nodes->max_dy + count;
+    nodes->ny = nodes->nx + count;
+    nodes->weight = nodes->ny + count;
+
+    nodes->dx = nodes->weight + count;
+    nodes->dy = nodes->dx + count;
+    nodes->parent = (int *)(nodes->dy + count);
+    nodes->first = nodes->parent + count;
+    nodes->next = nodes->first + count;
+    nodes->pending_next = nodes->next + count;
+    nodes->link = nodes->pending_next + count;
+    nodes->depth = (float *)(nodes->link + count);
+    nodes->size = (uint16_t *)(nodes->depth + count);
+    nodes->votes = nodes->size + count;
+    nodes->statics = nodes->votes + count;
+    nodes->conflict = (uint8_t *)(nodes->statics + count);
+    nodes->held = nodes->conflict + count;
+    nodes->pending = nodes->held + count;
+    nodes->camera = nodes->pending + count;
+    nodes->near_anchor = nodes->camera + count;
+    nodes->clear_bytes = clear_bytes;
+    return 1;
+}
 
 struct GpuTemporalCameraJob;
 typedef struct GpuTemporalMeshWorkspace {
     void (*dispatch_camera)(struct GpuTemporalCameraJob *job);
     void (*join_camera)(void);
-    GpuTemporalMeshNode *nodes;
-    int node_capacity;
+    GpuTemporalBuffer nodes;
     GpuTemporalBuffer arrays, pair_tables, reverse_index, world_pairs, source_matches;
     GpuTemporalBuffer camera_samples, face_tables[2], corner_table, point_groups;
     GpuTemporalBuffer sprite_cards, sprite_candidates;
 } GpuTemporalMeshWorkspace;
 
 static inline void gpu_temporal_mesh_workspace_release(GpuTemporalMeshWorkspace *work) {
-    free(work->nodes);
+    free(work->nodes.data);
     free(work->arrays.data);
     free(work->pair_tables.data);
     free(work->reverse_index.data);
@@ -99,6 +143,17 @@ static inline int gpu_temporal_yaw_interval_safe(double before, double after, do
     const double angle = units * (6.28318530717958647692 / 256.0);
     const double centre = cos(angle);
     return centre - sin(angle) * (width / (2.0 * focal)) > GPU_TEMPORAL_CAMERA_MIN_DENOMINATOR * centre;
+}
+
+/* For either direction the worst corner weight over [1/4,3/4] is at the farthest sampled phase. */
+static inline int gpu_temporal_yaw_quarters_safe(double before, double after, double width, double focal) {
+    if (!isfinite(before) || !isfinite(after) || !isfinite(width) || !isfinite(focal) || width <= 0.0 || focal <= 0.0)
+        return 0;
+    const double units = fabs(remainder(after - before, 256.0));
+    if (!(units < 64.0)) return 0;
+    const double angle = units * (6.28318530717958647692 / 256.0);
+    const double edge = cos(angle) - sin(angle) * (width / (2.0 * focal));
+    return 0.25 + 0.75 * edge > 0.1;
 }
 
 typedef struct GpuTemporalCamera {
@@ -1593,30 +1648,30 @@ static inline unsigned gpu_temporal_position_bit(uint64_t position) {
     return (unsigned)gpu_temporal_face_bucket(position, 0, 0) & 16383u;
 }
 
-static inline int gpu_temporal_mesh_root(GpuTemporalMeshNode *nodes, int corner) {
+static inline int gpu_temporal_mesh_root(GpuTemporalMeshNodes *nodes, int corner) {
     int root = corner;
-    while (nodes[root].parent != root) root = nodes[root].parent;
-    while (nodes[corner].parent != corner) {
-        const int next = nodes[corner].parent;
-        nodes[corner].parent = root;
+    while (nodes->parent[root] != root) root = nodes->parent[root];
+    while (nodes->parent[corner] != corner) {
+        const int next = nodes->parent[corner];
+        nodes->parent[corner] = root;
         corner = next;
     }
     return root;
 }
 
-static inline void gpu_temporal_mesh_union(GpuTemporalMeshNode *nodes,
+static inline void gpu_temporal_mesh_union(GpuTemporalMeshNodes *nodes,
                                             int left, int right) {
     int a = gpu_temporal_mesh_root(nodes, left);
     int b = gpu_temporal_mesh_root(nodes, right);
     if (a == b) return;
-    if (nodes[a].depth > 0.0f && nodes[b].depth > 0.0f &&
-        nodes[a].depth != nodes[b].depth) return;
-    if (nodes[a].size < nodes[b].size) { const int swap = a; a = b; b = swap; }
-    nodes[b].parent = a;
-    nodes[a].size += nodes[b].size;
-    nodes[a].held |= nodes[b].held;
-    nodes[a].conflict |= nodes[b].conflict;
-    if (nodes[a].depth == 0.0f) nodes[a].depth = nodes[b].depth;
+    if (nodes->depth[a] > 0.0f && nodes->depth[b] > 0.0f &&
+        nodes->depth[a] != nodes->depth[b]) return;
+    if (nodes->size[a] < nodes->size[b]) { const int swap = a; a = b; b = swap; }
+    nodes->parent[b] = a;
+    nodes->size[a] += nodes->size[b];
+    nodes->held[a] |= nodes->held[b];
+    nodes->conflict[a] |= nodes->conflict[b];
+    if (nodes->depth[a] == 0.0f) nodes->depth[a] = nodes->depth[b];
 }
 
 typedef struct GpuTemporalPointGroup {
@@ -1626,7 +1681,7 @@ typedef struct GpuTemporalPointGroup {
 } GpuTemporalPointGroup;
 
 /* Point groups are disjoint before edge welding, so only the order within each exact group matters. */
-static inline int gpu_temporal_mesh_weld_points(GpuTemporalMeshNode *nodes, const uint64_t *position,
+static inline int gpu_temporal_mesh_weld_points(GpuTemporalMeshNodes *nodes, const uint64_t *position,
                                                 const uint64_t *depth, const int *order, const int *trusted,
                                                 int count, GpuTemporalBuffer *storage) {
     if (count < 2) return 1;
@@ -1660,7 +1715,7 @@ static inline int gpu_temporal_mesh_weld_points(GpuTemporalMeshNode *nodes, cons
     return 1;
 }
 
-static inline void gpu_temporal_mesh_weld_sorted_points(GpuTemporalMeshNode *nodes, const uint64_t *position,
+static inline void gpu_temporal_mesh_weld_sorted_points(GpuTemporalMeshNodes *nodes, const uint64_t *position,
                                                         const uint64_t *depth, int *order, int *spare,
                                                         const int *trusted, int count) {
     gpu_temporal_mesh_sort(position, depth, order, spare, count);
@@ -1715,14 +1770,14 @@ static inline int gpu_temporal_mesh_depth_compatible(
 }
 
 static inline int gpu_temporal_mesh_group_depth_compatible(
-        GpuTemporalMeshNode *nodes, int a, int b) {
+        GpuTemporalMeshNodes *nodes, int a, int b) {
     const int ra = gpu_temporal_mesh_root(nodes, a);
     const int rb = gpu_temporal_mesh_root(nodes, b);
-    if (nodes[ra].depth == 0.0f || nodes[rb].depth == 0.0f ||
-        nodes[ra].depth == nodes[rb].depth) return 1;
+    if (nodes->depth[ra] == 0.0f || nodes->depth[rb] == 0.0f ||
+        nodes->depth[ra] == nodes->depth[rb]) return 1;
     /* An unknown corner must not bridge two known-depth surfaces: keep the groups distinct and pin the endpoints. */
-    nodes[ra].held = nodes[rb].held = 1;
-    nodes[ra].conflict = nodes[rb].conflict = 1;
+    nodes->held[ra] = nodes->held[rb] = 1;
+    nodes->conflict[ra] = nodes->conflict[rb] = 1;
     return 0;
 }
 
@@ -1751,7 +1806,7 @@ static inline int gpu_temporal_mesh_has_connection(
  * lerps need not keep M on the long edge. Degree is bounded to 16. */
 static inline void gpu_temporal_mesh_anchor_junctions(
         const GpuTemporalTriangle *curr, int vertex_count,
-        GpuTemporalMeshNode *nodes, GpuTemporalMeshEdge *edges, int edge_count,
+        GpuTemporalMeshNodes *nodes, GpuTemporalMeshEdge *edges, int edge_count,
         GpuTemporalMeshLink *links, GpuTemporalMeshStats *stats) {
     int link_count = 0;
     for (int index = 0; index < edge_count; ++index) {
@@ -1764,16 +1819,16 @@ static inline void gpu_temporal_mesh_anchor_junctions(
     for (int index = 0; index < edge_count; ++index) {
         const int a = edges[index].a, b = edges[index].b;
         if (a == b || (index && a == edges[index - 1].a && b == edges[index - 1].b)) continue;
-        links[link_count].vertex = b; links[link_count].next = nodes[a].link;
-        nodes[a].link = link_count++;
-        links[link_count].vertex = a; links[link_count].next = nodes[b].link;
-        nodes[b].link = link_count++;
+        links[link_count].vertex = b; links[link_count].next = nodes->link[a];
+        nodes->link[a] = link_count++;
+        links[link_count].vertex = a; links[link_count].next = nodes->link[b];
+        nodes->link[b] = link_count++;
     }
     for (int middle = 0; middle < vertex_count; ++middle) {
         int neighbors[16], degree = 0;
         double mx, my;
-        if (nodes[middle].parent != middle || nodes[middle].depth <= 0.0f) continue;
-        for (int link = nodes[middle].link; link >= 0; link = links[link].next) {
+        if (nodes->parent[middle] != middle || nodes->depth[middle] <= 0.0f) continue;
+        for (int link = nodes->link[middle]; link >= 0; link = links[link].next) {
             if (degree == 16) { ++degree; break; }
             neighbors[degree++] = links[link].vertex;
         }
@@ -1783,7 +1838,7 @@ static inline void gpu_temporal_mesh_anchor_junctions(
         for (int first = 0; first < degree; ++first) for (int second = first + 1; second < degree; ++second) {
             const int a = neighbors[first], b = neighbors[second];
             double ax, ay, dx, dy, length2, parameter, cross, expected_depth;
-            if (nodes[a].depth <= 0.0f || nodes[b].depth <= 0.0f ||
+            if (nodes->depth[a] <= 0.0f || nodes->depth[b] <= 0.0f ||
                 !gpu_temporal_mesh_has_connection(edges, edge_count, a, b)) continue;
             ax = curr[a / 3].x[a % 3]; ay = curr[a / 3].y[a % 3];
             dx = (double)curr[b / 3].x[b % 3] - ax;
@@ -1794,9 +1849,9 @@ static inline void gpu_temporal_mesh_anchor_junctions(
             if (parameter <= 0.000001 || parameter >= 0.999999) continue;
             cross = (mx - ax) * dy - (my - ay) * dx;
             if (cross * cross > length2 / (32.0 * 32.0)) continue;
-            expected_depth = 1.0 / ((1.0 - parameter) / nodes[a].depth + parameter / nodes[b].depth);
-            if (fabs(expected_depth - nodes[middle].depth) > 2.0) continue;
-            nodes[a].held = nodes[middle].held = nodes[b].held = 1;
+            expected_depth = 1.0 / ((1.0 - parameter) / nodes->depth[a] + parameter / nodes->depth[b]);
+            if (fabs(expected_depth - nodes->depth[middle]) > 2.0) continue;
+            nodes->held[a] = nodes->held[middle] = nodes->held[b] = 1;
             if (stats) ++stats->anchored_junctions;
         }
     }
@@ -1825,20 +1880,50 @@ static inline int gpu_temporal_mesh_facing(const GpuTemporalTriangle *curr,
     return now == 0.0 || (now < 0.0) == (then < 0.0);
 }
 
+/* The determinant of the three (x*w,y*w,w) rows keeps its sign when a corner crosses the camera plane. */
+static inline int gpu_temporal_near_orientation(const float *place, int stride) {
+    const float *a = place, *b = place + stride, *c = place + 2 * stride;
+    for (int i = 0; i < 3; ++i) {
+        const float *point = place + i * stride;
+        if (!gpu_temporal_finite(point[0]) || !gpu_temporal_finite(point[1]) ||
+            !gpu_temporal_finite(point[2]) || point[2] == 0.0f) return 0;
+    }
+    const double area = ((double)b[0] - a[0]) * ((double)c[1] - a[1]) -
+                        ((double)c[0] - a[0]) * ((double)b[1] - a[1]);
+    const double determinant = area * a[2] * b[2] * c[2];
+    return (determinant > 0.0) - (determinant < 0.0);
+}
+
+static inline int gpu_temporal_near_phase_facing(const float *source, const float *phase, int stride) {
+    const int orientation = gpu_temporal_near_orientation(source, stride);
+    return orientation && orientation == gpu_temporal_near_orientation(phase, stride) &&
+           (phase[2] > 0.0f || phase[stride + 2] > 0.0f || phase[2 * stride + 2] > 0.0f);
+}
+
+static inline int gpu_temporal_phase_facing(const GpuTemporalTriangle *source,
+                                             const GpuTemporalTriangle *phase, int bounded_turn) {
+    if (bounded_turn) {
+        if (!gpu_temporal_mesh_camera_safe(source, phase)) return 0;
+        for (int vertex = 0; vertex < 3; ++vertex)
+            if (!gpu_temporal_finite(phase->q[vertex])) return 0;
+    }
+    return gpu_temporal_mesh_facing(source, phase);
+}
+
 static inline void gpu_temporal_mesh_write_triangle(
         const GpuTemporalTriangle *current, int triangle,
-        GpuTemporalMeshNode *nodes, GpuTemporalTriangle *out) {
+        GpuTemporalMeshNodes *nodes, GpuTemporalTriangle *out) {
     for (int vertex = 0; vertex < 3; ++vertex) {
         const int root = gpu_temporal_mesh_root(nodes, triangle * 3 + vertex);
-        if (nodes[root].camera && nodes[root].weight != 0.0) {
-            out->x[vertex] = (float)nodes[root].nx;
-            out->y[vertex] = (float)nodes[root].ny;
-            const float weight = (float)nodes[root].weight;
+        if (nodes->camera[root] && nodes->weight[root] != 0.0) {
+            out->x[vertex] = (float)nodes->nx[root];
+            out->y[vertex] = (float)nodes->ny[root];
+            const float weight = (float)nodes->weight[root];
             out->w[vertex] = weight == 1.0f ? 0.0f : weight;
             continue;
         }
-        out->x[vertex] = (float)((double)current->x[vertex] + nodes[root].dx);
-        out->y[vertex] = (float)((double)current->y[vertex] + nodes[root].dy);
+        out->x[vertex] = (float)((double)current->x[vertex] + nodes->dx[root]);
+        out->y[vertex] = (float)((double)current->y[vertex] + nodes->dy[root]);
         out->w[vertex] = 0.0f;
     }
 }
@@ -1846,6 +1931,13 @@ static inline void gpu_temporal_mesh_write_triangle(
 /* Returns the number of current triangles with retained XY or texture-q motion. `from` has current indexing and starts as
  * current. Only a matched face gets its own prior q. HUD, invalid inputs and allocation failure hold. Stats count unique
  * eligible vertex groups, except propagated_vertices (unmatched corners receiving shared motion). */
+typedef struct GpuTemporalPairJob {
+    const int *matches, *fog_shift, *source_pairs;
+    int *pairs, *trusted, *shift;
+    GpuTemporalBuffer *storage;
+    int twins;
+} GpuTemporalPairJob;
+
 typedef struct GpuTemporalCameraJob {
     const GpuTemporalTriangle *prev, *curr;
     int prev_n, curr_n;
@@ -1855,9 +1947,29 @@ typedef struct GpuTemporalCameraJob {
     GpuTemporalBuffer *scratch;
     int stationary, fitted, inverted;
     GpuTemporalCamera *camera, *forward;
+    GpuTemporalFaceIndex *rematch_index;
+    int *rematches;
+    GpuTemporalPairJob *pairing;
 } GpuTemporalCameraJob;
 
+enum { GPU_REMATCH_UNKNOWN = -2, GPU_REMATCH_PENDING = -3 };
+
 static inline void gpu_temporal_camera_job_run(GpuTemporalCameraJob *job) {
+    if (job->pairing) {
+        GpuTemporalPairJob *pairing = job->pairing;
+        pairing->twins = gpu_temporal_mesh_pairs_with_storage(job->prev, job->prev_n, job->curr, job->curr_n,
+            pairing->matches, pairing->pairs, pairing->trusted, pairing->shift, pairing->fog_shift,
+            pairing->storage, pairing->source_pairs);
+        return;
+    }
+    if (job->rematches) {
+        for (int face = 0; face < job->prev_n; ++face) {
+            if (job->rematches[face] != GPU_REMATCH_PENDING) continue;
+            job->rematches[face] = gpu_temporal_camera_rematch_in(job->rematch_index, job->curr, job->curr_n,
+                                                                 job->forward, &job->prev[face]);
+        }
+        return;
+    }
     GpuTemporalCamera *camera = job->camera;
     job->fitted = gpu_temporal_camera_fit(job->prev, job->prev_n, job->curr, job->curr_n, job->pairs, job->trusted,
         job->prior, camera, job->scratch, job->stationary, job->hint, job->shift, job->indices);
@@ -1885,7 +1997,7 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         const int *source_pairs, const GpuTemporalMeshIndices *indices) {
     GpuTemporalMeshWorkspace local = {0};
     GpuTemporalMeshWorkspace *work = workspace ? workspace : &local;
-    GpuTemporalMeshNode *nodes = NULL;
+    GpuTemporalMeshNodes node_arrays, *nodes = &node_arrays;
     uint64_t *major = NULL, *minor = NULL;
     int *order = NULL, *spare = NULL;
     GpuTemporalMeshEdge *edges = NULL;
@@ -1911,21 +2023,18 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
     if (departed && prev)
         for (int triangle = 0; triangle < prev_n; ++triangle) departed[triangle] = 0;
     if (!curr || !from || curr_n <= 0) return 0;
-    for (int triangle = 0; triangle < curr_n; ++triangle) from[triangle] = curr[triangle];
+    memmove(from, curr, (size_t)curr_n * sizeof(*curr));
     if (!prev || !matches || prev_n <= 0 ||
         curr_n > GPU_TEMPORAL_MAX_TRIANGLES ||
         prev_n > GPU_TEMPORAL_MAX_TRIANGLES) return 0;
     vertex_count = curr_n * 3;
-    if (vertex_count > work->node_capacity) {
-        nodes = (GpuTemporalMeshNode *)realloc(work->nodes, (size_t)vertex_count * sizeof(*nodes));
-        if (!nodes) return 0;
-        work->nodes = nodes;
-        work->node_capacity = vertex_count;
-    }
-    nodes = work->nodes;
+    if (!gpu_temporal_mesh_reserve_nodes(&work->nodes, nodes, vertex_count)) return 0;
+    const int parallel = curr_n >= 2048 && work->dispatch_camera && work->join_camera;
+    const int parallel_departures = parallel && departed && prev_n >= 2048;
     const size_t keys_bytes = (size_t)vertex_count * (2 * sizeof(*major) + 2 * sizeof(*order));
     const size_t bytes = keys_bytes + (size_t)vertex_count * (sizeof(*edges) + 2 * sizeof(*links)) +
-                         (size_t)curr_n * (sizeof(*faces) + 3 * sizeof(int)) + (size_t)prev_n * sizeof(int);
+                         (size_t)curr_n * (sizeof(*faces) + 3 * sizeof(int)) +
+                         (size_t)prev_n * (parallel_departures ? 2u : 1u) * sizeof(int);
     major = (uint64_t *)gpu_temporal_reserve(&work->arrays, bytes);
     if (!major) {
         if (!workspace) gpu_temporal_mesh_workspace_release(&local);
@@ -1944,24 +2053,21 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
     spare = order + vertex_count;
 
     if (prior) memcpy(shift, prior->shift, sizeof(shift));
-    twins = gpu_temporal_mesh_pairs_with_storage(prev, prev_n, curr, curr_n, matches, pairs, trusted, shift, fog_shift,
-                                                 &work->pair_tables, source_pairs);
-    if (!known_stationary && twins >= GPU_TEMPORAL_TWIN_MINIMUM && before_view && now_view)
-        have_pose_hint = gpu_temporal_camera_from_views(before_view, now_view, shift, &pose_hint);
-    /* The camera reads only the confirmed pairs until the weld finishes. Join before any rematching. */
+    /* Pairing writes only its tables, pairs, trusted and shift. The first weld consumes trusted. */
+    GpuTemporalPairJob pairing = {matches, fog_shift, source_pairs, pairs, trusted, shift, &work->pair_tables, 0};
     GpuTemporalCameraJob job = {prev, curr, prev_n, curr_n, pairs, trusted, shift, prior,
-        have_pose_hint ? &pose_hint : NULL, indices, &work->camera_samples, known_stationary, 0, 0, &camera, &forward};
-    const int parallel = curr_n >= 2048 && work->dispatch_camera && work->join_camera;
+        NULL, indices, &work->camera_samples, known_stationary, 0, 0, &camera, &forward,
+        NULL, NULL, &pairing};
     if (parallel) work->dispatch_camera(&job);
     else gpu_temporal_camera_job_run(&job);
+    memset(nodes->dx, 0, nodes->clear_bytes);
     for (int corner = 0; corner < vertex_count; ++corner) {
-        memset(&nodes[corner], 0, sizeof(nodes[corner]));
-        nodes[corner].parent = corner;
-        nodes[corner].size = 1;
-        nodes[corner].first = -1;
-        nodes[corner].link = -1;
+        nodes->parent[corner] = corner;
+        nodes->size[corner] = 1;
+        nodes->first[corner] = -1;
+        nodes->link[corner] = -1;
         if (gpu_temporal_mesh_known_depth(curr[corner / 3].depth[corner % 3]))
-            nodes[corner].depth = curr[corner / 3].depth[corner % 3];
+            nodes->depth[corner] = curr[corner / 3].depth[corner % 3];
     }
     for (int triangle = 0; triangle < curr_n; ++triangle) {
         const GpuTemporalTriangle *t = &curr[triangle];
@@ -1990,6 +2096,15 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         }
     }
 
+    if (parallel) work->join_camera();
+    twins = pairing.twins;
+    job.pairing = NULL;
+    if (!known_stationary && twins >= GPU_TEMPORAL_TWIN_MINIMUM && before_view && now_view)
+        have_pose_hint = gpu_temporal_camera_from_views(before_view, now_view, shift, &pose_hint);
+    job.hint = have_pose_hint ? &pose_hint : NULL;
+    /* The camera reads confirmed pairs until welding finishes. Join before any rematching. */
+    if (parallel) work->dispatch_camera(&job);
+    else gpu_temporal_camera_job_run(&job);
     if (!gpu_temporal_mesh_weld_points(nodes, major, minor, order, trusted, point_count, &work->point_groups)) {
         /* Exact point unions already made by the fast path are idempotent. */
         gpu_temporal_mesh_weld_sorted_points(nodes, major, minor, order, spare, trusted, point_count);
@@ -2022,7 +2137,7 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
                     const int endpoints[4] = {a->a, a->b, b->a, b->b};
                     for (int endpoint = 0; endpoint < 4; ++endpoint) {
                         const int root = gpu_temporal_mesh_root(nodes, endpoints[endpoint]);
-                        nodes[root].held = nodes[root].conflict = 1;
+                        nodes->held[root] = nodes->conflict[root] = 1;
                     }
                     first = end;
                     continue;
@@ -2039,11 +2154,11 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         int root;
         if (!faces[corner / 3].topology) continue;
         root = gpu_temporal_mesh_root(nodes, corner);
-        nodes[corner].next = nodes[root].first;
-        nodes[root].first = corner;
+        nodes->next[corner] = nodes->first[root];
+        nodes->first[root] = corner;
         if (!faces[corner / 3].eligible) {
             if (gpu_temporal_mesh_near(&curr[corner / 3]) && gpu_temporal_mesh_known_depth(curr[corner / 3].depth[corner % 3])) {
-                nodes[root].near_anchor = 1;
+                nodes->near_anchor[root] = 1;
                 continue;
             }
             /* A collapsed rider edge cannot open while its endpoints share a node. */
@@ -2054,7 +2169,7 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
                 const int c = gpu_temporal_mesh_root(nodes, first + 2);
                 if (a == b || a == c || b == c) continue;
             }
-            nodes[root].held = 1;
+            nodes->held[root] = 1;
         }
     }
     if (parallel) work->join_camera();
@@ -2086,6 +2201,21 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
             if (pairs[triangle] >= 0 && pairs[triangle] < prev_n) reverse[pairs[triangle]] = triangle;
         gpu_temporal_mesh_pair_sprites_with_storage(prev, prev_n, curr, curr_n, &camera, pairs, trusted, reverse, from,
                                                      &work->sprite_cards, &work->sprite_candidates);
+    }
+    if (parallel_departures && has_forward) {
+        int *rematches = reverse + prev_n;
+        int pending = 0;
+        for (int face = 0; face < prev_n; ++face) {
+            const int candidate = prev[face].world && reverse[face] < 0;
+            rematches[face] = candidate ? GPU_REMATCH_PENDING : GPU_REMATCH_UNKNOWN;
+            pending += candidate;
+        }
+        /* Both threads may read this index. Build it before dispatch, never lazily on either reader. */
+        if (pending >= 64 && gpu_temporal_face_index_build(&curr_faces, curr, curr_n)) {
+            job.rematch_index = &curr_faces;
+            job.rematches = rematches;
+            work->dispatch_camera(&job);
+        }
     }
     for (int triangle = 0; triangle < curr_n; ++triangle) {
         int previous = has_camera ? pairs[triangle] : matches[triangle];
@@ -2129,69 +2259,68 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         const GpuTemporalTriangle *motion = trusted[triangle] == GPU_TEMPORAL_POSE_MOTION ? &from[triangle] : &prev[previous];
         for (int vertex = 0; vertex < 3; ++vertex) {
             const int root = gpu_temporal_mesh_root(nodes, triangle * 3 + vertex);
-            GpuTemporalMeshNode *node = &nodes[root];
             const double dx = (double)motion->x[vertex] - curr[triangle].x[vertex];
             const double dy = (double)motion->y[vertex] - curr[triangle].y[vertex];
             if (!aliased) from[triangle].q[vertex] = motion->q[vertex];
-            if (!dynamic) { ++node->statics; continue; }
-            if (!node->votes) {
-                node->min_dx = node->max_dx = dx;
-                node->min_dy = node->max_dy = dy;
+            if (!dynamic) { ++nodes->statics[root]; continue; }
+            if (!nodes->votes[root]) {
+                nodes->min_dx[root] = nodes->max_dx[root] = dx;
+                nodes->min_dy[root] = nodes->max_dy[root] = dy;
             } else {
-                if (dx < node->min_dx) node->min_dx = dx;
-                if (dx > node->max_dx) node->max_dx = dx;
-                if (dy < node->min_dy) node->min_dy = dy;
-                if (dy > node->max_dy) node->max_dy = dy;
+                if (dx < nodes->min_dx[root]) nodes->min_dx[root] = dx;
+                if (dx > nodes->max_dx[root]) nodes->max_dx[root] = dx;
+                if (dy < nodes->min_dy[root]) nodes->min_dy[root] = dy;
+                if (dy > nodes->max_dy[root]) nodes->max_dy[root] = dy;
             }
-            ++node->votes;
+            ++nodes->votes[root];
         }
     }
     for (int corner = 0; corner < vertex_count; ++corner) {
-        GpuTemporalMeshNode *node = &nodes[corner];
         double spread_x = 0.0, spread_y = 0.0;
         int consistent;
-        if (node->parent != corner || node->first < 0) continue;
-        if (node->near_anchor) {
-            if (!has_camera) node->held = 1;
-            else for (int member = node->first; member >= 0; member = nodes[member].next) {
+        if (nodes->parent[corner] != corner || nodes->first[corner] < 0) continue;
+        if (nodes->near_anchor[corner]) {
+            if (!has_camera) nodes->held[corner] = 1;
+            else for (int member = nodes->first[corner]; member >= 0; member = nodes->next[member]) {
                 const GpuTemporalTriangle *face = &curr[member / 3];
-                if (faces[member / 3].eligible && !face->sprite && face->depth[member % 3] == node->depth &&
-                    gpu_temporal_mesh_known_depth(node->depth)) {
-                    node->near_anchor = 2;
+                if (faces[member / 3].eligible && !face->sprite && face->depth[member % 3] == nodes->depth[corner] &&
+                    gpu_temporal_mesh_known_depth(nodes->depth[corner])) {
+                    nodes->near_anchor[corner] = 2;
                     break;
                 }
             }
         }
-        if (node->votes) {
-            spread_x = node->max_dx - node->min_dx;
-            spread_y = node->max_dy - node->min_dy;
+        if (nodes->votes[corner]) {
+            spread_x = nodes->max_dx[corner] - nodes->min_dx[corner];
+            spread_y = nodes->max_dy[corner] - nodes->min_dy[corner];
         }
-        consistent = node->votes &&
+        consistent = nodes->votes[corner] &&
             spread_x * spread_x + spread_y * spread_y <=
             GPU_TEMPORAL_MESH_VOTE_EPSILON * GPU_TEMPORAL_MESH_VOTE_EPSILON;
         /* Only a group every matched face around it moves alike, and unlike the camera, is a moving object. */
-        if (has_camera && trusted[corner / 3] != 3 && node->depth > 0.0f && !(consistent && !node->statics)) {
+        if (has_camera && trusted[corner / 3] != 3 && nodes->depth[corner] > 0.0f && !(consistent && !nodes->statics[corner])) {
             const float x = curr[corner / 3].x[corner % 3];
             const float y = curr[corner / 3].y[corner % 3];
-            if (gpu_temporal_camera_project_h(&camera, x, y, node->depth,
-                                              &node->nx, &node->ny, &node->weight) &&
-                node->weight != 0.0) {
+            if (gpu_temporal_camera_project_h(&camera, x, y, nodes->depth[corner],
+                                              &nodes->nx[corner], &nodes->ny[corner], &nodes->weight[corner]) &&
+                nodes->weight[corner] != 0.0) {
                 /* dx and dy only tell the passes below that this group moves. */
-                node->dx = node->nx / node->weight - x; node->dy = node->ny / node->weight - y;
-                if (node->dx == 0.0 && node->dy == 0.0 && node->weight != 1.0) node->dx = 1e-9;
-                node->conflict = node->votes && !consistent;
-                node->held = 0; node->camera = 1;
+                nodes->dx[corner] = nodes->nx[corner] / nodes->weight[corner] - x;
+                nodes->dy[corner] = nodes->ny[corner] / nodes->weight[corner] - y;
+                if (nodes->dx[corner] == 0.0 && nodes->dy[corner] == 0.0 && nodes->weight[corner] != 1.0) nodes->dx[corner] = 1e-9;
+                nodes->conflict[corner] = nodes->votes[corner] && !consistent;
+                nodes->held[corner] = 0; nodes->camera[corner] = 1;
                 if (stats) ++stats->reprojected_vertices;
                 continue;
             }
         }
-        if (!node->votes) continue;
+        if (!nodes->votes[corner]) continue;
         if (!consistent) {
-            node->conflict = node->held = 1;
-        } else if (!node->held) {
+            nodes->conflict[corner] = nodes->held[corner] = 1;
+        } else if (!nodes->held[corner]) {
             /* A bounding-box midpoint keeps consensus independent of submission order. */
-            node->dx = (node->min_dx + node->max_dx) * 0.5;
-            node->dy = (node->min_dy + node->max_dy) * 0.5;
+            nodes->dx[corner] = (nodes->min_dx[corner] + nodes->max_dx[corner]) * 0.5;
+            nodes->dy[corner] = (nodes->min_dy[corner] + nodes->max_dy[corner]) * 0.5;
         }
     }
 
@@ -2219,7 +2348,7 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
             int exact_rider = past != NULL;
             gpu_temporal_mesh_write_triangle(&curr[triangle], triangle, nodes, &candidate);
             for (int vertex = 0; vertex < 3; ++vertex) {
-                by_camera &= nodes[gpu_temporal_mesh_root(nodes, triangle * 3 + vertex)].camera;
+                by_camera &= nodes->camera[gpu_temporal_mesh_root(nodes, triangle * 3 + vertex)];
                 if (exact_rider) {
                     const double dx = (double)candidate.x[vertex] - past->x[vertex];
                     const double dy = (double)candidate.y[vertex] - past->y[vertex];
@@ -2232,34 +2361,33 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
                             gpu_temporal_compatible_pose(&curr[triangle], &candidate, exact_rider)) continue;
             for (int vertex = 0; vertex < 3; ++vertex) {
                 const int root = gpu_temporal_mesh_root(nodes, triangle * 3 + vertex);
-                GpuTemporalMeshNode *node = &nodes[root];
-                if (node->pending || (node->dx == 0.0 && node->dy == 0.0)) continue;
+                if (nodes->pending[root] || (nodes->dx[root] == 0.0 && nodes->dy[root] == 0.0)) continue;
                 /* A voted corner that fails must not stop the camera's. */
-                if (!by_camera && node->camera) continue;
-                node->pending = 1;
-                node->pending_next = pending_head;
+                if (!by_camera && nodes->camera[root]) continue;
+                nodes->pending[root] = 1;
+                nodes->pending_next[root] = pending_head;
                 pending_head = root;
             }
         }
         while (pending_head >= 0) {
             const int root = pending_head;
-            GpuTemporalMeshNode *node = &nodes[root];
             const float x = curr[root / 3].x[root % 3], y = curr[root / 3].y[root % 3];
-            pending_head = node->pending_next;
-            node->pending = 0;
-            if (has_camera && trusted[root / 3] != 3 && !node->camera && node->depth > 0.0f &&
-                gpu_temporal_camera_project_h(&camera, x, y, node->depth,
-                                              &node->nx, &node->ny, &node->weight) &&
-                node->weight != 0.0) {
-                node->dx = node->nx / node->weight - x; node->dy = node->ny / node->weight - y;
-                if (node->dx == 0.0 && node->dy == 0.0 && node->weight != 1.0) node->dx = 1e-9;
-                node->camera = 1;
+            pending_head = nodes->pending_next[root];
+            nodes->pending[root] = 0;
+            if (has_camera && trusted[root / 3] != 3 && !nodes->camera[root] && nodes->depth[root] > 0.0f &&
+                gpu_temporal_camera_project_h(&camera, x, y, nodes->depth[root],
+                                              &nodes->nx[root], &nodes->ny[root], &nodes->weight[root]) &&
+                nodes->weight[root] != 0.0) {
+                nodes->dx[root] = nodes->nx[root] / nodes->weight[root] - x;
+                nodes->dy[root] = nodes->ny[root] / nodes->weight[root] - y;
+                if (nodes->dx[root] == 0.0 && nodes->dy[root] == 0.0 && nodes->weight[root] != 1.0) nodes->dx[root] = 1e-9;
+                nodes->camera[root] = 1;
                 if (stats) ++stats->reprojected_vertices;
             } else {
-                node->dx = node->dy = 0.0;
-                node->held = 1;
+                nodes->dx[root] = nodes->dy[root] = 0.0;
+                nodes->held[root] = 1;
             }
-            for (int corner = node->first; corner >= 0; corner = nodes[corner].next) {
+            for (int corner = nodes->first[root]; corner >= 0; corner = nodes->next[corner]) {
                 const int affected = corner / 3;
                 if (!faces[affected].eligible || faces[affected].queued) continue;
                 queue[queue_tail] = affected;
@@ -2277,14 +2405,14 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         gpu_temporal_mesh_write_triangle(&curr[triangle], triangle, nodes, &from[triangle]);
         for (int vertex = 0; vertex < 3; ++vertex) {
             const int root = gpu_temporal_mesh_root(nodes, triangle * 3 + vertex);
-            if (has_camera && nodes[root].near_anchor == 2 && gpu_temporal_mesh_near(&curr[triangle]) &&
-                curr[triangle].depth[vertex] == nodes[root].depth)
+            if (has_camera && nodes->near_anchor[root] == 2 && gpu_temporal_mesh_near(&curr[triangle]) &&
+                curr[triangle].depth[vertex] == nodes->depth[root])
                 from[triangle].near_shared |= 1u << vertex;
             const int changed = from[triangle].x[vertex] != curr[triangle].x[vertex] ||
                                 from[triangle].y[vertex] != curr[triangle].y[vertex] ||
                                 from[triangle].w[vertex] != 0.0f;
             position_motion |= changed;
-            if (stats && !faces[triangle].matched && changed && nodes[root].votes)
+            if (stats && !faces[triangle].matched && changed && nodes->votes[root])
                 ++stats->propagated_vertices;
         }
         /* A completely held face keeps its current perspective mapping too. */
@@ -2300,12 +2428,11 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
         moving_triangles += moving != 0;
     }
     if (stats) for (int corner = 0; corner < vertex_count; ++corner) {
-        const GpuTemporalMeshNode *node = &nodes[corner];
-        if (node->parent != corner || node->first < 0) continue;
-        stats->seeded_vertices += node->votes > 0;
-        stats->shared_vertices += node->size > 1;
-        stats->conflicting_vertices += node->conflict != 0;
-        stats->held_vertices += node->held || (!node->votes && !node->camera);
+        if (nodes->parent[corner] != corner || nodes->first[corner] < 0) continue;
+        stats->seeded_vertices += nodes->votes[corner] > 0;
+        stats->shared_vertices += nodes->size[corner] > 1;
+        stats->conflicting_vertices += nodes->conflict[corner] != 0;
+        stats->held_vertices += nodes->held[corner] || (!nodes->votes[corner] && !nodes->camera[corner]);
     }
     int need_corners = 0;
     if (departed && has_forward) for (int triangle = 0; triangle < prev_n; ++triangle) {
@@ -2329,8 +2456,11 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
             entry->corner = corner;
         }
     }
+    if (job.rematches) work->join_camera();
     if (departed && has_forward) for (int triangle = 0; triangle < prev_n; ++triangle) {
         if (!prev[triangle].world || reverse[triangle] >= 0) continue;
+        /* Matching can release a previously paired face after dispatch. Only those need a fresh lookup. */
+        const int rematched = job.rematches ? job.rematches[triangle] : GPU_REMATCH_UNKNOWN;
         GpuTemporalTriangle start = prev[triangle], to = prev[triangle];
         int known = 1;
         int carried = 0;
@@ -2347,20 +2477,22 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
                 entry = gpu_temporal_corner_find(
                     corners, corner_mask, gpu_temporal_corner_key(prev[triangle].model[vertex], shift));
             if (entry && entry->key) {
-                const GpuTemporalMeshNode *node = &nodes[gpu_temporal_mesh_root(nodes, entry->corner)];
-                const double dx = node->weight != 0.0 ? node->nx / node->weight - x : 0.0;
-                const double dy = node->weight != 0.0 ? node->ny / node->weight - y : 0.0;
-                /* The same level corner starts where this one stands. */
-                if (node->camera && node->weight != 0.0 &&
-                    dx * dx + dy * dy <= 4.0 * GPU_TEMPORAL_CAMERA_TOLERANCE * GPU_TEMPORAL_CAMERA_TOLERANCE) {
-                    start.x[vertex] = (float)node->nx; start.y[vertex] = (float)node->ny;
-                    start.w[vertex] = (float)node->weight;
-                    to.x[vertex] = curr[entry->corner / 3].x[entry->corner % 3];
-                    to.y[vertex] = curr[entry->corner / 3].y[entry->corner % 3];
-                    to.w[vertex] = 0.0f;
-                    to.depth[vertex] = curr[entry->corner / 3].depth[entry->corner % 3];
-                    if (stats) ++stats->welded_corners;
-                    continue;
+                const int root = gpu_temporal_mesh_root(nodes, entry->corner);
+                if (nodes->camera[root] && nodes->weight[root] != 0.0) {
+                    const double dx = nodes->nx[root] / nodes->weight[root] - x;
+                    const double dy = nodes->ny[root] / nodes->weight[root] - y;
+                    /* The same level corner starts where this one stands. */
+                    if (dx * dx + dy * dy <= 4.0 * GPU_TEMPORAL_CAMERA_TOLERANCE * GPU_TEMPORAL_CAMERA_TOLERANCE) {
+                        start.x[vertex] = (float)nodes->nx[root];
+                        start.y[vertex] = (float)nodes->ny[root];
+                        start.w[vertex] = (float)nodes->weight[root];
+                        to.x[vertex] = curr[entry->corner / 3].x[entry->corner % 3];
+                        to.y[vertex] = curr[entry->corner / 3].y[entry->corner % 3];
+                        to.w[vertex] = 0.0f;
+                        to.depth[vertex] = curr[entry->corner / 3].depth[entry->corner % 3];
+                        if (stats) ++stats->welded_corners;
+                        continue;
+                    }
                 }
             }
             known = gpu_temporal_camera_project_h(&forward, x, y, prev[triangle].depth[vertex],
@@ -2369,8 +2501,9 @@ static inline int gpu_temporal_mesh_prepare_scene_with_pose(
             to.depth[vertex] = (float)(prev[triangle].depth[vertex] * weight);
         }
         /* A face still submitted has its own interpolated copy on top. */
-        if (!known || !carried || !gpu_temporal_mesh_camera_safe(&prev[triangle], &to) ||
-            gpu_temporal_camera_rematch_in(&curr_faces, curr, curr_n, &forward, &prev[triangle]) >= 0) continue;
+        if (!known || !carried || !gpu_temporal_mesh_camera_safe(&prev[triangle], &to)) continue;
+        if (rematched >= 0 || (rematched < -1 &&
+            gpu_temporal_camera_rematch_in(&curr_faces, curr, curr_n, &forward, &prev[triangle]) >= 0)) continue;
         departed_from[triangle] = start;
         departed_to[triangle] = to;
         departed[triangle] = carried == 3 ? 1 : 2;

@@ -427,6 +427,11 @@ endif()
 
 if(WIN32)
     target_sources(psx-runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/game/windows_gpu_preference.cpp")
+    if(MSVC AND DISRUPTOR_FRAME_INTERPOLATION)
+        target_sources(psx-runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/game/render/gl_composition.cpp")
+        set_property(SOURCE "${PSXRECOMP_ROOT}/runtime/src/gpu_gl_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            PSX_ENABLE_GL_COMPOSITION=1)
+    endif()
     # UTF-8 as the game's code page: a path in settings.toml may hold letters the system's own page lacks.
     if(MINGW)
         target_sources(psx-runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/game/disruptor.rc")

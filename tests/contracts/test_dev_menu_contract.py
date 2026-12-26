@@ -262,11 +262,13 @@ for present_name in (
     body = function_body(gl, present_name)
     helper_call = f"{host_ui_helper}("
     require(
-        helper_call in body and "psx_host_ui_render_gl" not in body and "gl_window_swap(&s_game_clock, NULL)" in body,
+        helper_call in body
+        and "psx_host_ui_render_gl" not in body
+        and "gl_window_swap(&s_game_clock, &finished)" in body,
         f"{present_name} must use the state-restoring host UI helper",
     )
     require(
-        body.index(helper_call) < body.index("gl_window_swap(&s_game_clock, NULL)"),
+        body.index(helper_call) < body.index("gl_window_swap(&s_game_clock, &finished)"),
         f"{present_name} renders the menu after SwapWindow",
     )
 

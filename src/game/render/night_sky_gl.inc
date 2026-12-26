@@ -25,7 +25,7 @@ typedef struct {
     GLint frame, heading, focal_y, fog, surface, sky_eye, sky_projection, smoke, lens, lens_focal;
     GLint supplied_window, supplied_smoke, supplied_terrain;
     CloudUniforms clouds;
-    int loaded, ready, smoke_loaded;
+    int loaded, ready, smoke_loaded, embedded;
 } NightRenderer;
 
 
@@ -35,6 +35,8 @@ typedef struct {
     "return smoothstep(mix(-0.02,0.12,outdoors),mix(0.18,0.42,outdoors),elevation);}"
 
 static NightRenderer s_night_game, s_night_between, s_chemical_game, s_chemical_between, s_rooftops_game, s_rooftops_between;
+static SharedSkyTexture s_night_shared[SKY_ROOFTOPS + 1];
+typedef enum { NIGHT_PRESERVE_STATE, NIGHT_TEMPORAL_STATE, NIGHT_TEMPORAL_DEPTH } NightDrawState;
 
 static void night_forget(NightRenderer *night) {
     free(night->blocks);
@@ -65,6 +67,8 @@ static int night_upload_terrain(void *context, const PsxNightVertex *vertices, i
 }
 
 static void night_reset(void) {
+    /* The sharing contexts have already been destroyed. */
+    for (int sky = NIGHT_TERRAIN; sky <= SKY_ROOFTOPS; ++sky) sky_texture_forget(&s_night_shared[sky]);
     cloud_reset();
     night_forget(&s_rooftops_game);night_forget(&s_rooftops_between);
     night_forget(&s_chemical_game);night_forget(&s_chemical_between);
@@ -210,6 +214,8 @@ static int night_prepare_terrain_frame(NightRenderer *night, const float eye[3],
         frame->window_count = night_window_mesh(night, eye, yaw, lens, half_x, half_y);
         if (frame->window_count < 0 || (frame->window_count && !night_aux_bind(night, frame->window_count, 3, 0))) return 0;
     }
+    /* The balcony fade can stay active after its last visible window has left the frustum. */
+    fog_cull = fog_cull && frame->window_count == 0;
     if (needs_terrain) {
         /* Only the window buffer can change between uses of this terrain VAO. */
         if (night->projected_area == night->terrain.area && night->projected_area > 0 &&
@@ -328,17 +334,8 @@ static int night_smoke_moving(const NightView *prior,const NightView *current,in
     return night_smoke_elapsed(prior,current)>0 && night_smoke_visible(prior,current,width,height,focal_x,focal_y);
 }
 
-static int night_prepare(NightRenderer *night, NightSky sky) {
-    if (night->loaded) return night->ready;
-    night->loaded = 1;
-    SDL_Surface *rgb = night_pixels(sky);
-    if (!rgb) return 0;
-    const int panorama = sky != NIGHT_TERRAIN;
-    const int expected = sky == SKY_ROOFTOPS ||
-        (sky == SKY_CHEMICAL ? rgb->w == 2048 && rgb->h == 1536 :
-                             (rgb->w == 4608 && rgb->h == 640) || (rgb->w == 1280 && rgb->h == 384));
-    if (expected && rgb->pitch == rgb->w * 3) {
-        night->program = build_program(
+static void night_prepare_programs(NightRenderer *night, int panorama) {
+    if (!night->program) night->program = build_program(
             "#version 330 core\nuniform int surface,supplied_mesh; uniform vec4 eye, projection, view_lens; layout(location=0) in vec3 mesh_position;"
             PSX_CAMERA_SPACE_GLSL
             "const vec2 rim[6]=vec2[6](vec2(11776,12032),vec2(11776,11808),vec2(12064,11648),"
@@ -406,7 +403,7 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             "if(camera.w>0.) {float reach=1.-smoothstep(fog.x,fog.y,source_depth_scale/gl_FragCoord.w);"
             "frag=vec4(mix(haze,rgb,above_fog),fog.w*reach);return;}"
             "frag=vec4(mix(haze,rgb,visible),0.); }");
-        if (!panorama) night->geometry = build_program(
+    if (!panorama && !night->geometry) night->geometry = build_program(
             "#version 330 core\nlayout(location=0) in vec3 world; layout(location=1) in vec2 uv; layout(location=2) in vec2 material;"
             "layout(location=3) in vec2 translucent_uv; uniform int supplied_mesh;"
             "uniform vec4 camera, project, view_lens; out vec2 texel; out vec3 ray; flat out ivec2 tile;"
@@ -430,6 +427,27 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             "int pixel=word((page&15)*64+(uv.x>>shift),((page>>4)&1)*256+uv.y);"
             "if(shift!=0){int bits=16>>shift;int index=(pixel>>((uv.x&((1<<shift)-1))*bits))&((1<<bits)-1);"
             "pixel=word((tile.x&63)*16+index,tile.x>>6);} if(pixel==0)discard;frag=vec4(haze,0.);}");
+}
+
+static int night_prepare(NightRenderer *night, NightSky sky) {
+    const int native = night == &s_night_game || night == &s_chemical_game || night == &s_rooftops_game;
+    SharedSkyTexture *texture = &s_night_shared[sky];
+    if (night->loaded) {
+        if (native && night->embedded && night->ready) sky_texture_publish(texture, night->texture);
+        return night->ready;
+    }
+    night->loaded = 1;
+    SDL_Surface *rgb = night_preview_pixels(sky);
+    night->embedded = rgb == NULL;
+    const GLuint shared = night->embedded && !native ? sky_texture_acquire(texture) : 0;
+    if (night->embedded && !shared) rgb = night_embedded_pixels(sky);
+    if (!shared && !rgb) return 0;
+    const int panorama = sky != NIGHT_TERRAIN;
+    const int expected = shared || sky == SKY_ROOFTOPS ||
+        (sky == SKY_CHEMICAL ? rgb->w == 2048 && rgb->h == 1536 :
+                             (rgb->w == 4608 && rgb->h == 640) || (rgb->w == 1280 && rgb->h == 384));
+    if (expected && (shared || rgb->pitch == rgb->w * 3)) {
+        night_prepare_programs(night, panorama);
         if (night->program && (panorama || night->geometry)) {
             if (!panorama) {
                 night->surface = p_glGetUniformLocation(night->program, "surface");
@@ -451,6 +469,12 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
             night->fog = p_glGetUniformLocation(night->program, "fog");
             night->clouds = cloud_uniform_locations(night->program);
             if (!night->vao) p_glGenVertexArrays(1, &night->vao);
+            if (shared) {
+                glBindTexture(GL_TEXTURE_2D, shared);
+                night->texture = shared;
+                night->ready = 1;
+                return 1;
+            }
             glGenTextures(1, &night->texture);
             glBindTexture(GL_TEXTURE_2D, night->texture);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -487,10 +511,11 @@ static int night_prepare(NightRenderer *night, NightSky sky) {
                 glPixelStorei(PSXGL_UNPACK_ROW_LENGTH, row_length);
                 p_glBindBuffer(PSXGL_PIXEL_UNPACK_BUFFER, (GLuint)unpack);
                 night->ready = uploaded == width;
+                if (night->embedded && native && night->ready) sky_texture_publish(texture, night->texture);
             }
         }
     }
-    night_free_pixels(rgb);
+    if (rgb) night_free_pixels(rgb);
     return night->ready;
 }
 
@@ -511,7 +536,7 @@ static void night_draw_blended(int first, int count) {
 }
 
 static int night_draw(NightRenderer *night, NightView current, NightView prior, float alpha, int width, int y, int scale,
-                       float focal_x, float focal_y, GLuint vram) {
+                       float focal_x, float focal_y, GLuint vram, int clip_first, int clip_end, NightDrawState state) {
     night->outdoor_exposure = 0;
     CloudField *cloud_field = night == &s_night_game ? &s_cloud_game : &s_cloud_between;
     const int view = current.view;
@@ -527,20 +552,30 @@ static int night_draw(NightRenderer *night, NightView current, NightView prior, 
                             (view_lens(current.camera_mode,(float)width,current.horizon,focal_x,focal_y).compression==0.0 ||
                              night_smoke_visible(&prior,&current,width,240,focal_x,focal_y));
     if (!wants_sky && !wants_smoke) return 0;
-    GLint texture, active_unit;
-    glGetIntegerv(0x84E0, &active_unit);
+    const int preserve = state == NIGHT_PRESERVE_STATE;
+    GLint texture = 0, active_unit = PSXGL_TEXTURE0;
+    if (preserve) glGetIntegerv(0x84E0, &active_unit);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    if (preserve) glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
     const int draw_sky = wants_sky && night_prepare(night, sky);
     const int draw_smoke = wants_smoke && night_prepare_smoke(night);
     if (draw_sky || draw_smoke) {
-        GLint program, vao;
-        glGetIntegerv(0x8B8D, &program);
-        glGetIntegerv(0x85B5, &vao);
-        GLboolean depth = glIsEnabled(GL_DEPTH_TEST), stencil = glIsEnabled(GL_STENCIL_TEST);
-        GLboolean blend = glIsEnabled(GL_BLEND), cull = glIsEnabled(GL_CULL_FACE);
-        const GLboolean depth_clamp = sky == NIGHT_TERRAIN && glIsEnabled(PSXGL_DEPTH_CLAMP);
-        glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
+        GLint program = 0, vao = 0;
+        if (preserve) {
+            glGetIntegerv(0x8B8D, &program);
+            glGetIntegerv(0x85B5, &vao);
+        }
+        const GLboolean depth = !preserve || glIsEnabled(GL_DEPTH_TEST);
+        const GLboolean stencil = preserve && glIsEnabled(GL_STENCIL_TEST);
+        const GLboolean blend = preserve && glIsEnabled(GL_BLEND), cull = preserve && glIsEnabled(GL_CULL_FACE);
+        const GLboolean depth_clamp = sky == NIGHT_TERRAIN && (!preserve || glIsEnabled(PSXGL_DEPTH_CLAMP));
+        if (state == NIGHT_TEMPORAL_DEPTH) {
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_EQUAL);
+            glDepthMask(GL_FALSE);
+            glDepthRange(1.0, 1.0);
+        } else glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
         // Unlike the guest faces, the fog mesh needs its near clip plane before perspective division.
         if (depth_clamp) glDisable(PSXGL_DEPTH_CLAMP);
         p_glBindVertexArray(night->vao);
@@ -629,7 +664,8 @@ static int night_draw(NightRenderer *night, NightView current, NightView prior, 
             const int has_windows = windows > 0.0f;
             const int needs_terrain = has_windows || outside > 0.0f || reaches_sky;
             const double half_x = width / (2.0 * focal_x);
-            const int fog_cull = night_terrain_fog_covers_horizon(lens, half_x, ceiling, start, end, windows) &&
+            const int fog_cull = windows >= 0.0f &&
+                                 night_terrain_fog_covers_horizon(lens, half_x, ceiling, start, end, 0) &&
                                  night->terrain.fog_coordinates_safe && night_terrain_position_safe(eye);
             NightTerrainFrame frame;
             // Keep the guest clear and its original fog if any required part of the replacement fails to prepare.
@@ -665,7 +701,17 @@ static int night_draw(NightRenderer *night, NightView current, NightView prior, 
                                   2.0f * (y + (projected ? 120.0f : horizon)) / VRAM_H - 1.0f,
                                   2.0f * (float)lens.focal_y / VRAM_H, night->outdoor_exposure);
                     p_glUniform1i(night->supplied_terrain, lens.compression > 0.0);
-                    if (frame.solid_count > 0) glDrawArrays(GL_TRIANGLES, 0, frame.solid_count);
+                    if (frame.solid_count > 0) {
+                        const int row = projected && clip_end > clip_first && windows >= 0.0f &&
+                            night->terrain.fog_coordinates_safe &&
+                            focal_y >= 64.0f && focal_y <= 512.0f && lens.focal_x > 0.0 ?
+                            night_terrain_fog_row(lens, width / (2.0 * lens.focal_x), ceiling, start, end, frame.window_count) : -1;
+                        const int limit = row >= 0 ? (y + row) * scale : clip_end;
+                        if (limit < clip_end)
+                            glScissor(0, clip_first, width * scale, limit > clip_first ? limit - clip_first : 0);
+                        glDrawArrays(GL_TRIANGLES, 0, frame.solid_count);
+                        if (limit < clip_end) glScissor(0, clip_first, width * scale, clip_end - clip_first);
+                    }
                     if (frame.solid_count < frame.terrain_count)
                         night_draw_blended(frame.solid_count, frame.terrain_count - frame.solid_count);
                     p_glUniform1i(night->supplied_terrain, 0);
@@ -673,6 +719,11 @@ static int night_draw(NightRenderer *night, NightView current, NightView prior, 
             }
         }
         p_glBindVertexArray((GLuint)vao); p_glUseProgram((GLuint)program);
+        if (state == NIGHT_TEMPORAL_DEPTH) {
+            glDepthRange(0.0, 1.0);
+            glDepthMask(GL_TRUE);
+            glDepthFunc(GL_ALWAYS);
+        }
         if (depth) glEnable(GL_DEPTH_TEST);
         if (stencil) glEnable(GL_STENCIL_TEST);
         if (blend) glEnable(GL_BLEND);

@@ -155,8 +155,8 @@ require(
     == [
         "const int nearest=(c->filter&15)==3 && s->sky_known && s->sky.rows==0;",
         "const int coverage_filter=nearest ? 0 : c->filter&~16;",
-        "const int depth=temporal_compact_depth() && temporal_bind_depth_program(s,c,0,NULL);",
-        "TemporalUniforms *mark=depth ? &s_temp_clear_uniforms : u;",
+        "const GLuint depth=temporal_compact_depth() ? temporal_bind_depth_program(s,c,0,NULL) : 0;",
+        "TemporalUniforms *mark=depth ? temporal_depth_locations(depth) : u;",
         "if (coverage_filter!=c->filter) p_glUniform1i(mark->filter,coverage_filter);",
         "temporal_supp_mark(s,c,mark,first,count,depth_after,write_after,indexed);",
         "if (depth) p_glUseProgram(s_temp_tex_prog);",
@@ -204,9 +204,9 @@ require(
 require(
     "    const int supp=s_temp_marked && c->mode==GL_TRIANGLES && (s_temp_scene_depth || s_temp_underlaying) ? c->supp : 0;\n"
     in submit
-    and "    const GLenum depth_after=s_temp_underlaying && !s_temp_scene_depth ? GL_LESS : GL_ALWAYS;\n" in submit
+    and "const GLenum depth_after=s_temp_underlaying ? temporal_prior_depth(!s_temp_scene_depth) : GL_ALWAYS;" in submit
     and "    const GLboolean write_after=!s_temp_underlaying || (s_temp_scene_depth && !s_world_depth);\n" in submit
-    and "    glDepthFunc(covered ? GL_LESS : GL_ALWAYS); glDepthMask(covered ? GL_FALSE : GL_TRUE);\n" in presenter
+    and "glDepthFunc(temporal_prior_depth(covered));\n    glDepthMask(covered ? GL_FALSE : GL_TRUE);" in presenter
     and "    s_temp_scene_depth=!covered; s_temp_underlaying=1;\n" in presenter
     and "    if (s_world_depth && !covered) glDepthMask(GL_FALSE);" in presenter,
     "a face of the frame before that the in-between frame carries under or over the scene keeps to the mark too, so it "

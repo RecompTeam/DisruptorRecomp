@@ -4,12 +4,16 @@
 
 #include <algorithm>
 #include <array>
+#include <barrier>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <random>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -34,6 +38,45 @@ void camera_turn_stays_inside_stable_projection() {
            !gpu_temporal_yaw_interval_safe(100.0, 38.0, 320.0, 96.0) &&
            !gpu_temporal_yaw_interval_safe(38.0, 102.0, 320.0, 96.0),
            "fast turns from the Io capture cannot safely reconstruct the intermediate view");
+    expect(gpu_temporal_yaw_quarters_safe(250.0, 19.52, 320.0, 96.066) &&
+           gpu_temporal_yaw_quarters_safe(19.52, 250.0, 320.0, 96.066),
+           "the edge stays in front at both quarter phases across wrap");
+    expect(!gpu_temporal_yaw_quarters_safe(173.0, 203.0, 320.0, 96.0) &&
+           !gpu_temporal_yaw_quarters_safe(0.0, 64.0, 320.0, 96.0) &&
+           !gpu_temporal_yaw_quarters_safe(0.0, 20.0, 320.0, 0.0) &&
+           !gpu_temporal_yaw_quarters_safe(NAN, 20.0, 320.0, 96.0),
+           "reject the Io turn and missing camera parameters even on quarter phases");
+    GpuTemporalTriangle face{}, phase{};
+    phase.x[1] = face.x[1] = 8.0f;
+    phase.y[2] = face.y[2] = 8.0f;
+    phase.w[1] = -0.2f;
+    expect(!gpu_temporal_phase_facing(&face, &phase, 1), "reject a corner behind the phase camera");
+    phase.w[1] = 0.25f;
+    expect(gpu_temporal_phase_facing(&face, &phase, 1), "keep the same face when the corner advances");
+    phase.y[2] = -8.0f;
+    expect(!gpu_temporal_phase_facing(&face, &phase, 1), "reject a reversed face after projection");
+    phase.y[2] = face.y[2];
+    phase.q[1] = std::numeric_limits<float>::quiet_NaN();
+    expect(!gpu_temporal_phase_facing(&face, &phase, 1), "reject a nonfinite texture coordinate");
+    phase.q[1] = 0.0f;
+    phase.x[0] = std::numeric_limits<float>::infinity();
+    expect(!gpu_temporal_phase_facing(&face, &phase, 1), "reject a nonfinite corner before packing");
+
+    const float near_face[] = {0, 0, 24, 8, 0, 24, 0, 8, 24};
+    float projected[9];
+    std::memcpy(projected, near_face, sizeof projected);
+    psx_near_between(0, -16, 1, 0.5, projected + 6);
+    expect(!gpu_temporal_near_phase_facing(near_face, projected, 3), "a near face turns away at half phase");
+    std::memcpy(projected, near_face, sizeof projected);
+    psx_near_between(0, -16, 1, 0.75, projected + 6);
+    expect(gpu_temporal_near_phase_facing(near_face, projected, 3), "the near face returns before its endpoint");
+    projected[7] = -8;
+    projected[8] = -24;
+    expect(gpu_temporal_near_phase_facing(near_face, projected, 3), "keep a clipped face with unchanged homogeneous winding");
+    projected[8] = 0;
+    expect(!gpu_temporal_near_phase_facing(near_face, projected, 3), "a zero homogeneous depth has no orientation");
+    projected[8] = std::numeric_limits<float>::quiet_NaN();
+    expect(!gpu_temporal_near_phase_facing(near_face, projected, 3), "reject a nonfinite near depth");
 }
 
 GpuTemporalTriangle first_triangle(float offset = 0.0f) {
@@ -1131,10 +1174,40 @@ struct Departure {
     }
 };
 
+void a_smaller_scene_only_clears_active_node_fields() {
+    GpuTemporalMeshWorkspace workspace{};
+    GpuTemporalMeshNodes nodes{};
+    constexpr int max_corners = GPU_TEMPORAL_MAX_TRIANGLES * 3;
+    expect(!gpu_temporal_mesh_reserve_nodes(&workspace.nodes, &nodes, max_corners + 1),
+           "a mesh beyond the corner limit must be rejected");
+    if (!gpu_temporal_mesh_reserve_nodes(&workspace.nodes, &nodes, max_corners)) {
+        expect(false, "the largest supported mesh must fit");
+        return;
+    }
+    constexpr size_t bytes_per_corner = 107;
+    expect(workspace.nodes.capacity == max_corners * bytes_per_corner &&
+               nodes.near_anchor + max_corners == reinterpret_cast<uint8_t*>(nodes.dx) + nodes.clear_bytes,
+           "the cleared range must end at the last corner flag");
+    std::memset(workspace.nodes.data, 0xa5, workspace.nodes.capacity);
+    const auto current = first_triangle();
+    const int unmatched = -1;
+    GpuTemporalTriangle from{};
+    gpu_temporal_mesh_prepare_scene(&current, 1, &current, 1, &unmatched, &from, nullptr,
+                                    nullptr, nullptr, nullptr, nullptr, &workspace, nullptr);
+    const auto *data = static_cast<const uint8_t*>(workspace.nodes.data);
+    const auto untouched = [](uint8_t byte) { return byte == 0xa5; };
+    expect(std::all_of(data, data + 3 * 7 * sizeof(double), untouched) &&
+               std::all_of(data + 3 * bytes_per_corner, data + workspace.nodes.capacity, untouched) &&
+               data[3 * bytes_per_corner - 1] == 0 && same_positions(current, from),
+           "an unmatched triangle leaves vote bounds, projection and spare capacity untouched");
+    gpu_temporal_mesh_workspace_release(&workspace);
+}
+
 void scratch_reuse_keeps_each_scenes_geometry() {
     GpuTemporalMeshWorkspace workspace{};
     const Departure first(kStride, 256.0, {-1.0f, -1.0f, -1.0f}, &workspace);
     const size_t camera_capacity = workspace.camera_samples.capacity;
+    if (workspace.nodes.data) std::memset(workspace.nodes.data, 0xa5, workspace.nodes.capacity);
     const Departure reused(kStep, 256.0, {-1.0f, -1.0f, -1.0f}, &workspace), fresh(kStep);
     const auto same = [](const std::vector<GpuTemporalTriangle>& left, const std::vector<GpuTemporalTriangle>& right) {
         if (left.size() != right.size()) return false;
@@ -1152,8 +1225,83 @@ void scratch_reuse_keeps_each_scenes_geometry() {
                same(reused.to, fresh.to),
            "a reused camera, index and corner workspace rebuilds the new scene rather than keeping stale geometry");
     gpu_temporal_mesh_workspace_release(&workspace);
-    expect(!workspace.nodes && !workspace.camera_samples.data && !workspace.face_tables[0].data && !workspace.corner_table.data,
-           "releasing the workspace releases every owned scratch buffer");
+    expect(!workspace.nodes.data && !workspace.camera_samples.data && !workspace.face_tables[0].data && !workspace.corner_table.data,
+           "a released workspace drops its scratch pointers");
+}
+
+void parallel_departures_match_serial_projection() {
+    Scene scene = room(kStride);
+    for (int i = 0; i < 2200; ++i) {
+        const double x = i % 55 * 10 - 270, y = i / 55 * 8 - 160, z = 600 + (i % 7) * 80;
+        scene.add_face({Point{x,y,z}, Point{x+8,y,z}, Point{x,y+6,z}}, 10000 + i);
+    }
+    const int previous = static_cast<int>(scene.previous.size());
+    scene.current.resize(scene.current.size() - 128);
+    scene.matches.resize(scene.current.size());
+    static std::thread worker;
+    static std::barrier readers(2);
+    static int pairings, rematches;
+    pairings = rematches = 0;
+    GpuTemporalMeshWorkspace workspace{};
+    workspace.dispatch_camera = [](GpuTemporalCameraJob *job) {
+        expect(!worker.joinable(), "one bounded worker never receives overlapping jobs");
+        if (job->pairing) ++pairings;
+        worker = std::thread([job] {
+            if (job->rematches) readers.arrive_and_wait();
+            gpu_temporal_camera_job_run(job);
+        });
+        if (job->rematches) {
+            ++rematches;
+            expect(job->rematch_index->faces == job->curr, "the lookup index is built before both readers start");
+            readers.arrive_and_wait();
+            for (int i = 0; i < job->prev_n; ++i)
+                gpu_temporal_camera_rematch_in(job->rematch_index, job->curr, job->curr_n, job->forward, &job->prev[i]);
+        }
+    };
+    workspace.join_camera = [] {
+        expect(worker.joinable(), "only submitted work is joined");
+        if (worker.joinable()) worker.join();
+    };
+    std::vector<GpuTemporalTriangle> from(scene.faces()), start(previous), end(previous);
+    std::vector<int> gone(previous);
+    auto prepare = [&](GpuTemporalMeshWorkspace *scratch, GpuTemporalCamera &camera) {
+        GpuTemporalMeshStats stats{};
+        gpu_temporal_mesh_prepare_scene(scene.previous.data(),previous,scene.current.data(),scene.faces(),
+            scene.matches.data(),from.data(),&stats,start.data(),end.data(),gone.data(),&camera,scratch,nullptr);
+        return stats;
+    };
+    GpuTemporalCamera original{}, threaded{};
+    const auto serial = prepare(nullptr, original);
+    const auto expected = gone;
+    expect(std::any_of(expected.begin(), expected.end(), [](int value) { return value > 0; }),
+           "the reference includes at least one departed face");
+    std::fill(gone.begin(), gone.end(), -1);
+    const auto source = start, destination = end, current = from;
+    std::fill(from.begin(), from.end(), GpuTemporalTriangle{});
+    std::fill(start.begin(), start.end(), GpuTemporalTriangle{});
+    std::fill(end.begin(), end.end(), GpuTemporalTriangle{});
+    const auto parallel = prepare(&workspace, threaded);
+    expect(pairings == 1 && rematches == 1 && !worker.joinable() && serial.departed_faces > 0 && gone == expected &&
+               !std::memcmp(&serial, &parallel, sizeof serial), "parallel jobs preserve all face decisions and statistics");
+    expect(!std::memcmp(original.m, threaded.m, sizeof original.m) && original.scale == threaded.scale &&
+               !std::memcmp(original.shift, threaded.shift, sizeof original.shift) &&
+               original.samples == threaded.samples && original.inliers == threaded.inliers &&
+               original.stationary == threaded.stationary && original.pose_exact == threaded.pose_exact &&
+               original.pose_seed == threaded.pose_seed, "both paths fit exactly the same camera");
+    auto equal = [](const GpuTemporalTriangle &a, const GpuTemporalTriangle &b) {
+        return !std::memcmp(a.x, b.x, sizeof a.x) && !std::memcmp(a.y, b.y, sizeof a.y) &&
+               !std::memcmp(a.w, b.w, sizeof a.w) && !std::memcmp(a.q, b.q, sizeof a.q) &&
+               !std::memcmp(a.depth, b.depth, sizeof a.depth) && !std::memcmp(a.model, b.model, sizeof a.model) &&
+               a.material == b.material && a.world == b.world && a.sprite_height == b.sprite_height &&
+               a.modelled == b.modelled && a.sprite == b.sprite && a.near_shared == b.near_shared &&
+               a.model_material == b.model_material && a.world_anchor == b.world_anchor && a.model_shape == b.model_shape &&
+               a.effect_cell == b.effect_cell && a.effect_next == b.effect_next;
+    };
+    expect(std::equal(from.begin(), from.end(), current.begin(), equal) &&
+               std::equal(start.begin(), start.end(), source.begin(), equal) &&
+               std::equal(end.begin(), end.end(), destination.begin(), equal),
+           "all projected vertices, including both depths of departed triangles, match the serial result");
+    gpu_temporal_mesh_workspace_release(&workspace);
 }
 
 void departed_faces_meet_their_neighbours() {
@@ -1808,6 +1956,22 @@ void the_sort_answers_as_a_stable_comparison() {
     expect(sorted, "the sort orders by the first key, then the second, then the place on entry, whatever the keys' widths");
 }
 
+struct WeldNodes : GpuTemporalMeshNodes {
+    GpuTemporalBuffer buffer{};
+
+    explicit WeldNodes(int count) {
+        if (!gpu_temporal_mesh_reserve_nodes(&buffer, this, count)) throw std::bad_alloc();
+        std::memset(dx, 0, clear_bytes);
+        for (int corner = 0; corner < count; ++corner) {
+            parent[corner] = corner;
+            size[corner] = 1;
+        }
+    }
+    WeldNodes(const WeldNodes&) = delete;
+    WeldNodes& operator=(const WeldNodes&) = delete;
+    ~WeldNodes() { std::free(buffer.data); }
+};
+
 void point_groups_match_the_sorted_weld() {
     std::mt19937 random(21);
     GpuTemporalBuffer storage{};
@@ -1818,7 +1982,7 @@ void point_groups_match_the_sorted_weld() {
         const int corners = 3 * triangles;
         std::vector<uint64_t> position(corners), depth(corners);
         std::vector<int> trusted(triangles), order, spare(corners);
-        std::vector<GpuTemporalMeshNode> original(corners);
+        WeldNodes expected(corners), actual(corners), partial(corners);
         for (int triangle = 0; triangle < triangles; ++triangle) trusted[triangle] = random() % 4;
         for (int corner = 0; corner < corners; ++corner) {
             const float x = static_cast<float>(random() % 16);
@@ -1826,34 +1990,31 @@ void point_groups_match_the_sorted_weld() {
             const float z = static_cast<float>(1 + random() % 3);
             position[corner] = gpu_temporal_mesh_pair_key(x, y);
             depth[corner] = gpu_temporal_mesh_float_key(z);
-            original[corner].parent = corner;
-            original[corner].size = 1;
-            original[corner].depth = z;
+            expected.depth[corner] = actual.depth[corner] = partial.depth[corner] = z;
             if (random() % 5) order.push_back(corner);
         }
         std::shuffle(order.begin(), order.end(), random);
-        auto expected = original, actual = original, partial = original;
         auto expected_order = order, partial_order = order;
         const int count = static_cast<int>(order.size());
-        gpu_temporal_mesh_weld_sorted_points(expected.data(), position.data(), depth.data(), expected_order.data(),
+        gpu_temporal_mesh_weld_sorted_points(&expected, position.data(), depth.data(), expected_order.data(),
                                              spare.data(), trusted.data(), count);
-        if (gpu_temporal_mesh_weld_points(actual.data(), position.data(), depth.data(), order.data(), trusted.data(),
+        if (gpu_temporal_mesh_weld_points(&actual, position.data(), depth.data(), order.data(), trusted.data(),
                                           count, &storage))
             ++fast_trials;
         else
-            gpu_temporal_mesh_weld_sorted_points(actual.data(), position.data(), depth.data(), order.data(), spare.data(),
+            gpu_temporal_mesh_weld_sorted_points(&actual, position.data(), depth.data(), order.data(), spare.data(),
                                                  trusted.data(), count);
-        (void)gpu_temporal_mesh_weld_points(partial.data(), position.data(), depth.data(), partial_order.data(),
+        (void)gpu_temporal_mesh_weld_points(&partial, position.data(), depth.data(), partial_order.data(),
                                            trusted.data(), count / 2, &storage);
-        gpu_temporal_mesh_weld_sorted_points(partial.data(), position.data(), depth.data(), partial_order.data(),
+        gpu_temporal_mesh_weld_sorted_points(&partial, position.data(), depth.data(), partial_order.data(),
                                              spare.data(), trusted.data(), count);
         for (int corner = 0; corner < corners; ++corner) {
-            const int expected_root = gpu_temporal_mesh_root(expected.data(), corner);
-            const int actual_root = gpu_temporal_mesh_root(actual.data(), corner);
-            const int partial_root = gpu_temporal_mesh_root(partial.data(), corner);
+            const int expected_root = gpu_temporal_mesh_root(&expected, corner);
+            const int actual_root = gpu_temporal_mesh_root(&actual, corner);
+            const int partial_root = gpu_temporal_mesh_root(&partial, corner);
             equivalent = equivalent && expected_root == actual_root && expected_root == partial_root &&
-                expected[expected_root].size == actual[actual_root].size &&
-                expected[expected_root].size == partial[partial_root].size;
+                expected.size[expected_root] == actual.size[actual_root] &&
+                expected.size[expected_root] == partial.size[partial_root];
         }
     }
     free(storage.data);
@@ -1863,30 +2024,28 @@ void point_groups_match_the_sorted_weld() {
 
 void largest_mesh_keeps_the_last_corner_and_full_group_size() {
     constexpr int count = GPU_TEMPORAL_MAX_TRIANGLES * 3;
-    std::vector<GpuTemporalMeshNode> nodes(count);
+    WeldNodes nodes(count);
     std::vector<uint64_t> position(count, 1), depth(count, UINT32_MAX);
     std::vector<int> order(count), trusted(GPU_TEMPORAL_MAX_TRIANGLES);
     for (int corner = 0; corner < count; ++corner) {
-        nodes[corner].parent = corner;
-        nodes[corner].size = 1;
         order[corner] = count - 1 - corner;
     }
     GpuTemporalBuffer storage{};
-    expect(gpu_temporal_mesh_weld_points(nodes.data(), position.data(), depth.data(), order.data(), trusted.data(),
-                                         count, &storage) && nodes[gpu_temporal_mesh_root(nodes.data(), 0)].size == count,
+    expect(gpu_temporal_mesh_weld_points(&nodes, position.data(), depth.data(), order.data(), trusted.data(),
+                                         count, &storage) && nodes.size[gpu_temporal_mesh_root(&nodes, 0)] == count,
            "the highest one-based corner index and a full group both fit");
     for (int corner = 0; corner < 2; ++corner) {
-        nodes[corner].parent = order[corner] = corner;
-        nodes[corner].size = 1;
+        nodes.parent[corner] = order[corner] = corner;
+        nodes.size[corner] = 1;
     }
     depth[0] = 42;
     depth[1] = (UINT64_C(1) << 32) | 42;
     int spare[2];
-    expect(!gpu_temporal_mesh_weld_points(nodes.data(), position.data(), depth.data(), order.data(), trusted.data(),
+    expect(!gpu_temporal_mesh_weld_points(&nodes, position.data(), depth.data(), order.data(), trusted.data(),
                                           2, &storage),
            "a wider depth key must fall back to sorting without truncation");
-    gpu_temporal_mesh_weld_sorted_points(nodes.data(), position.data(), depth.data(), order.data(), spare, trusted.data(), 2);
-    expect(nodes[0].parent != nodes[1].parent, "wide keys with identical low bits stay distinct");
+    gpu_temporal_mesh_weld_sorted_points(&nodes, position.data(), depth.data(), order.data(), spare, trusted.data(), 2);
+    expect(nodes.parent[0] != nodes.parent[1], "wide keys with identical low bits stay distinct");
     free(storage.data);
 }
 
@@ -1905,30 +2064,27 @@ void point_probe_exhaustion_keeps_partial_welds() {
     expect(filled == count, "the collision fixture must fill its entire table input");
     if (filled != count) return;
     std::vector<int> trusted((count + 2) / 3), order(count), spare(count);
-    std::vector<GpuTemporalMeshNode> nodes(count);
+    WeldNodes nodes(count), expected(count);
     for (int corner = 0; corner < count; ++corner) {
         order[corner] = corner;
-        nodes[corner].parent = corner;
-        nodes[corner].size = 1;
-        nodes[corner].depth = 42.0f;
+        nodes.depth[corner] = expected.depth[corner] = 42.0f;
     }
-    auto expected = nodes;
     auto reference_order = order;
     GpuTemporalBuffer storage{};
-    expect(!gpu_temporal_mesh_weld_points(nodes.data(), position.data(), depth.data(), order.data(), trusted.data(),
+    expect(!gpu_temporal_mesh_weld_points(&nodes, position.data(), depth.data(), order.data(), trusted.data(),
                                          count, &storage),
            "the colliding keys must exhaust the actual production probe limit");
-    expect(gpu_temporal_mesh_root(nodes.data(), 0) == gpu_temporal_mesh_root(nodes.data(), 1),
+    expect(gpu_temporal_mesh_root(&nodes, 0) == gpu_temporal_mesh_root(&nodes, 1),
            "a real point union must precede probe exhaustion");
-    gpu_temporal_mesh_weld_sorted_points(nodes.data(), position.data(), depth.data(), order.data(), spare.data(),
+    gpu_temporal_mesh_weld_sorted_points(&nodes, position.data(), depth.data(), order.data(), spare.data(),
                                          trusted.data(), count);
-    gpu_temporal_mesh_weld_sorted_points(expected.data(), position.data(), depth.data(), reference_order.data(), spare.data(),
+    gpu_temporal_mesh_weld_sorted_points(&expected, position.data(), depth.data(), reference_order.data(), spare.data(),
                                          trusted.data(), count);
     bool same = true;
     for (int corner = 0; corner < count; ++corner) {
-        const int actual_root = gpu_temporal_mesh_root(nodes.data(), corner);
-        const int expected_root = gpu_temporal_mesh_root(expected.data(), corner);
-        same = same && actual_root == expected_root && nodes[actual_root].size == expected[expected_root].size;
+        const int actual_root = gpu_temporal_mesh_root(&nodes, corner);
+        const int expected_root = gpu_temporal_mesh_root(&expected, corner);
+        same = same && actual_root == expected_root && nodes.size[actual_root] == expected.size[expected_root];
     }
     free(storage.data);
     expect(same, "the sorted fallback after actual probe exhaustion preserves every point group");
@@ -1956,6 +2112,8 @@ int main() {
     near_faces_carry_shared_corners();
     fast_turn_keeps_lines_straight();
     departed_faces_meet_their_neighbours();
+    parallel_departures_match_serial_projection();
+    a_smaller_scene_only_clears_active_node_fields();
     scratch_reuse_keeps_each_scenes_geometry();
     departed_face_keeps_a_corner_without_depth();
     whip_turn_past_the_screen_edge();

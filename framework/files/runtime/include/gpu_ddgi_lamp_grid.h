@@ -95,6 +95,7 @@ static inline int psx_ddgi_pack_lamp_grid(float *packed, int capacity, const Ddg
         }
     }
     packed[0] = (float)width;
+    packed[3] = (float)entries;
     for (int axis = 0; axis < 3; ++axis) {
         packed[4 + axis] = (float)origin[axis];
         packed[8 + axis] = (float)span[axis];
@@ -102,6 +103,20 @@ static inline int psx_ddgi_pack_lamp_grid(float *packed, int capacity, const Ddg
     packed[11] = (float)lists;
     if (entries & 1) packed[lists * 4 + entries * 2] = packed[lists * 4 + entries * 2 + 1] = 0.0f;
     return lists + (entries + 1) / 2;
+}
+
+/* After packing the emitters, use spare texels for each cell's weight operands in traversal order. */
+static inline int psx_ddgi_append_lamp_weights(float *packed, int used, int capacity) {
+    if (!packed || used < DDGI_LAMP_GRID_META || used > capacity || packed[0] == 0.0f) return used;
+    const int entries = (int)packed[3], lists = (int)packed[11];
+    if (entries <= 0 || entries > (capacity - used) / 2 || packed[7] != 0.0f) return used;
+    for (int i = 0; i < entries; ++i) {
+        const int lamp = (int)packed[4 * lists + 2 * i];
+        const int source = DDGI_LAMP_GRID_META + lamp * DDGI_LAMP_GRID_STRIDE;
+        memcpy(packed + 4 * (used + 2 * i), packed + 4 * source, 8 * sizeof(*packed));
+    }
+    packed[7] = (float)used;
+    return used + 2 * entries;
 }
 
 #endif
