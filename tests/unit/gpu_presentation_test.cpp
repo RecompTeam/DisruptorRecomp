@@ -254,12 +254,31 @@ void test_high_rate_immediate_window() {
            "the swap window ends at the next source interval");
     PsxLivePresentation plan{};
     const auto first = psx_live_presentation_sample(&plan, 1, source, period, 1);
-    expect(first == 0.25f && psx_live_presentation_fit(&plan, first, window, period, slack) == 1.0f / 3.0f,
+    expect(first == 0.25f && psx_live_presentation_fit(&plan, first, window, period, slack, 0) == 1.0f / 3.0f,
            "two remaining intermediate slots divide motion in thirds");
     const auto second = psx_live_presentation_sample(&plan, 1, source, period, 1);
-    expect(psx_live_presentation_fit(&plan, second, 1000, period, slack) == 2.0f / 3.0f &&
+    expect(psx_live_presentation_fit(&plan, second, 1000, period, slack, 1) == 2.0f / 3.0f &&
                psx_live_presentation_sample(&plan, 1, source, period, 1) == 1.0f,
            "the next sample keeps the established step and the final slot stays native");
+}
+
+void test_last_intermediate_after_a_shown_quarter() {
+    constexpr uint64_t source = 16667, period = 4167, slack = 520;
+    PsxLivePresentation plan{};
+    const auto quarter = psx_live_presentation_sample(&plan, 1, source, period, 1);
+    expect(quarter == 0.25f, "four slots begin with a quarter");
+    psx_live_presentation_shown(&plan, 1, quarter);
+    const auto half = psx_live_presentation_sample(&plan, 1, source, period, 1);
+    const int follow = psx_live_follow_draw(&plan, 1, 1);
+    expect(psx_live_presentation_fit(&plan, half, UINT64_MAX, period, slack, follow) == 0.5f &&
+               psx_live_presentation_fit(&plan, half, period + slack + 1, period, slack, follow) == 0.5f &&
+               psx_live_presentation_fit(&plan, half, period + slack, period, slack, 0) == 0.5f,
+           "keep the midpoint when another phase fits or the quarter was not shown");
+    const auto last = psx_live_presentation_fit(&plan, half, period + slack, period, slack, follow);
+    expect(last - quarter == 1.0f - last, "the last two steps after the quarter cover equal distances");
+    psx_live_presentation_shown(&plan, 1, last);
+    expect(psx_live_presentation_sample(&plan, 1, source, period, 1) == 1.0f,
+           "a shortened pair goes straight to the native endpoint");
 }
 
 void test_late_endpoint_preserves_the_next_slot() {
@@ -532,6 +551,7 @@ int main() {
     test_live_display_preserves_endpoints_when_the_source_rate_changes();
     test_live_display_clock_keeps_slots_and_never_catches_up();
     test_high_rate_immediate_window();
+    test_last_intermediate_after_a_shown_quarter();
     test_live_pair_preparation_and_ordered_draws();
     test_late_endpoint_preserves_the_next_slot();
     test_live_display_prepares_and_retries_inside_the_same_slot();

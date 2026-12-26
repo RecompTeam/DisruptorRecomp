@@ -232,10 +232,16 @@ static inline uint64_t psx_live_presentation_grace(uint64_t window, uint64_t per
     return window - period < period / 2u ? window - period : period / 2u;
 }
 
-/* Once a pair starts, keep its phases evenly spaced even if later slots are lost. */
+/* Fit the remaining motion before preparing the vertices for this slot. */
 static inline float psx_live_presentation_fit(PsxLivePresentation *plan, float alpha, uint64_t window,
-                                               uint64_t period, uint64_t slack) {
-    if (alpha >= 1.0f || plan->extra != 1 || window == UINT64_MAX || window <= slack || !period) return alpha;
+                                               uint64_t period, uint64_t slack, int follow) {
+    if (alpha >= 1.0f || window == UINT64_MAX || window <= slack || !period) return alpha;
+    if (follow && plan->slots == 4 && alpha == 0.5f && window - slack <= period) {
+        /* After a displayed quarter, split the remaining 3/4 evenly with the native endpoint. */
+        plan->slots = 3;
+        return 0.625f;
+    }
+    if (plan->extra != 1) return alpha;
     const uint64_t slots = 2u + (window - slack - 1u) / period;
     if (slots >= plan->slots) return alpha;
     plan->slots = (unsigned)slots;

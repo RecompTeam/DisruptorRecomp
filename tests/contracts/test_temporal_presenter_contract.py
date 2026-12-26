@@ -734,13 +734,14 @@ require(
 require(
     presented.index("pending.deadline = 0;")
     < presented.index("TemporalBatch batch={0};")
+    < presented.index("psx_live_follow_draw(&plan, capture, s_interp_first_optional)")
+    < presented.index("psx_live_presentation_fit(&plan, alpha, window, period, slack, follow)")
     < presented.index("retry_deadline == deadline && pending.capture == capture")
     < presented.index("pending.generation == s_temp_generation && pending.scene == s_temp_published")
     < presented.index("pending.slots == plan.slots;")
     < presented.index("same_retry && pending.batch.alpha == (float)a")
     < presented.index("batch = pending.batch;")
     < presented.index("temporal_prepare_batch(&s_temp_curr,")
-    < presented.index("psx_live_follow_draw(&plan, capture, s_interp_first_optional)")
     < presented.index("!interp_copy_available(&s_interp_picture[s_interp_cur])")
     < presented.index("!follow && !interp_draw_available(&plan, capture, window)")
     < presented.index("psx_live_presentation_retry(SDL_GetPerformanceCounter(),")
@@ -773,7 +774,6 @@ require(
     and "const uint64_t window = psx_live_presentation_window(" in presented
     and "swap_target + psx_live_presentation_grace(window, period, slack)" in presented
     and "window > slack" in presented
-    and "psx_live_presentation_fit(&plan, alpha, window, period, slack)" in presented
     and "s_present_clock.known && s_present_clock.interval > 0" in presented
     and "const uint64_t prepare_deadline = scheduled && expires > cost ?" in presented
     and "window != UINT64_MAX && expires - cost > swap_target ? swap_target : expires - cost" in presented

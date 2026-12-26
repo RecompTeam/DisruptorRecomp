@@ -1,5 +1,5 @@
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 5665d9760569b1b0d565f2f1635865c6acd31e4c..1dd42828803ab906c943863b8c5b938cbbd85753 100644
+index 5665d9760569b1b0d565f2f1635865c6acd31e4c..31a6a6a07e84c8699bbabe86c93e60084d5fc53c 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -2,12 +2,9 @@
@@ -15864,7 +15864,8 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..1dd42828803ab906c943863b8c5b938c
 +                             !dump_pending && !shown_snapshot_pending(0);
 +            PsxLivePresentation plan = s_interp_schedule;
 +            const float alpha = psx_live_presentation_sample(&plan, capture, s_interp_duration, period, room);
-+            a = psx_live_presentation_fit(&plan, alpha, window, period, slack);
++            const int follow = window != UINT64_MAX && psx_live_follow_draw(&plan, capture, s_interp_first_optional);
++            a = psx_live_presentation_fit(&plan, alpha, window, period, slack, follow);
 +            const int same_retry = retry_deadline && retry_deadline == deadline && pending.capture == capture &&
 +                                   pending.generation == s_temp_generation && pending.scene == s_temp_published &&
 +                                   pending.slots == plan.slots;
@@ -15879,7 +15880,6 @@ index 5665d9760569b1b0d565f2f1635865c6acd31e4c..1dd42828803ab906c943863b8c5b938c
 +                    temporal_prepare_batch(&s_temp_curr,(float)a,batch.first_world,batch.last_world,&batch,&plan);
 +                }
 +            }
-+            const int follow = window != UINT64_MAX && psx_live_follow_draw(&plan, capture, s_interp_first_optional);
 +            if (a < 1.0 && ((rt_running() && rt_frames_ahead()) || !interp_copy_available(&s_interp_picture[s_interp_cur]) ||
 +                            (!follow && !interp_draw_available(&plan, capture, window)))) {
 +                const uint64_t poll = freq / (batch.prepared ? 8000u : 2000u) + 1u;
