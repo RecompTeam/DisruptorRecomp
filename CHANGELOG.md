@@ -2,6 +2,21 @@
 
 What changed in each release. The launcher shows the section of its own version on its home page.
 
+## v0.25.0
+
+### Optimizations Optimizations Optimizations
+
+- Reduced GPU work when drawing the crosshair, lighting and shadows
+- The game can now reuse the paused scene while you change settings
+
+### Fixes
+
+- In Prison, choosing a psionic power or picking up your first weapon no longer jolts the camera
+- The psionic power icon no longer lights up the room in 4:3
+- Fixed a gap beside the starting grille and a piece of floor sticking through a wall in The Gauntlet
+- Fixed mouse clicks landing on the wrong option after a window resize
+- Moving the mouse between main menu items now plays the menu sound
+
 ## v0.24.0
 
 Disruptor Recompiled is now in Beta. There are no gameplay changes in this release

@@ -80,7 +80,13 @@ python tools/package_release.py --version v0.3.1 --build build --zstd-license <z
   written, else that section. The folder is kept out of git. The packager
   adds the Install section below it. A release page gives its headings no
   ids, so a link to one of them gets an explicit anchor from the packager.
-- Put the `Download` table directly below the banner. Link each file to the
+- For illustrated notes, use the Download banner in place of `## Download`
+  and put the Install banner alone on the last line. Keep each anchor and
+  image together on one line, as in
+  `<a id="download"></a><img src="…" alt="Download" width="100%">`.
+  Use a GitHub attachment URL for each image. The packager adds both
+  platforms' instructions below the Install banner.
+- Put the `Download` table directly below its heading or banner. Link each file to the
   current release tag, in this order: Windows installer, Windows portable ZIP,
   Linux AppImage, then `DisruptorRecomp-linux-x64.tar.gz`. Label the last row
   **Linux x64, portable archive** so players can see both Linux options at the top.

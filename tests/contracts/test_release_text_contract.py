@@ -194,6 +194,35 @@ with tempfile.TemporaryDirectory() as folder:
         and package_release.download_badges(rendered, version, digests, root) == rendered,
         "release badges must preserve the scores, fallback and download links across retries",
     )
+    image = "https://github.com/user-attachments/assets/12345678-1234-1234-1234-123456789abc"
+    download = f'<a id="download"></a><img src="{image}" alt="Download" width="100%">'
+    install = f'<a id="install"></a><img src="{image}" alt="Install" width="100%">'
+    illustrated = table.replace("## Download", download) + "\n### Fixes\n\n- One\n\n" + install + "\n"
+    combined = package_release.with_install(
+        package_release.release_body(illustrated), package_release.PLATFORMS["linux"]
+    )
+    page = package_release.download_badges(combined, version, digests, root)
+    require(
+        page.startswith(rendered.replace("## Download", download))
+        and page.count(install) == 1
+        and "## Install" not in page
+        and all(page.count(platform.install) == 1 for platform in package_release.PLATFORMS.values())
+        and package_release.download_badges(page, version, digests, root) == page,
+        "both release banners survive adding the install steps and refreshing reports",
+    )
+    require(
+        refused(lambda: package_release.release_body(illustrated + "More notes\n"))
+        and refused(lambda: package_release.release_body(illustrated + install + "\n"))
+        and refused(lambda: package_release.download_badges(download + "\nBroken\n", version, digests, root)),
+        "misplaced banners must not silently duplicate the download or install sections",
+    )
+    example = f"~~~markdown\n{download}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n{install}\n~~~\n\n"
+    with_example = package_release.release_body(example + illustrated)
+    with_example = package_release.with_install(with_example, package_release.PLATFORMS["linux"])
+    require(
+        package_release.download_badges(with_example, version, digests, root) == example + page,
+        "literal banner examples survive without replacing the actual download table or Install section",
+    )
     digests[files[1]] = "a" * 64
     refreshed = package_release.download_badges(rendered, version, digests, root)
     require("0/60" not in refreshed and "a" * 64 in refreshed, "a rebuilt ZIP cannot inherit the prior score")

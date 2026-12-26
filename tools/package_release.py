@@ -133,6 +133,20 @@ def heading_slug(heading: str) -> str:
     return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
 
 
+def outside_fences(text: str) -> str:
+    """Mask fenced examples without changing the offsets of release sections."""
+    fence = ""
+    lines = []
+    for line in text.split("\n"):
+        mark = FENCE.match(line)
+        lines.append(" " * len(line) if fence or mark else line)
+        if mark and not fence:
+            fence = mark[1]
+        elif mark and mark[1].startswith(fence) and not line[mark.end() :].strip():
+            fence = ""
+    return "\n".join(lines)
+
+
 def with_anchors(text: str) -> str:
     """`text` whose links to its own headings work on a release page, which gives headings no ids: each linked
     heading gets an `<a id>` on the line before it, which GitHub prefixes with `user-content-`, and the links name
@@ -140,24 +154,18 @@ def with_anchors(text: str) -> str:
     left alone, `#install` is the section the packager adds, and a link it cannot tie to a heading stops the
     release."""
     lines = text.split("\n")
-    prose, fence = [], ""
-    for line in lines:
-        mark = FENCE.match(line)
-        prose.append(not fence and not mark)
-        if mark and (not fence or mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence)):
-            fence = "" if fence else mark.group(1)
-    shown = [line for line, words in zip(lines, prose, strict=True) if words]
+    shown = outside_fences(text).split("\n")
     if any(REFERENCE_LINK.match(line) for line in shown):
         raise SystemExit("The release text links to a heading by reference: write it as [text](#heading)")
     wanted = {slug for line in shown for slug in HEADING_LINK.findall(line)}
     anchored = {INSTALL_ANCHOR} | {match.group(1) for line in shown if (match := ANCHOR.match(line))}
     out = []
-    for line, words in zip(lines, prose, strict=True):
-        heading = HEADING.match(line) if words else None
+    for line, words in zip(lines, shown, strict=True):
+        heading = HEADING.match(words)
         if heading and (slug := heading_slug(heading.group(1))) in wanted - anchored:
             out.append(f'<a id="{slug}"></a>')
             anchored.add(slug)
-        out.append(HEADING_LINK.sub(r"](#user-content-\1", line) if words else line)
+        out.append(HEADING_LINK.sub(r"](#user-content-\1", line) if words == line else line)
     if missing := sorted(wanted - anchored):
         raise SystemExit(f"The release text links to headings it does not have: {', '.join(missing)}")
     return "\n".join(out)
@@ -172,7 +180,7 @@ def release_text(version: str, root: Path = ROOT) -> str:
     text = page.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
     if not text:
         raise SystemExit(f"{page.name} is empty: write the release's text or remove the file")
-    if re.search(r"^ {0,3}#{1,2}[ \t]+Install(?:[ \t]+#*)?[ \t]*$", text, re.MULTILINE | re.IGNORECASE):
+    if re.search(r"^ {0,3}#{1,2}[ \t]+Install(?:[ \t]+#*)?[ \t]*$", outside_fences(text), re.MULTILINE | re.IGNORECASE):
         raise SystemExit(f"{page.name} has an Install heading of its own: the packager writes that section")
     return with_anchors(text) + "\n"
 
@@ -184,7 +192,10 @@ def published_names(channel: str, players: list[str], packed: tuple[str, ...], s
     return {*players, f"releases.{channel}.json", *packed, *signed}
 
 
-INSTALL = f'<a id="{INSTALL_ANCHOR}"></a>\n## Install\n\nYour own Disruptor (USA, SLUS-00224) disc image is needed\n'
+ATTACHMENT = r"https://github\.com/user-attachments/assets/[0-9a-f-]{36}"
+DOWNLOAD_BANNER = rf'<a id="download"></a><img src="{ATTACHMENT}" alt="Download" width="100%">'
+INSTALL_BANNER = rf'<a id="{INSTALL_ANCHOR}"></a><img src="{ATTACHMENT}" alt="Install" width="100%">'
+INSTALL = f'<a id="{INSTALL_ANCHOR}"></a>\n## Install\n'
 
 
 def valid_score(value: object) -> bool:
@@ -198,15 +209,16 @@ def download_badges(
     body: str, version: str, digests: dict[str, str], root: Path = ROOT, *, scores: dict[str, str] | None = None
 ) -> str:
     """Add hash-specific reports to the handwritten Download table."""
+    prose = outside_fences(body)
     table = re.search(
-        r"^ {0,3}##[ \t]+Download[ \t]*\n+(?:### Windows[^\n]*\n+)?((?:\|[^\n]*\|\n?)+)"
+        rf"^ {{0,3}}(?:##[ \t]+Download|{DOWNLOAD_BANNER})[ \t]*\n+(?:### Windows[^\n]*\n+)?((?:\|[^\n]*\|\n?)+)"
         r"(?:\n+### Linux[^\n]*\n+((?:\|[^\n]*\|\n?)+))?",
-        body,
+        prose,
         re.MULTILINE,
     )
     names = [name for platform in PLATFORMS.values() for name in platform.player_files]
     if not table and set(names) <= digests.keys():
-        if re.search(r"^ {0,3}##[ \t]+Download\b", body, re.MULTILINE | re.IGNORECASE):
+        if re.search(r'^ {0,3}(?:##[ \t]+Download\b|<a id="download"></a><img )', prose, re.MULTILINE | re.IGNORECASE):
             raise SystemExit("Expected a Download table for the four release files")
         labels = ("Installer", "Portable ZIP", "AppImage", "Portable tar.gz")
         rows = [
@@ -234,7 +246,7 @@ def download_badges(
         rows.extend(lines[2:])
     if len(rows) != len(names):
         raise SystemExit("Expected four rows in the release Download table")
-    result = ["## Download"]
+    result = [table[0].split("\n", 1)[0].strip()]
     headings = {
         PLATFORMS["windows"].player_files[0]: "### Windows 10 or 11 x64",
         PLATFORMS["linux"].player_files[0]: "### Linux x64 (glibc 2.35 or newer)",
@@ -270,17 +282,24 @@ def download_badges(
 
 def release_body(text: str) -> str:
     """What Windows publishes: the release's text, then how to install it on Windows."""
-    return text + "\n" + INSTALL + "\n" + PLATFORMS["windows"].install
+    prose = outside_fences(text)
+    count = sum(line.startswith(f'<a id="{INSTALL_ANCHOR}"></a><img ') for line in prose.splitlines())
+    if not count:
+        text += "\n" + INSTALL
+    elif count != 1 or not re.fullmatch(INSTALL_BANNER, prose.rstrip("\n").rsplit("\n", 1)[-1]):
+        raise SystemExit("Use a single Install banner on the last line of the release notes")
+    return text + "\nYour own Disruptor (USA, SLUS-00224) disc image is needed\n\n" + PLATFORMS["windows"].install
 
 
 def with_install(body: str, platform: Platform) -> str:
     """`body` with `platform`'s install lines at the end of its Install section, the last one, and only once."""
-    heading = "\n## Install\n"
-    if heading not in body:
+    prose = outside_fences(body)
+    heading = re.search(rf"\n(?:## Install|{INSTALL_BANNER})\n", prose)
+    if not heading:
         raise SystemExit(f"The release text has no Install section for the {platform.name} lines")
-    if any(line.startswith("## ") for line in body[body.index(heading) + len(heading) :].splitlines()):
+    if any(line.startswith("## ") for line in prose[heading.end() :].splitlines()):
         raise SystemExit(f"The release text has a section after Install, where the {platform.name} lines would land")
-    return body if platform.install in body else body.rstrip("\n") + "\n\n" + platform.install
+    return body if platform.install in prose[heading.end() :] else body.rstrip("\n") + "\n\n" + platform.install
 
 
 def finish_install(body: str, platform: Platform, *, draft: bool = True) -> str:
