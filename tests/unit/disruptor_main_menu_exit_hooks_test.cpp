@@ -25,7 +25,7 @@ int g_ls_replay_active = 0;
 namespace {
 
 using namespace disruptor::main_menu_exit;
-int g_returns = 0;
+int g_returns = 0, g_moves = 0;
 
 int g_failures = 0;
 
@@ -169,8 +169,15 @@ int psx_netplay_active(void) { return g_netplay; }
 const char *disruptor_language_disc_name(void) { return g_language; }
 extern "C" void disruptor_options_hint_open(void) { ++g_options_opens; }
 
-bool disruptor::capsule::title_back_sound(bool requested) { return requested; }
+static disruptor::capsule::HostFrame recorded, playback;
+const disruptor::capsule::HostFrame *disruptor::capsule::played_host() { return playback.recorded ? &playback : nullptr; }
+disruptor::capsule::HostFrame *disruptor::capsule::recording_host() { return &recorded; }
 uint32_t psx_mod_call_guest(CPUState *, uint32_t function, uint32_t resume, uint32_t cue, uint32_t, uint32_t, uint32_t) {
+    if (cue == 0u) {
+        expect(function == 0x80012A0Cu && resume == 0x8001C1E8u, "hover uses the title menu's Down sound");
+        ++g_moves;
+        return 0;
+    }
     expect(function == 0x80012A0Cu && resume == 0x8001C464u && cue == 1u, "the title menu has its own sound bank");
     ++g_returns;
     return 0;
@@ -300,6 +307,7 @@ void test_pointer(bool replaying) {
     expect(g_cursor == 0u && g_notes == 0, "a pointer seen first, not moved, leaves the cursor");
     chosen_with(0u, 0u);
     expect(g_cursor == 0u, "a pointer resting over an item leaves the cursor the keys put");
+    expect(g_moves == 0, "showing the pointer over an item is silent");
     g_pointer_y = (64.0 - 10.0) * 4.0;
     chosen_with(3u, 0u);
     expect(g_cursor == (replaying ? 3u : 0u), "ten pixels above NEW GAME's letters the pointer is on it");
@@ -309,8 +317,14 @@ void test_pointer(bool replaying) {
     chosen_with(0u, 0u);
     expect(g_cursor == (replaying ? 0u : 7u) && g_notes == (replaying ? 0 : 1),
            replaying ? "a replay leaves the cursor to its recording" : "moved onto CREDITS, two rows up, the cursor goes there, noted");
+    expect(g_moves == (replaying ? 0 : 2), "each new hover plays one move, and playback ignores the live mouse");
+    expect(recorded.title == (replaying ? disruptor::capsule::TitleSound::quiet : disruptor::capsule::TitleSound::move),
+           "a recorded title tick keeps the cue that actually played");
+    g_pointer_x += 2;
+    chosen_with(g_cursor, 0u);
     g_pointer_y = 30.0 * 4.0;
     chosen_with(0u, 0u);
+    expect(g_moves == (replaying ? 0 : 2), "moving along a row or off the menu is silent");
     expect(g_cursor == 0u && disruptor_main_menu_click() == -1, "off the items the cursor stays and a press asks for none");
     chosen_with(0u, kCross);
     expect(g_cursor == 0u, "so that press chooses nothing of the pointer's");
@@ -321,14 +335,28 @@ void test_pointer(bool replaying) {
         chosen_with(g_cursor, 0u);
     }
     expect(g_cursor == (replaying ? 1u : 2u), "half a pixel at a time the pointer still moves the cursor on to the next row");
+    expect(g_moves == (replaying ? 0 : 3), "a slow transition across rows sounds only once");
+    at_row(kOptions);
+    expect(chosen_with(g_cursor, kDown) == kDown && g_moves == (replaying ? 0 : 3),
+           "the game plays the only move sound when a direction and a hover coincide");
+    if (!replaying) {
+        at_row(3u);
+        chosen_with(3u, 0u);
+        at_row(kOptions);
+        const int opens = g_options_opens;
+        expect(chosen_with(3u, kCross) == 0u && g_options_opens == opens + 1 && g_moves == 3,
+               "Options supplies its own acceptance cue when a hover and Cross coincide");
+    }
     at_row(3u);
     chosen_with(0u, 0u);
     g_cursor = 0u;
     const int asked = disruptor_main_menu_click();
+    const int before_click = g_moves;
     expect(asked == (replaying ? -1 : 3), "a press asks for the item under the pointer now");
     g_pointer_y = 30.0 * 4.0;
     chosen_with(0u, kCross);
     expect(g_cursor == (replaying ? 0u : 3u), "the press's item is chosen though the pointer left it and the button went up");
+    expect(g_moves == before_click, "a click does not add a hover sound to the game's selection");
     chosen_with(0u, 0u);
     expect(g_cursor == 0u, "and only once");
     at_row(3u);
@@ -347,6 +375,20 @@ void test_pointer(bool replaying) {
            "once the game opens another screen the pointer is the main menu's no more");
     g_screen = 0u;
     g_pointer = false;
+    if (replaying) {
+        const int before = g_returns;
+        playback.recorded = true;
+        playback.title = disruptor::capsule::TitleSound::move;
+        disruptor::menu::back_sound.store(disruptor::menu::ReturnTo::title);
+        chosen_with(1u, 0u);
+        expect(recorded.title == playback.title && g_moves == 1 && g_returns == before, "the recorded move wins over a live return");
+        playback.title = disruptor::capsule::TitleSound::quiet;
+        disruptor::menu::back_sound.store(disruptor::menu::ReturnTo::title);
+        chosen_with(1u, 0u);
+        expect(recorded.title == playback.title && g_moves == 1 && g_returns == before && g_notes == 0,
+               "a quiet recorded tick suppresses a live return");
+        playback.recorded = false;
+    }
 }
 
 void test_menu(bool replaying) {

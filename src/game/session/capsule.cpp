@@ -161,7 +161,7 @@ std::string encode(const std::vector<Frame> &frames, uint64_t first_cycle) {
         }
         if (host) {
             put(out, static_cast<unsigned>(frame.host.god_mode) | (frame.host.hidden << 1) |
-                     (frame.host.title_back << 2) | (frame.host.options << 3) | (frame.host.terminal << 4) |
+                     static_cast<unsigned>(frame.host.title) | (frame.host.options << 3) | (frame.host.terminal << 4) |
                      (frame.host.keep_weapon << 5), 1);
             put(out, frame.host.pause ? pause_bits(*frame.host.pause) : 0, 1);
             put(out, slot_bits(frame.host.slots), 4);
@@ -222,7 +222,9 @@ bool decode(std::string_view bytes, std::vector<Frame> &frames, uint64_t &first_
             const auto pause = take(bytes, at + kAnalogFrameBytes + 1, 1);
             const auto slots = static_cast<uint32_t>(take(bytes, at + kAnalogFrameBytes + 2, 4));
             const bool terminal = (flags & 16u) != 0;
-            if (flags > 63 || (pause && !(pause & 3u)) || (pause >> 5) > 3 || (slots >> 20) || (slots & 15u) > 11u ||
+            constexpr unsigned title_mask = static_cast<unsigned>(TitleSound::back) | static_cast<unsigned>(TitleSound::move);
+            if (flags > 127 || (flags & title_mask) == title_mask ||
+                (pause && !(pause & 3u)) || (pause >> 5) > 3 || (slots >> 20) || (slots & 15u) > 11u ||
                 (terminal && (index + 1 != count || flags != 16u || pause || slots || frame.pad[0] != 0xffffu ||
                               frame.pad[1] != 0xffffu || frame.byte_at || frame.byte2_at || frame.list || frame.movement))) {
                 frames.clear();
@@ -232,7 +234,7 @@ bool decode(std::string_view bytes, std::vector<Frame> &frames, uint64_t &first_
             frame.host.recorded = true;
             frame.host.god_mode = (flags & 1u) != 0;
             frame.host.hidden = (flags & 2u) != 0;
-            frame.host.title_back = (flags & 4u) != 0;
+            frame.host.title = static_cast<TitleSound>(flags & title_mask);
             frame.host.options = (flags & 8u) != 0;
             frame.host.terminal = terminal;
             frame.host.keep_weapon = (flags & 32u) != 0;
@@ -723,11 +725,6 @@ Capsule g_capsule;
 std::atomic<uint32_t> g_live_slots{0}, g_played_slots{0};
 std::atomic<bool> g_live_options{false}, g_played_options{false};
 
-const disruptor::capsule::HostFrame *played_host() {
-    if (g_capsule.replay != Replay::kOn || !g_capsule.at) return nullptr;
-    return &g_capsule.replayed[g_capsule.at - 1].host;
-}
-
 /* A state goes through the framework's slot 0 with the slot folder turned to the capsule for that one save or load. */
 bool turn_states_to(const fs::path &folder) {
     Capsule &capsule = g_capsule;
@@ -1169,6 +1166,15 @@ void replay_frame() {
 
 }  /* namespace */
 
+const disruptor::capsule::HostFrame *disruptor::capsule::played_host() {
+    if (g_capsule.replay != Replay::kOn || !g_capsule.at) return nullptr;
+    return &g_capsule.replayed[g_capsule.at - 1].host;
+}
+
+disruptor::capsule::HostFrame *disruptor::capsule::recording_host() {
+    return g_capsule.recording == Recording::kOn ? &g_capsule.open.host : nullptr;
+}
+
 std::optional<disruptor::capsule::PauseTick> disruptor::capsule::replay_pause() {
     const HostFrame *frame = played_host();
     return frame ? frame->pause : std::nullopt;
@@ -1186,12 +1192,6 @@ bool disruptor::capsule::hide_pause(bool live) {
     const bool hidden = frame && frame->recorded ? frame->hidden : live;
     if (g_capsule.recording == Recording::kOn) g_capsule.open.host.hidden = hidden;
     return hidden;
-}
-
-bool disruptor::capsule::title_back_sound(bool requested) {
-    if (const HostFrame *frame = played_host()) requested = frame->title_back;
-    if (g_capsule.recording == Recording::kOn) g_capsule.open.host.title_back = requested;
-    return requested;
 }
 
 bool disruptor::capsule::keep_weapon_on_pickup(bool requested) {

@@ -15,6 +15,8 @@
 namespace disruptor::capsule {
 
 enum class MenuSound : uint8_t { quiet, move, accept, back };
+// Bit 2 is the existing DCAPSUL7 return sound. Earlier recordings leave bit 6 clear.
+enum class TitleSound : uint8_t { quiet = 0, back = 4, move = 64 };
 
 struct PauseTick {
     uint8_t cursor = 0;
@@ -30,7 +32,8 @@ struct SlotView {
 };
 
 struct HostFrame {
-    bool recorded = false, god_mode = false, hidden = false, title_back = false;
+    bool recorded = false, god_mode = false, hidden = false;
+    TitleSound title = TitleSound::quiet;
     std::optional<PauseTick> pause;
     SlotView slots;
     bool options = false, terminal = false, keep_weapon = false;
@@ -38,7 +41,15 @@ struct HostFrame {
 
 std::optional<PauseTick> replay_pause();
 MenuSound pause_sound(PauseTick tick);
-bool title_back_sound(bool requested);
+const HostFrame *played_host();
+HostFrame *recording_host();
+
+inline TitleSound title_sound(TitleSound requested) {
+    if (const HostFrame *frame = played_host()) requested = frame->title;
+    if (HostFrame *frame = recording_host()) frame->title = requested;
+    return requested;
+}
+
 bool keep_weapon_on_pickup(bool requested);
 bool hide_pause(bool live);
 void note_slots(SlotView view);

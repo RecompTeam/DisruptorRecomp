@@ -482,10 +482,12 @@ void test_a_replay_is_judged_by_the_frames_it_can_compare() {
 void test_host_choices_round_trip() {
     using namespace disruptor::capsule;
     std::vector<Frame> frames(2), replay;
-    frames[0].host = {true, true, true, false, PauseTick{2, false, true, true, MenuSound::back}, {11, 3, true, true, false, 1025}};
+    frames[0].host = {true, true, true, TitleSound::quiet, PauseTick{2, false, true, true, MenuSound::back},
+                      {11, 3, true, true, false, 1025}};
     frames[0].host.keep_weapon = true;
     frames[0].movement.forward = -500;
-    frames[1].host.recorded = frames[1].host.title_back = true;
+    frames[1].host.recorded = true;
+    frames[1].host.title = TitleSound::back;
     const auto bytes = encode(frames, 122);
     uint64_t first = 0;
     expect(bytes.substr(0, 8) == "DCAPSUL7" && decode(bytes, replay, first) && first == 122 &&
@@ -493,16 +495,26 @@ void test_host_choices_round_trip() {
            replay[0].host.hidden && replay[0].host.god_mode && replay[0].host.pause &&
            replay[0].host.pause->sound == MenuSound::back && replay[0].host.pause->cursor == 2 &&
            replay[0].host.slots.occupied == 1025 && replay[0].host.slots.selected == 11 && replay[0].host.slots.yes &&
-           replay[0].movement.forward == -500 && replay[1].host.title_back && !replay[1].host.pause &&
+           replay[0].movement.forward == -500 && replay[1].host.title == TitleSound::back && !replay[1].host.pause &&
            encode(replay, first) == bytes, "the menu, cue, slots, analog input and session mode share a tick");
     for (size_t field : {0u, 1u, 2u, 5u}) {
         std::string bad = bytes;
         bad[20 + 43 + field] = static_cast<char>(255);
         expect(!decode(bad, replay, first) && replay.empty() && first == 0, "an unknown host field or slot is refused");
     }
+    constexpr size_t second_flags = 20 + 49 + 43;
+    expect(bytes[second_flags] == 4, "the return sound keeps its original bit");
+    frames[1].host.title = TitleSound::move;
+    std::string hover = encode(frames, 122);
+    expect(hover.size() == bytes.size() && hover[second_flags] == 64 && decode(hover, replay, first) &&
+           replay[1].host.title == TitleSound::move, "a mouse hover records a move without resizing a capsule frame");
+    hover[second_flags] |= 4;
+    expect(!decode(hover, replay, first), "the title cannot play a move and a return in the same tick");
     frames[1].host.terminal = true;
+    expect(!decode(encode(frames, 122), replay, first), "a final RAM sample may not swallow a hover sound");
+    frames[1].host.title = TitleSound::back;
     expect(!decode(encode(frames, 122), replay, first), "a final RAM sample may not swallow a return sound");
-    frames[1].host.title_back = false;
+    frames[1].host.title = TitleSound::quiet;
     expect(decode(encode(frames, 122), replay, first) && replay.back().host.terminal,
            "a final memory-only sample has its own marker");
 }

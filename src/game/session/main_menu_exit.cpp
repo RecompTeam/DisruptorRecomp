@@ -58,14 +58,15 @@ int item_under(const pointer::Point& point) {
 }
 
 /* Noted for a capsule, as a turn of the view is: a replay puts the item back where the pointer put it. */
-void put_cursor(int item) {
-    if (psx_mod_read_word(menu_exit::kCursor) == static_cast<uint32_t>(item)) return;
+bool put_cursor(int item) {
+    if (psx_mod_read_word(menu_exit::kCursor) == static_cast<uint32_t>(item)) return false;
     psx_mod_write_word(menu_exit::kCursor, static_cast<uint32_t>(item));
     disruptor_capsule_note_byte(menu_exit::kCursor, static_cast<uint8_t>(item));
+    return true;
 }
 
 /* A press's item first, held until this entry, whatever the button did since. Else an item the pointer moved onto. */
-void point() {
+bool hover_changed() {
     const int clicked = pointing::allowed() ? std::exchange(g_clicked, -1) : (g_clicked = -1);
     const std::optional<pointer::Point> at = pointing::now();
     const bool moved = at && g_pointed && (at->x != g_pointed->x || at->y != g_pointed->y);
@@ -73,8 +74,9 @@ void point() {
     if (clicked >= 0) {
         put_cursor(clicked);
     } else if (moved) {
-        if (const int item = item_under(*at); item >= 0) put_cursor(item);
+        if (const int item = item_under(*at); item >= 0) return put_cursor(item);
     }
+    return false;
 }
 
 /* Before the guest runs, as long as any word: taken at the first draw it left states saved earlier unloadable. */
@@ -136,10 +138,18 @@ void menu_entry(CPUState *cpu, uint32_t) {
         return;
     }
     default_layout(cpu);
-    if (!psx_netplay_active() && !g_ls_mode && !g_ls_replay_active &&
-        disruptor::capsule::title_back_sound(disruptor::menu::take_back_sound(disruptor::menu::ReturnTo::title)))
-        psx_mod_call_guest(cpu, 0x80012A0Cu, 0x8001C464u, 1u, 0, 0, 0);
-    point();
+    const bool hover = hover_changed();
+    if (!psx_netplay_active() && !g_ls_mode && !g_ls_replay_active) {
+        using disruptor::capsule::TitleSound;
+        // The guest handles navigation and selection. Opening PC Options queues its own accept cue.
+        const bool move = hover && !(cpu->gpr[menu_exit::kButtons] & (menu_exit::kUp | menu_exit::kDown | menu_exit::kChoose));
+        const auto sound = disruptor::capsule::title_sound(take_back_sound(ReturnTo::title) ? TitleSound::back :
+                                                           move ? TitleSound::move : TitleSound::quiet);
+        if (sound == TitleSound::move)
+            psx_mod_call_guest(cpu, 0x80012A0Cu, 0x8001C1E8u, 0u, 0, 0, 0);
+        else if (sound == TitleSound::back)
+            psx_mod_call_guest(cpu, 0x80012A0Cu, 0x8001C464u, 1u, 0, 0, 0);
+    }
     const uint32_t cursor = psx_mod_read_word(menu_exit::kCursor);
     const menu_exit::Handed hand = menu_exit::handed(cursor, cpu->gpr[menu_exit::kButtons]);
     if (hand.cursor != cursor) psx_mod_write_word(menu_exit::kCursor, hand.cursor);
