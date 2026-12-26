@@ -2,8 +2,7 @@
 
 ## Requirements
 
-- The verified Disruptor USA executable and BIN/CUE files in `input/`; see
-  [DISC.md](DISC.md).
+- The [Disruptor USA disc files](#disc-files) in `input/`.
 - Git, Python 3.11+, CMake 3.24+, and a C++20 toolchain.
 - Windows x64: Visual Studio with **Desktop development with C++**, or
   MSYS2 MinGW-w64. Ninja is recommended.
@@ -14,6 +13,15 @@
 The first build needs network access to fetch the pinned PSXRecomp revision and
 dependencies. OpenBIOS is built locally; no proprietary PlayStation BIOS is
 required.
+
+## Disc files
+
+Place `SLUS_002.24`, `Disruptor (USA).cue` and its BIN in `input/`. The CUE must name the BIN in its `FILE` entry and describe one MODE2/2352 track starting at `INDEX 01 00:00:00`.
+
+| File | Size | SHA-256 |
+| --- | ---: | --- |
+| `SLUS_002.24` | 401,408 bytes | `48e8c3143b7f5de10340c9d4a9bac8cb7e97c15eda7a0897d3cf337ad96cb2c4` |
+| `Disruptor (USA).bin` | 636,350,064 bytes | `3b49f9874e30c613ca9d17720716764cd76d0ac968c0acd0f53159366c0cf3a4` |
 
 ## Windows
 
