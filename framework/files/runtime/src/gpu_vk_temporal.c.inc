@@ -6,11 +6,14 @@ typedef union {
 } VkHistoryVertex;
 typedef struct {
     int first, count, textured, texture, retail, held, sorted, gap, grown, semi, mask, check, filter, twin[4], top, end,
-        left, right, nearest, palette;
+        left, right, nearest, palette, group_end;
+    float pitch_offset;
 } VkHistoryCommand;
 typedef struct {
     int active, bad, width, height, top, base_x, world, nc, nt, first_world_command;
     int world_end, has_effects;
+    int uv_center_status;
+    float uv_center_x;
     uint16_t clear;
     uint32_t material_tick;
     int64_t water_tick, effect_tick;
@@ -20,6 +23,7 @@ typedef struct {
     int sky_texture;
     VkSkyParams sky;
     PsxCameraPresentBand camera;
+    PsxViewRotation view;
 #ifdef PSX_HAS_GAME_HOST
     VkAtmosphere atmosphere;
 #endif
@@ -43,6 +47,23 @@ typedef struct {
     size_t room;
 } VkReplayBuffer;
 
+/* Reuse the already projected prior vertices for the depth-only fill. */
+typedef struct {
+    VkBuffer buffer;
+    VkDeviceSize offset;
+    VkRect2D clip;
+    uint32_t count;
+    VkDescriptorSet texture;
+    union { TexPush textured; GeoPush flat; } push;
+    unsigned covered_first, covered_count;
+} VkPriorDepthDraw;
+typedef struct { uint32_t first, count; } VkPriorSpan;
+static VkPriorDepthDraw s_prior_depth[VK_HISTORY_COMMANDS];
+static VkPriorSpan s_prior_covered[GPU_TEMPORAL_MAX_TRIANGLES];
+static unsigned char s_prior_coverable[GPU_TEMPORAL_MAX_TRIANGLES];
+static unsigned s_prior_depth_count, s_prior_covered_count;
+static VkPipeline s_mark_uncovered[VK_SAMPLE_COUNT_8_BIT + 1];
+
 static VkRecordedScene s_building[VK_WIDE_GAME_SURF][2], s_last_scene, s_now_scene;
 static VkRecordedTexture s_recorded_textures[VK_HISTORY_TEXTURES];
 static VkDescriptorPool s_recorded_pool;
@@ -55,22 +76,27 @@ static GpuTemporalMeshStats s_motion_stats;
 static uint64_t s_bracket, s_last_drawn_bracket, s_match_bracket;
 static uint64_t s_extra_cost, s_costly_until, s_cost_sample, s_last_native_deadline;
 static int s_pair_moving;
+
 static PsxShownScript s_vk_script;
 void vk_renderer_shown_log_begin(uint64_t first, uint64_t period) {
+    vkrt_barrier();
     psx_shown_log_begin(&s_vk_shown_log);
     s_shown_first = first;
     s_shown_period = period;
     s_shown_epoch = SDL_GetPerformanceCounter();
 }
 void vk_renderer_shown_log_end(void) {
+    vkrt_barrier();
     s_vk_shown_log.on = 0;
 }
 int vk_renderer_shown_log_take(PsxShownPicture *out, int room, unsigned *lost) {
+    vkrt_barrier();
     if (lost)
         *lost = s_vk_shown_log.lost;
     return out && room > 0 ? (int)psx_shown_log_take(&s_vk_shown_log, out, (uint32_t)room) : 0;
 }
 uint64_t vk_renderer_shown_captures(void) {
+    vkrt_barrier();
     return s_base_count;
 }
 
@@ -82,6 +108,7 @@ static void recorded_clear(VkRecordedScene *s) {
     s->refs[0] = s->refs[1] = 0;
     s->active = s->bad = s->nt = s->nc = s->world = 0;
     s->has_effects = s->world_end = 0;
+    s->uv_center_status = 0;
     s->water_tick = s->effect_tick = -1;
     s->index.count = -1;
     s->panorama = VK_NULL_HANDLE;
@@ -115,6 +142,10 @@ static void between_invalidate(void) {
 }
 static void between_shutdown(void) {
     between_invalidate();
+    for (unsigned i = 0; i < sizeof s_mark_uncovered / sizeof *s_mark_uncovered; ++i) {
+        if (s_mark_uncovered[i]) p_vkDestroyPipeline(s_dev, s_mark_uncovered[i], NULL);
+        s_mark_uncovered[i] = VK_NULL_HANDLE;
+    }
     for (int i = 0; i < VK_WIDE_GAME_SURF; ++i)
         for (int band = 0; band < 2; ++band)
             recorded_free(&s_building[i][band]);
@@ -342,6 +373,8 @@ static void between_clear(int surface, int top, int height, uint16_t color, VkDe
     s->clear = color;
     s->panorama = panorama;
     s->sky = *sky;
+    s->view = s_view;
+    s->view.center_x += (float)(s_wide_offset + view_shift);
     const PsxCameraPresentBand *pose = psx_camera_present_find(s_present_bands[surface],top);
     s->camera = pose && psx_camera_present_contains(*pose,top,height) ? *pose : (PsxCameraPresentBand){0};
 #ifdef PSX_HAS_GAME_HOST
@@ -366,17 +399,35 @@ static void between_material(int surface, const GpuSceneMaterial *art) {
     }
 }
 
+/* The sprite matcher recognises a card by exact side coordinates and depths. Reversing pitch from
+ * clip coordinates rounds those values differently at the top and bottom of a side. */
+static void record_sprite_side(GpuTemporalTriangle *face, int corner, float x, float depth, float center, int offset) {
+    const float focal = s_view.focal_x, yaw = s_view.yaw_sin;
+    if (focal <= 1.f || !isfinite(x + depth)) return;
+    float position = x;
+    if (fabsf(yaw) > 1.e-7f) {
+        const float ray = (x - center) / focal;
+        const float denominator = s_view.yaw_cos - ray * yaw;
+        if (denominator < .5f || denominator > 2.f) return;
+        position = center + focal * ((ray * s_view.yaw_cos + yaw) / denominator);
+    }
+    face->x[corner] = position + (float)offset;
+    face->depth[corner] = psx_turned_depth(x, depth, yaw, s_view.yaw_cos, center, focal);
+}
+
 static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32_t first, uint32_t n, int xoff,
-                         int semi, int mask, int check, int filter, const int *twin) {
+                         int semi, int mask, int check, int filter, const int *twin,
+                         const VkTextureSpan *spans, uint32_t span_count, const VkTileMask *shared_footprint) {
     const int top = SDL_max(s_da_y1, s->top), end = SDL_min(s_da_y2 + 1, s->top + s->height);
     if (!s->active || s->bad || top >= end || !n)
         return;
     const int triangles = (int)(n / 3);
-    if (n % 3 || triangles > GPU_TEMPORAL_MAX_TRIANGLES - s->nt || s->nc == VK_HISTORY_COMMANDS) {
+    const int commands_count = (int)span_count;
+    if (n % 3 || triangles > GPU_TEMPORAL_MAX_TRIANGLES - s->nt || commands_count > VK_HISTORY_COMMANDS - s->nc) {
         s->bad = 1;
         return;
     }
-    VkHistoryCommand *commands = gpu_temporal_reserve(&s->commands, (size_t)(s->nc + 1) * sizeof(*commands));
+    VkHistoryCommand *commands = gpu_temporal_reserve(&s->commands, (size_t)(s->nc + commands_count) * sizeof(*commands));
     VkHistoryVertex *vertices = gpu_temporal_reserve(&s->vertices, (size_t)(s->nt + triangles) * 3 * sizeof(*vertices));
     GpuTemporalTriangle *faces = gpu_temporal_reserve(&s->triangles, (size_t)(s->nt + triangles) * sizeof(*faces));
     if (!commands || !vertices || !faces) {
@@ -385,15 +436,19 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
     }
     int raw = -1;
     if (tex) {
-        VkTileMask footprint = recorded_footprint(first, n);
+        VkTileMask footprint = shared_footprint ? *shared_footprint : recorded_footprint(first, n);
         raw = recorded_texture(s, cb, &footprint);
     }
     if (tex && raw < 0) {
         s->bad = 1;
         return;
     }
-    VkHistoryCommand *command = &commands[s->nc++];
+    int command_index = s->nc;
+    VkHistoryCommand *command = &commands[command_index];
+    s->nc += commands_count;
+    const float pitch_x = s->base_x + s_view.center_x + (float)xoff;
     *command = (VkHistoryCommand){.first = s->nt,
+                                  .pitch_offset = pitch_x - s->view.center_x,
                                   .count = triangles,
                                   .textured = tex,
                                   .texture = raw,
@@ -414,11 +469,26 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
                                   .end = end - s->top};
     if (twin)
         memcpy(command->twin, twin, sizeof command->twin);
+    if (spans) {
+        /* Keep insertion points for departed surfaces and effects in the original command order. */
+        const VkHistoryCommand descriptor = *command;
+        for (uint32_t span = 0; span < span_count; ++span) {
+            const uint32_t begin = spans[span].first;
+            const uint32_t limit = span + 1 < span_count ? spans[span + 1].first : n;
+            commands[command_index + span] = descriptor;
+            commands[command_index + span].first = s->nt + (int)(begin / 3);
+            commands[command_index + span].count = (int)((limit - begin) / 3);
+        }
+        command->group_end = s->nc;
+    }
     uint64_t material = UINT64_C(14695981039346656037);
     const int keys[] = {tex, semi, mask, check, filter};
     material = gpu_temporal_material_hash(material, keys, sizeof keys);
     material = gpu_temporal_material_hash(material, command->twin, sizeof command->twin);
+    const float pitch_y = (float)(s_off_y - s->top);
     for (int tri = 0; tri < triangles; ++tri) {
+        if (spans && command_index + 1 < s->nc && s->nt + tri == commands[command_index + 1].first)
+            ++command_index;
         const unsigned base = first + 3u * tri;
         GpuTemporalTriangle *face = &faces[s->nt + tri];
         *face = (GpuTemporalTriangle){0};
@@ -426,25 +496,27 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
         face->modelled = 1;
         for (int j = 0; j < 3; ++j) {
             VkHistoryVertex *saved = &vertices[(s->nt + tri) * 3 + j];
-            float *xx, *yy, w, z;
+            float *xx, *yy, *w, *z;
+            int world;
             uint64_t id;
             if (tex) {
                 saved->tex = s_tmap[base + j];
                 float *v = saved->tex.v;
                 xx = v + 19;
                 yy = v + 20;
-                w = v[21];
-                z = v[23];
-                id = s_tex_vertex_id[base + j];
+                w = v + 21;
+                z = v + 23;
+                id = v[24] > 1.5f ? 0 : s_tex_vertex_history[base + j].polygon;
                 /* Panorama tiles share one ray projection. Moving them as world triangles opens seams. */
-                face->world |= !command->retail && v[24] > .5f;
+                world = !command->retail && v[24] > .5f;
                 if (!j && gpu_scene_animated_art(v[33])) s->has_effects = 1;
                 if (v[24] > 1.5f) {
-                    face->sprite = id ? (int)(uint32_t)id : 1;
+                    const uint32_t actor = s_tex_vertex_history[base + j].sprite.actor;
+                    face->sprite = actor ? (int)actor : 1;
                     if (!j) {
                         gpu_temporal_effect_cells(face,v,v[33]);
                         const float rows = v[17] - v[15] + 1.f;
-                        if (id && rows >= 1.f && rows <= 256.f) face->sprite_height = (uint16_t)rows;
+                        if (actor && rows >= 1.f && rows <= 256.f) face->sprite_height = (uint16_t)rows;
                     }
                     face->modelled = 0;
                 }
@@ -461,19 +533,28 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
                 }
                 xx = &v->visual_x;
                 yy = &v->visual_y;
-                w = v->visual_w;
-                z = v->visual_z;
+                w = &v->visual_w;
+                z = &v->visual_z;
                 id = s_flat_vertex_id[base + j];
-                face->world |= id != 0 || z > 0;
+                world = id != 0 || *z > 0;
                 face->material = gpu_temporal_material_hash(face->material, &v->r, 3 * sizeof(float));
             }
-            *xx += (float)xoff * w;
-            *yy -= (float)s->top * w;
-            if (w > 1.0e-5f && isfinite(w)) {
-                face->x[j] = *xx / w;
-                face->y[j] = *yy / w;
-                if (z > 0 && w > z)
-                    face->depth[j] = 16.0f * w / (w - z);
+            face->world |= world;
+            *xx += (float)xoff * *w;
+            *yy -= (float)s->top * *w;
+            /* Match in the yaw-only projection. A phase uses one interpolated pitch for the whole world. */
+            if (world)
+                rotate_scene_pitch(s_view.focal_y, pitch_x, pitch_y + 120.f, pitch_y + s_view.horizon,
+                                    -s_view.pitch_sin, s_view.pitch_cos, xx, yy, w, z);
+            if (*w > 1.0e-5f && isfinite(*w)) {
+                face->x[j] = *xx / *w;
+                face->y[j] = *yy / *w;
+                if (*z > 0 && *w > *z) {
+                    face->depth[j] = 16.0f * *w / (*w - *z);
+                    if (world && face->sprite)
+                        record_sprite_side(face, j, s_tex_vertex_history[base + j].sprite.source_x,
+                                           saved->tex.v[31], s->base_x + s_view.center_x, xoff);
+                }
             } else
                 face->q[j] = -1.0f;
             if (!id || (id & PSX_NEAR_IDENTITY))
@@ -482,8 +563,21 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
                 face->model[j][axis] = (int16_t)(id >> (16 * axis));
         }
         if (face->q[0] < 0 || face->q[1] < 0 || face->q[2] < 0) {
-            face->modelled = 0;
+            const int explicit_near = tex && vertices[(s->nt + tri) * 3].tex.v[22] > 1.5f;
+            /* A signed projection excludes interpolation, but genuine model corners identify the face. */
+            if (!explicit_near) face->modelled = 0;
             face->q[0] = face->q[1] = face->q[2] = -1;
+        } else if (tex) {
+            for (int j = 0; j < 3; ++j)
+                vertices[(s->nt + tri) * 3 + j].tex.v[18] = s_tex_phase_q[base+j];
+            if (face->world && signbit(s_tex_phase_q[base])) {
+                if (!s->uv_center_status) {
+                    s->uv_center_x = pitch_x;
+                    s->uv_center_status = 1;
+                } else if (s->uv_center_x != pitch_x) s->uv_center_status = -1;
+                if (s_view.yaw_sin != s->view.yaw_sin || s_view.yaw_cos != s->view.yaw_cos ||
+                    s_view.focal_x != s->view.focal_x) s->uv_center_status = -1;
+            }
         }
         if (tex && face->world && face->modelled) {
             const VkHistoryVertex *corners = vertices+(s->nt+tri)*3;
@@ -499,8 +593,8 @@ static void record_batch(VkRecordedScene *s, VkCommandBuffer cb, int tex, uint32
         if (face->sprite)
             face->material = gpu_temporal_material_hash(face->material, &face->sprite, sizeof face->sprite);
         if (face->world) {
-            if (!s->world) s->first_world_command = s->nc - 1;
-            s->world_end = s->nc;
+            if (!s->world) s->first_world_command = command_index;
+            s->world_end = command_index + 1;
             ++s->world;
         }
     }
@@ -513,9 +607,46 @@ static void between_batch(VkCommandBuffer cb, int surface, int textured, uint32_
     for (int band = 0; band < 2; ++band) {
         VkRecordedScene *s = &s_building[surface][band];
         if (s->active)
-            record_batch(s, cb, textured, first, n, xoff, semi, mask, check, filter, window);
+            record_batch(s, cb, textured, first, n, xoff, semi, mask, check, filter, window, NULL, 1, NULL);
     }
 }
+/* All subranges must have chosen this same snapshot on the ordinary path. */
+static int between_sorted_batch(VkCommandBuffer cb, int surface, uint32_t first, uint32_t count, int xoff,
+                                int semi, int mask, int check, int filter, const int *window) {
+    if (!uniform_world_batch() || (unsigned)surface >= VK_WIDE_GAME_SURF || s_between_drawing ||
+        count > VK_TBUF_VERTS || count % 3) return 0;
+    int active = 0;
+    for (int band = 0; band < 2; ++band) {
+        const VkRecordedScene *scene = &s_building[surface][band];
+        if (!scene->active || scene->bad || SDL_max(s_da_y1, scene->top) >= SDL_min(s_da_y2 + 1, scene->top + scene->height))
+            continue;
+        if (s_tex_span_count > (unsigned)(VK_HISTORY_COMMANDS - scene->nc) ||
+            count / 3 > (unsigned)(GPU_TEMPORAL_MAX_TRIANGLES - scene->nt)) return 0;
+        ++active;
+    }
+    if (!active) return 1;
+
+    raw_tracking_resume();
+    if (s_recent_texture < 0 || !s_recorded_textures[s_recent_texture].set) return 0;
+    const VkTileMask footprint = recorded_footprint(first, count);
+    VkTileMask dirty;
+    if (!patchable(&s_recorded_textures[s_recent_texture], &footprint, &dirty)) return 0;
+    /* A larger joint allocation must not turn a recoverable span into an invalid scene. */
+    for (int band = 0; band < 2; ++band) {
+        VkRecordedScene *scene = &s_building[surface][band];
+        if (!scene->active || scene->bad || SDL_max(s_da_y1, scene->top) >= SDL_min(s_da_y2 + 1, scene->top + scene->height))
+            continue;
+        const size_t triangles = (size_t)scene->nt + count / 3;
+        if (!gpu_temporal_reserve(&scene->commands, ((size_t)scene->nc + s_tex_span_count) * sizeof(VkHistoryCommand)) ||
+            !gpu_temporal_reserve(&scene->vertices, triangles * 3 * sizeof(VkHistoryVertex)) ||
+            !gpu_temporal_reserve(&scene->triangles, triangles * sizeof(GpuTemporalTriangle))) return 0;
+    }
+    for (int band = 0; band < 2; ++band)
+        record_batch(&s_building[surface][band], cb, 1, first, count, xoff, semi, mask, check, filter,
+                     window, s_tex_spans, s_tex_span_count, &footprint);
+    return 1;
+}
+
 static int seal_scene(int surface, int top, int height) {
     if ((unsigned)surface >= VK_WIDE_GAME_SURF || height < 1)
         return 0;
@@ -624,9 +755,200 @@ static int replay_near(const VkHistoryVertex *vertices, const GpuTemporalTriangl
     return 1;
 }
 
+typedef struct {
+    unsigned first, count;
+    const uint32_t *projected_first;
+} VkPriorReplayRange;
+
+static void remember_prior_depth(VkPriorDepthDraw draw, const VkPriorReplayRange *range) {
+    draw.covered_first = s_prior_covered_count;
+    const uint32_t *remap = range->projected_first;
+    const uint32_t first_projected = remap ? remap[0] : 0;
+    for (unsigned i = 0; i < range->count; ++i) {
+        if (!s_prior_coverable[range->first + i]) continue;
+        const uint32_t first = remap ? remap[i] - first_projected : 3 * i;
+        const uint32_t end = remap ? remap[i + 1] - first_projected : first + 3;
+        if (first == end) continue;
+        if (s_prior_covered_count > draw.covered_first) {
+            VkPriorSpan *span = &s_prior_covered[s_prior_covered_count - 1];
+            if (span->first + span->count == first) {
+                span->count += end - first;
+                continue;
+            }
+        }
+        s_prior_covered[s_prior_covered_count++] = (VkPriorSpan){first, end - first};
+    }
+    draw.covered_count = s_prior_covered_count - draw.covered_first;
+    s_prior_depth[s_prior_depth_count++] = draw;
+}
+
+static void prior_base_pipeline(VkCommandBuffer cb, int program) {
+    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, get_pipeline(program, 0, 0, VK_PRIOR_COLOR_STENCIL, 0));
+    p_vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+}
+
 enum ReplayLayer { CURRENT_SCENE, PREVIOUS_SURFACES, PREVIOUS_EFFECTS };
+static void replay_draw_range(VkCommandBuffer cb, VkRecordedScene *s, const VkHistoryCommand *cmd,
+                             int old_layer, VkProjectedRange stream_range, const VkPriorReplayRange *prior) {
+    const uint32_t count = stream_range.count;
+    VkRect2D rect = {{cmd->left * s_scale, cmd->top * s_scale},
+                     {(uint32_t)((cmd->right - cmd->left) * s_scale), (uint32_t)((cmd->end - cmd->top) * s_scale)}};
+    p_vkCmdSetScissor(cb, 0, 1, &rect);
+    p_vkCmdBindVertexBuffers(cb, 0, 1, &stream_range.buffer, &stream_range.offset);
+    if (!cmd->textured) {
+        GeoPush push = {px_shift(), 0, (float)s->width / 2, 1};
+        if (prior) {
+            remember_prior_depth((VkPriorDepthDraw){stream_range.buffer, stream_range.offset,
+                rect, count, VK_NULL_HANDLE, {.flat = push}}, prior);
+            prior_base_pipeline(cb, 0);
+        } else bind_masked(cb, 0, 0, cmd->semi < 0 ? 0 : cmd->semi + 1, cmd->check, cmd->mask);
+        p_vkCmdPushConstants(cb, s_pl_geo, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof push, &push);
+        p_vkCmdDraw(cb, count, 1, 0, 0);
+    } else {
+        TexPush push = {0};
+        push.shift = px_shift();
+        push.xhalf = (float)s->width / 2;
+        push.visual = 1;
+        if (cmd->nearest) push.shape[0] = -1;
+        palette_push(&push, s->base_x + s_view.center_x);
+        if (cmd->held) {
+            push.grown[3] = 3;
+            if (s_sprite_depth_read && !cmd->mask && !cmd->check && cmd->semi < 0) {
+                p_vkCmdEndRenderPass(cb);
+                const int surface = wide_surf_for(VK_INTERMEDIATE_BASE);
+                const TexVert *stream = stream_range.vertices;
+                sprite_snapshot(cb, surface, stream, count, 0, cmd->top, cmd->end, &push);
+                wide_pass_for(cb, surface, 0, s->height - 1);
+                p_vkCmdSetScissor(cb, 0, 1, &rect);
+                p_vkCmdBindVertexBuffers(cb, 0, 1, &stream_range.buffer, &stream_range.offset);
+            }
+        }
+        if (cmd->retail && s_retail.set) retail_bind(cb,&push,0,0);
+        push.filter = cmd->filter;
+        push.maskset = cmd->mask;
+        memcpy(push.twin, cmd->twin, sizeof push.twin);
+        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 1,
+                                  &s_recorded_textures[cmd->texture].set, 0, NULL);
+        if (cmd->gap)
+            gap_underlay(cb, &push, 0, count, cmd->grown);
+        if (cmd->grown)
+            return;
+        if (prior) {
+            remember_prior_depth((VkPriorDepthDraw){stream_range.buffer, stream_range.offset,
+                rect, count, s_recorded_textures[cmd->texture].set, {.textured = push}}, prior);
+            prior_base_pipeline(cb, texture_program(&push, 1));
+            push.semipass = 0;
+            push.semi = -1;
+            p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof push, &push);
+            p_vkCmdDraw(cb, count, 1, 0, 0);
+            return;
+        }
+        if (cmd->held && !old_layer && cmd->check)
+            sprite_depth_pass(cb, &push, 0, count, cmd->semi, 1);
+        if (cmd->sorted)
+            world_prepass(cb, &push, 0, count, cmd->semi, cmd->check);
+        if (cmd->palette) {
+            /* The recorded CLUT rows all write one stencil value, including any fade rows. */
+            bind_masked(cb,texture_program(&push,cmd->sorted ? 7 : 1),0,0,0,(cmd->palette & 1) != 0);
+            push.semi = -1;
+            push.semipass = 0;
+            p_vkCmdPushConstants(cb,s_pl_tex,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);
+            p_vkCmdDraw(cb,count,1,0,0);
+        } else if (cmd->mask && cmd->semi < 0)
+            draw_texture_range(cb, &push, 0, count, cmd->semi, cmd->check, cmd->mask);
+        else {
+            const TexVert *stream = stream_range.vertices;
+            uint32_t first = 0;
+            DirtyRect bounds = {0};
+            for (uint32_t j = 0; j < count; j += 3) {
+                DirtyRect box = {0};
+                for (int k = 0; k < 3; ++k) {
+                    const float *v = stream[j + k].v;
+                    if (!(v[21] > 0.0001f)) {
+                        rect_add(&box, -32768, -32768, 32768, 32768);
+                        break;
+                    }
+                    const float x = fminf(32768, fmaxf(-32768, v[19] / v[21])),
+                                y = fminf(32768, fmaxf(-32768, v[20] / v[21]));
+                    rect_add(&box, (int)floorf(x), (int)floorf(y), (int)ceilf(x), (int)ceilf(y));
+                }
+                if (j > first && (cmd->semi >= 0 || rect_intersects(&bounds, box.x0, box.y0, box.x1, box.y1))) {
+                    draw_texture_range(cb, &push, first, j - first, cmd->semi, cmd->check, cmd->mask);
+                    first = j;
+                    rect_clear(&bounds);
+                }
+                rect_add(&bounds, box.x0, box.y0, box.x1, box.y1);
+            }
+            draw_texture_range(cb, &push, first, count - first, cmd->semi, cmd->check, cmd->mask);
+        }
+        if (cmd->held && !old_layer && !cmd->check)
+            sprite_depth_pass(cb, &push, 0, count, cmd->semi, 0);
+    }
+}
+
+/* Recover the old picture weight from its placed yaw-only corner, without changing mesh q. */
+static int replay_uv_q(const VkHistoryVertex *vertices, const GpuTemporalTriangle *from,
+                        const GpuTemporalTriangle *placed, float alpha, float output[3]) {
+    if (!signbit(vertices[0].tex.v[18])) {
+        memcpy(output, placed->q, sizeof placed->q);
+        return 1;
+    }
+    if (s_last_scene.uv_center_status != 1 || s_now_scene.uv_center_status != 1) return 0;
+    const PsxViewRotation *view = &s_last_scene.view;
+    float preceding[3] = {from->q[0], from->q[1], from->q[2]};
+    if (fabsf(view->yaw_sin) > 1.e-7f && view->focal_x > 0.f) {
+        const int flat = preceding[0] == 0.f && preceding[1] == 0.f && preceding[2] == 0.f;
+        const float center = s_last_scene.uv_center_x;
+        for (int j = 0; j < 3; ++j) {
+            const float w = from->w[j] != 0.f ? from->w[j] : 1.f;
+            const float q = flat ? 1.f : preceding[j];
+            const float ray = (from->x[j] / w - center) / view->focal_x;
+            const float inverse_forward = view->yaw_cos + ray * view->yaw_sin;
+            if (!(w > 0.f && q > 0.f && q <= 1.f && inverse_forward >= .5f && inverse_forward <= 2.f)) {
+                memset(preceding, 0, sizeof preceding);
+                break;
+            }
+            preceding[j] = q * inverse_forward;
+        }
+    }
+    for (int j = 0; j < 3; ++j) {
+        const double current = fabsf(vertices[j].tex.v[18]);
+        output[j] = (float)(preceding[j] + (current - preceding[j]) * alpha);
+    }
+    return 1;
+}
+
+typedef struct {
+    const VkHistoryCommand *command;
+    VkProjectedRange range;
+} VkPreparedDraw;
+
+/* The current bracket and a retired WSI slot own these ranges until show_between consumes them. */
+static struct {
+    VkPreparedDraw draw[VK_HISTORY_COMMANDS];
+    uint64_t bracket, cutoff, estimate;
+    uint32_t slot;
+    size_t bytes;
+    float alpha;
+    int ready, count, boundary[4];
+} s_prepared_current;
+
+static void replay_current_range(VkCommandBuffer cb, VkRecordedScene *s, const VkHistoryCommand *command,
+                                 int old_layer, VkProjectedRange range, const VkPriorReplayRange *prior) {
+    if (cb) {
+        replay_draw_range(cb, s, command, old_layer, range, prior);
+        return;
+    }
+    if (s_prepared_current.count == VK_HISTORY_COMMANDS) {
+        s_projection_prepare_failed = 1;
+        return;
+    }
+    s_prepared_current.draw[s_prepared_current.count++] = (VkPreparedDraw){command, range};
+}
+
 static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *used, VkRecordedScene *s, float alpha,
-                         enum ReplayLayer layer, int begin, int end) {
+                         const PsxViewRotation *view, enum ReplayLayer layer, int begin, int end, int track_prior) {
     const int old_layer = layer != CURRENT_SCENE;
     const GpuScenePhase phase = gpu_scene_phase(alpha,s_last_scene.material_tick,s_now_scene.material_tick,
         s_last_scene.water_tick,s_now_scene.water_tick,s_last_scene.effect_tick,s_now_scene.effect_tick);
@@ -636,14 +958,32 @@ static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *us
     const GpuTemporalTriangle *from = old_layer ? s_old_from_buf.data : s_from_buf.data,
                               *to = old_layer ? s_old_to_buf.data : faces;
     const int *gone = s_gone_buf.data;
-    for (int c = begin; c < end; ++c) {
-        const VkHistoryCommand *cmd = &cmds[c];
+    /* A split or clipped face changes the starting vertex of each remaining range. */
+    uint32_t span_offsets[VK_HISTORY_COMMANDS + 1];
+    for (int c = begin; c < end;) {
+        if (!cb && (s_projection_prepare_failed || SDL_GetPerformanceCounter() >= s_prepared_current.cutoff)) {
+            s_projection_prepare_failed = 1;
+            return;
+        }
+        const int group_first = c;
+        const VkHistoryCommand *cmd = &cmds[c++];
+        const float center_x = view->center_x + cmd->pitch_offset;
+        if (cmd->group_end > c && cmd->group_end <= end)
+            c = cmd->group_end;
+        const int groups = c - group_first;
+        const int face_end = cmds[c-1].first + cmds[c-1].count;
         if (layer == PREVIOUS_SURFACES && cmd->semi >= 0) continue;
         if (layer == PREVIOUS_EFFECTS && (!cmd->held || !cmd->textured || cmd->semi != 1 || cmd->check)) continue;
         const VkDeviceSize offset = *used;
         const size_t stride = cmd->textured ? sizeof(TexVert) : sizeof(Vert);
         uint32_t count = 0;
-        for (int f = cmd->first; f < cmd->first + cmd->count; ++f) {
+        span_offsets[0] = 0;
+        int span = group_first;
+        for (int f = cmd->first; f < face_end; ++f) {
+            if (span + 1 < c && f == cmds[span+1].first) {
+                ++span;
+                span_offsets[span-group_first] = count;
+            }
             if (old_layer && (!gone[f] || !faces[f].world || faces[f].q[0] < 0)) continue;
             if (layer == PREVIOUS_SURFACES && faces[f].sprite) continue;
             if (layer == PREVIOUS_EFFECTS && (!faces[f].sprite || vertices[3*f].tex.v[33] > -1048577.f ||
@@ -657,6 +997,15 @@ static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *us
                 gpu_temporal_lerp(&from[f], &to[f], alpha, &placed);
             if (old_layer && move && !gpu_temporal_mesh_facing(&faces[f], &placed))
                 continue;
+            int affine_uv = 0, perspective_uv = 0;
+            float uv_q[3];
+            if (move && !old_layer && cmd->textured &&
+                replay_uv_q(vertices+3*f, &from[f], &placed, alpha, uv_q)) {
+                affine_uv = uv_q[0] == 0.f && uv_q[1] == 0.f && uv_q[2] == 0.f;
+                perspective_uv = uv_q[0] > 1.0e-7f && uv_q[1] > 1.0e-7f &&
+                    uv_q[2] > 1.0e-7f && isfinite(uv_q[0] + uv_q[1] + uv_q[2]);
+            }
+            if (track_prior) s_prior_coverable[count / 3] = faces[f].modelled && gone[f] == 1;
             for (int j = 0; j < 3; ++j) {
                 unsigned char *dst = (unsigned char *)storage->map + *used;
                 const VkHistoryVertex *src = &vertices[f * 3 + j];
@@ -664,6 +1013,7 @@ static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *us
                 float *x, *y, *w, *z;
                 if (cmd->textured) {
                     float *v = ((TexVert *)dst)->v;
+                    if (faces[f].q[j] >= 0.f) v[18] = faces[f].q[j];
                     if (layer == PREVIOUS_EFFECTS) v[36] = phase.departing;
                     else if (!old_layer) {
                         if (gpu_scene_animated_art(v[33]) || v[33] == 8.f) v[36] = phase.current;
@@ -702,94 +1052,66 @@ static void replay_layer(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *us
                         *y = placed.y[j] * (*w);
                         if (*z != 0.0f)
                             *z = *w - clip_near;
+                        if ((affine_uv || perspective_uv) && *w > 1.0e-5f && isfinite(*w)) {
+                            /* The lens must start with the picture weight while Z/W stays physical. */
+                            const float uv_w = perspective_uv ? 1.f / uv_q[j] : 1.f;
+                            *x = placed.x[j] * uv_w;
+                            *y = placed.y[j] * uv_w;
+                            *z = (*z / *w) * uv_w;
+                            float *texture = ((TexVert *)dst)->v;
+                            const float scale = uv_w / *w;
+                            /* Smooth clip distances use the same homogeneous scale as the position. */
+                            texture[25] *= scale;
+                            texture[26] *= scale;
+                            *w = uv_w;
+                            texture[22] = 1.f;
+                        }
                     }
                 }
+                if (faces[f].world)
+                    rotate_scene_pitch(view->focal_y, center_x, view->horizon, 120.f,
+                                        view->pitch_sin, view->pitch_cos, x, y, w, z);
                 *used += stride;
                 ++count;
             }
         }
         if (!count)
             continue;
-        VkProjectedRange stream_range = {storage->buffer,offset,(const unsigned char *)storage->map+offset,count};
-        if (!cmd->retail && project_vertices(&s_projected_replay[s_frame_idx % VK_FRAMES],stream_range.vertices,
-                count,cmd->textured,s->width*0.5f,120.f,0,&stream_range)) {
-            count = stream_range.count;
-            if (!count) continue;
-        }
-        VkRect2D rect = {{cmd->left * s_scale, cmd->top * s_scale},
-                         {(uint32_t)((cmd->right - cmd->left) * s_scale), (uint32_t)((cmd->end - cmd->top) * s_scale)}};
-        p_vkCmdSetScissor(cb, 0, 1, &rect);
-        p_vkCmdBindVertexBuffers(cb, 0, 1, &stream_range.buffer, &stream_range.offset);
-        if (!cmd->textured) {
-            GeoPush push = {px_shift(), 0, (float)s->width / 2, 1};
-            bind_masked(cb, 0, 0, cmd->semi < 0 ? 0 : cmd->semi + 1, cmd->check, cmd->mask);
-            p_vkCmdPushConstants(cb, s_pl_geo, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof push, &push);
-            p_vkCmdDraw(cb, count, 1, 0, 0);
-        } else {
-            TexPush push = {0};
-            push.shift = px_shift();
-            push.xhalf = (float)s->width / 2;
-            push.visual = 1;
-            if (cmd->nearest) push.shape[0] = -1;
-            palette_push(&push, s->base_x + s_view.center_x);
-            if (cmd->held) {
-                push.grown[3] = 3;
-                if (s_sprite_depth_read && !cmd->mask && !cmd->check && cmd->semi < 0) {
-                    p_vkCmdEndRenderPass(cb);
-                    const int surface = wide_surf_for(VK_INTERMEDIATE_BASE);
-                    const TexVert *stream = stream_range.vertices;
-                    sprite_snapshot(cb, surface, stream, count, 0, cmd->top, cmd->end, &push);
-                    wide_pass_for(cb, surface, 0, s->height - 1);
-                    p_vkCmdSetScissor(cb, 0, 1, &rect);
-                    p_vkCmdBindVertexBuffers(cb, 0, 1, &stream_range.buffer, &stream_range.offset);
-                }
-            }
-            if (cmd->retail && s_retail.set) retail_bind(cb,&push,0,0);
-            push.filter = cmd->filter;
-            push.maskset = cmd->mask;
-            memcpy(push.twin, cmd->twin, sizeof push.twin);
-            p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 1,
-                                      &s_recorded_textures[cmd->texture].set, 0, NULL);
-            if (cmd->gap)
-                gap_underlay(cb, &push, 0, count, cmd->grown);
-            if (cmd->grown)
+        span_offsets[groups] = count;
+        VkProjectedRange stream_range = {storage->buffer, offset, (const unsigned char *)storage->map + offset, count};
+        VkProjectedRange projected = stream_range;
+        const int combined = groups > 1 && !cmd->retail && project_vertices(&s_projected_replay[s_frame_idx % VK_FRAMES],
+            stream_range.vertices, count, cmd->textured, center_x, 120.f, 1, &s_now_scene.camera, &projected);
+        if (combined) {
+            if (!projected.count) continue;
+            if (layer == CURRENT_SCENE && (cb ? can_join_world_ranges(projected.vertices, projected.count) :
+                s_ms_count == VK_SAMPLE_COUNT_1_BIT && effects_depth() &&
+                world_ranges_depth_valid(projected.vertices, projected.count))) {
+                replay_current_range(cb, s, cmd, old_layer, projected, NULL);
                 continue;
-            if (cmd->sorted)
-                world_prepass(cb, &push, 0, count, cmd->semi, cmd->check);
-            if (cmd->palette) {
-                /* The recorded CLUT rows all write one stencil value, including any fade rows. */
-                bind_masked(cb,texture_program(&push,cmd->sorted ? 7 : 1),0,0,0,(cmd->palette & 1) != 0);
-                push.semi = -1;
-                push.semipass = 0;
-                p_vkCmdPushConstants(cb,s_pl_tex,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);
-                p_vkCmdDraw(cb,count,1,0,0);
-            } else if (cmd->mask && cmd->semi < 0)
-                draw_texture_range(cb, &push, 0, count, cmd->semi, cmd->check, cmd->mask);
-            else {
-                const TexVert *stream = stream_range.vertices;
-                uint32_t first = 0;
-                DirtyRect bounds = {0};
-                for (uint32_t j = 0; j < count; j += 3) {
-                    DirtyRect box = {0};
-                    for (int k = 0; k < 3; ++k) {
-                        const float *v = stream[j + k].v;
-                        if (!(v[21] > 0.0001f)) {
-                            rect_add(&box, -32768, -32768, 32768, 32768);
-                            break;
-                        }
-                        const float x = fminf(32768, fmaxf(-32768, v[19] / v[21])),
-                                    y = fminf(32768, fmaxf(-32768, v[20] / v[21]));
-                        rect_add(&box, (int)floorf(x), (int)floorf(y), (int)ceilf(x), (int)ceilf(y));
-                    }
-                    if (j > first && (cmd->semi >= 0 || rect_intersects(&bounds, box.x0, box.y0, box.x1, box.y1))) {
-                        draw_texture_range(cb, &push, first, j - first, cmd->semi, cmd->check, cmd->mask);
-                        first = j;
-                        rect_clear(&bounds);
-                    }
-                    rect_add(&bounds, box.x0, box.y0, box.x1, box.y1);
-                }
-                draw_texture_range(cb, &push, first, count - first, cmd->semi, cmd->check, cmd->mask);
             }
+            stream_range = projected;
+        }
+        for (int index = 0; index < groups; ++index) {
+            const VkHistoryCommand *part = &cmds[group_first+index];
+            const uint32_t first_input = span_offsets[index] / 3, limit_input = span_offsets[index + 1] / 3;
+            const uint32_t first = combined ? s_projected_first[first_input] : span_offsets[index];
+            const uint32_t limit = combined ? s_projected_first[limit_input] : span_offsets[index + 1];
+            if (first == limit) continue;
+            const size_t byte_offset = first * stride;
+            VkProjectedRange range = {stream_range.buffer, stream_range.offset + byte_offset,
+                (const unsigned char *)stream_range.vertices + byte_offset, limit-first};
+            VkPriorReplayRange prior = {first_input, limit_input - first_input,
+                combined ? s_projected_first + first_input : NULL};
+            if (!combined && !part->retail) {
+                const int remap = track_prior && !part->grown && range.count <= VK_TBUF_VERTS;
+                const int placed = project_vertices(&s_projected_replay[s_frame_idx % VK_FRAMES],
+                    range.vertices, range.count, part->textured, center_x, 120.f, remap, &s_now_scene.camera, &range);
+                if (!range.count) continue;
+                if (placed && remap) prior.projected_first = s_projected_first;
+                else if (placed) prior.count = 0;
+            }
+            replay_current_range(cb, s, part, old_layer, range, track_prior ? &prior : NULL);
         }
     }
 }
@@ -827,11 +1149,216 @@ static void replay_sky(VkCommandBuffer cb, const VkRecordedScene *s, const VkRec
     (void)region;
 #endif
 }
+static int prior_masks_compatible(const VkRecordedScene *scene) {
+    const VkHistoryCommand *commands = scene->commands.data;
+    for (int i = 0; i < scene->nc; ++i)
+        if (commands[i].check) return 0;
+    return 1;
+}
+
+static VkPipeline prior_mark_pipeline(void) {
+    const VkSampleCountFlagBits samples = s_ms_drawing ? s_ms_count : VK_SAMPLE_COUNT_1_BIT;
+    if ((unsigned)samples >= sizeof s_mark_uncovered / sizeof *s_mark_uncovered || !pp_init_device_objects())
+        return VK_NULL_HANDLE;
+    VkPipeline *cached = &s_mark_uncovered[samples];
+    if (!*cached) {
+        const VkPipelineColorBlendAttachmentState no_color = {0};
+        VkPipelineDepthStencilStateCreateInfo depth = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depth.depthTestEnable = depth.stencilTestEnable = VK_TRUE;
+        depth.depthCompareOp = VK_COMPARE_OP_EQUAL;
+        depth.front = (VkStencilOpState){.failOp = VK_STENCIL_OP_KEEP, .passOp = VK_STENCIL_OP_REPLACE,
+            .depthFailOp = VK_STENCIL_OP_KEEP, .compareOp = VK_COMPARE_OP_ALWAYS, .compareMask = 0,
+            .writeMask = VK_PRIOR_DEPTH_STENCIL_BIT, .reference = VK_PRIOR_DEPTH_STENCIL_BIT};
+        depth.back = depth.front;
+        *cached = screen_pipeline_state(s_pp_vs, VK_NULL_HANDLE, s_pp_pl, s_ms_drawing ? s_ms_pass : s_world_pass,
+                                        samples, &depth, 1, &no_color, NULL);
+    }
+    return *cached;
+}
+
+/* Do not change the initial draw until all passes needed by this history are available. */
+static VkPipeline prepare_prior_layers(void) {
+    if (!s_world_depth_on || !effects_depth() || !prior_masks_compatible(&s_now_scene) ||
+        !prior_masks_compatible(&s_last_scene)) return VK_NULL_HANDLE;
+    VkPipeline mark = prior_mark_pipeline();
+    if (!mark) return VK_NULL_HANDLE;
+    enum { PRIOR_FLAT = 1, PRIOR_TEXTURE = 2, PRIOR_NEAREST = 4 };
+    unsigned programs = 0, covered = 0;
+    const VkHistoryCommand *commands = s_last_scene.commands.data;
+    const GpuTemporalTriangle *faces = s_last_scene.triangles.data;
+    const int *gone = s_gone_buf.data;
+    for (int c = 0; c < s_last_scene.nc; ++c) {
+        const VkHistoryCommand *cmd = &commands[c];
+        if (cmd->semi >= 0 || cmd->grown) continue;
+        const unsigned kind = !cmd->textured ? PRIOR_FLAT : cmd->nearest ? PRIOR_NEAREST : PRIOR_TEXTURE;
+        if ((covered & kind) && !cmd->held && !cmd->retail) continue;
+        for (int f = cmd->first; f < cmd->first + cmd->count; ++f) {
+            if (!gone[f] || !faces[f].world || faces[f].sprite || faces[f].q[0] < 0) continue;
+            if (cmd->held || cmd->retail) return VK_NULL_HANDLE;
+            programs |= kind;
+            if (faces[f].modelled && gone[f] == 1) {
+                covered |= kind;
+                break;
+            }
+        }
+    }
+    for (unsigned kind = PRIOR_FLAT; kind <= PRIOR_NEAREST; kind <<= 1) {
+        const int texture = kind != PRIOR_FLAT;
+        const int start = kind == PRIOR_NEAREST ? PIPE_NEAREST : 0;
+        if ((programs & kind) &&
+            (!get_pipeline(start + texture, 0, 0, VK_PRIOR_COLOR_STENCIL, 0) ||
+             !get_pipeline(start + (texture ? 8 : 0), 0, 0, VK_RESTORE_PRIOR_STENCIL, 1))) return VK_NULL_HANDLE;
+        if ((covered & kind) && !get_pipeline(start + (texture ? 8 : 0), 0, 0, VK_COVERED_PRIOR_STENCIL, 0))
+            return VK_NULL_HANDLE;
+    }
+    return programs ? mark : VK_NULL_HANDLE;
+}
+
+static void bind_prior_depth(VkCommandBuffer cb, const VkPriorDepthDraw *draw, int covered) {
+    p_vkCmdSetScissor(cb, 0, 1, &draw->clip);
+    p_vkCmdBindVertexBuffers(cb, 0, 1, &draw->buffer, &draw->offset);
+    const int stencil = covered ? VK_COVERED_PRIOR_STENCIL : VK_RESTORE_PRIOR_STENCIL;
+    const int program = draw->texture ? texture_program(&draw->push.textured, 8) : 0;
+    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, get_pipeline(program, 0, 0, stencil, !covered));
+    p_vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, covered ? 0 : VK_PRIOR_DEPTH_STENCIL_BIT);
+    if (draw->texture) {
+        TexPush push = draw->push.textured;
+        push.grown[3] = covered ? 0 : -2;
+        push.semipass = 0;
+        push.semi = -1;
+        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 1, &draw->texture, 0, NULL);
+        p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+    } else
+        p_vkCmdPushConstants(cb, s_pl_geo, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof draw->push.flat, &draw->push.flat);
+}
+
+static void prior_restore_depth(VkCommandBuffer cb, VkPipeline mark, VkRect2D region, const VkViewport *world_view) {
+    /* The clear value marks pixels where the current frame did not write any depth. */
+    const VkViewport screen = {0, 0, (float)region.extent.width, (float)region.extent.height, 1.f, 1.f};
+    p_vkCmdSetViewport(cb, 0, 1, &screen);
+    p_vkCmdSetScissor(cb, 0, 1, &region);
+    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mark);
+    p_vkCmdDraw(cb, 3, 1, 0, 0);
+    p_vkCmdSetViewport(cb, 0, 1, world_view);
+    for (unsigned i = 0; i < s_prior_depth_count; ++i) {
+        const VkPriorDepthDraw *draw = &s_prior_depth[i];
+        bind_prior_depth(cb, draw, 0);
+        p_vkCmdDraw(cb, draw->count, 1, 0, 0);
+    }
+    if (!s_prior_covered_count) return;
+    /* A transformed Z produces 1 - (1 - z) / clearance in the Vulkan viewport. */
+    VkViewport covered_view = *world_view;
+    covered_view.minDepth = 1.f - 1.f / 1.03f;
+    p_vkCmdSetViewport(cb, 0, 1, &covered_view);
+    for (unsigned i = 0; i < s_prior_depth_count; ++i) {
+        const VkPriorDepthDraw *draw = &s_prior_depth[i];
+        if (!draw->covered_count) continue;
+        bind_prior_depth(cb, draw, 1);
+        for (unsigned j = draw->covered_first; j - draw->covered_first < draw->covered_count; ++j) {
+            const VkPriorSpan span = s_prior_covered[j];
+            p_vkCmdDraw(cb, span.count, 1, span.first, 0);
+        }
+    }
+}
+
+static int recover_previous_effects(void) {
+    if (!s_motion_stats.departed_faces || !s_last_scene.has_effects) return 0;
+    const VkHistoryCommand *commands = s_now_scene.commands.data;
+    for (int index = s_now_scene.world_end; index < s_now_scene.nc; ++index)
+        if (commands[index].check) return 0;
+    return 1;
+}
+
+static PsxViewRotation replay_phase_view(float alpha) {
+    const PsxViewRotation before_view = s_last_scene.view, native_view = s_now_scene.view;
+    const int paired = s_last_scene.camera.mode == s_now_scene.camera.mode;
+    const float horizon = gpu_scene_horizon(paired, before_view.horizon, native_view.horizon, alpha);
+    const float center_x = paired ? before_view.center_x + alpha * (native_view.center_x - before_view.center_x)
+                                  : native_view.center_x;
+    return psx_view_rotation(0, 0, center_x, horizon, native_view.focal_x, native_view.focal_y);
+}
+
+/* No Vulkan commands or new device allocations are made before the WSI slot is acquired. */
+static void prepare_current_ranges(float alpha, uint64_t cutoff) {
+    s_prepared_current.ready = 0;
+    const uint64_t began = SDL_GetPerformanceCounter();
+    const uint64_t estimate = s_prepared_current.estimate ? s_prepared_current.estimate : SDL_GetPerformanceFrequency() / 750;
+    if (began >= cutoff || estimate >= cutoff - began) return;
+    const uint32_t slot = s_frame_idx % VK_FRAMES;
+    VkReplayBuffer *storage = &s_replay_buffers[slot];
+    const size_t needed = (size_t)(s_now_scene.nt + s_last_scene.nt) * 3 * sizeof(VkHistoryVertex);
+    if (storage->room < needed || p_vkGetFenceStatus(s_dev, s_fence[slot]) != VK_SUCCESS) return;
+    if (!s_projected_replay[slot]) return;
+    s_prepared_current.cutoff = cutoff;
+    s_prepared_current.count = 0;
+    s_prepared_current.boundary[0] = 0;
+    projection_reset(s_projected_replay[slot]);
+    s_projection_prepare_failed = 0;
+    s_projection_no_alloc = 1;
+    const int sky_end = s_motion_stats.departed_faces ? s_now_scene.first_world_command : 0;
+    const int world_end = recover_previous_effects() ? s_now_scene.world_end : sky_end;
+    const int limits[] = {0, sky_end, world_end, s_now_scene.nc};
+    const PsxViewRotation view = replay_phase_view(alpha);
+    size_t written = 0;
+    for (int segment = 0; segment < 3 && !s_projection_prepare_failed; ++segment) {
+        replay_layer(VK_NULL_HANDLE, storage, &written, &s_now_scene, alpha, &view, CURRENT_SCENE,
+                     limits[segment], limits[segment+1], 0);
+        s_prepared_current.boundary[segment+1] = s_prepared_current.count;
+    }
+    s_projection_no_alloc = 0;
+    if (s_projection_prepare_failed) return;
+    const uint64_t duration = SDL_GetPerformanceCounter() - began;
+    s_prepared_current.estimate = (s_prepared_current.estimate ? 3 * s_prepared_current.estimate + duration : 4 * duration) / 4;
+    s_prepared_current.bracket = s_bracket;
+    s_prepared_current.alpha = alpha;
+    s_prepared_current.slot = slot;
+    s_prepared_current.bytes = written;
+    s_prepared_current.ready = 1;
+}
+
+static void draw_current_ranges(VkCommandBuffer cb, VkReplayBuffer *storage, size_t *written, float alpha,
+                                const PsxViewRotation *view, int first, int last, int segment, int prepared) {
+    if (!prepared) {
+        replay_layer(cb, storage, written, &s_now_scene, alpha, view, CURRENT_SCENE, first, last, 0);
+        return;
+    }
+    for (int index = s_prepared_current.boundary[segment]; index < s_prepared_current.boundary[segment+1]; ++index) {
+        const VkPreparedDraw *draw = &s_prepared_current.draw[index];
+        replay_draw_range(cb, &s_now_scene, draw->command, 0, draw->range, NULL);
+    }
+}
+
+static void replay_scene_layers(VkCommandBuffer cb, VkReplayBuffer *storage, float alpha, int prepared,
+                                VkRect2D region, const VkViewport *viewport) {
+    const PsxViewRotation phase_view = replay_phase_view(alpha);
+    size_t written = prepared ? s_prepared_current.bytes : 0;
+    int first = 0;
+    VkPipeline mark_prior = VK_NULL_HANDLE;
+    s_prior_depth_count = s_prior_covered_count = 0;
+    if (s_motion_stats.departed_faces) {
+        /* Sky tiles overwrite colour but leave depth intact. Draw them before any recovered faces. */
+        first = s_now_scene.first_world_command;
+        draw_current_ranges(cb, storage, &written, alpha, &phase_view, 0, first, 0, prepared);
+        mark_prior = prepare_prior_layers();
+        replay_layer(cb, storage, &written, &s_last_scene, alpha, &phase_view, PREVIOUS_SURFACES, 0, s_last_scene.nc,
+                     mark_prior != VK_NULL_HANDLE);
+    }
+    if (recover_previous_effects()) {
+        /* Finish a disappearing flash against the current depth, before the HUD. */
+        draw_current_ranges(cb, storage, &written, alpha, &phase_view, first, s_now_scene.world_end, 1, prepared);
+        replay_layer(cb, storage, &written, &s_last_scene, alpha, &phase_view, PREVIOUS_EFFECTS, 0, s_last_scene.nc, 0);
+        first = s_now_scene.world_end;
+    }
+    draw_current_ranges(cb, storage, &written, alpha, &phase_view, first, s_now_scene.nc, 2, prepared);
+    if (s_prior_depth_count) prior_restore_depth(cb, mark_prior, region, viewport);
+}
+
 static int show_between(float alpha, int optional, int linear) {
     if (optional && !present_retire(0)) return 0;
     if (between_recording() && !use_geometry() && alpha > 0 && alpha < 1 && color_available()) {
         if (!color_resources())
             return 0;
+        ui_prepare_frame(s_color_top, s_color_surface < 0 && s_menu_pin, 1);
         flush_work();
         VkImage swap;
         VkCommandBuffer cb;
@@ -861,13 +1388,17 @@ static int show_between(float alpha, int optional, int linear) {
     const size_t need = (size_t)(s_last_scene.nt + s_now_scene.nt) * 3 * sizeof(VkHistoryVertex);
     if (!replay_buffer(storage, need))
         return 0;
+    const int prepared = s_prepared_current.ready && s_prepared_current.bracket == s_bracket &&
+        s_prepared_current.slot == slot && s_prepared_current.alpha == alpha;
+    s_prepared_current.ready = 0;
+    ui_prepare_frame(s_now_scene.top, 0, 1);
     flush_work();
     VkImage sc;
     VkCommandBuffer cb;
     uint32_t idx, fr;
     if (!acquire_frame(optional, 1, &sc, &cb, &idx, &fr))
         return 0;
-    projection_reset(s_projected_replay[fr]);
+    if (!prepared) projection_reset(s_projected_replay[fr]);
     s_between_drawing = 1;
     s_extra_alpha = alpha;
 #ifdef PSX_HAS_GAME_HOST
@@ -910,28 +1441,7 @@ static int show_between(float alpha, int optional, int linear) {
     replay_sky(cb, &s_now_scene, &s_last_scene, alpha, region);
     VkViewport vp = {0, 0, (float)(s_wide_w * s_scale), (float)(VRAM_H * s_scale), 0, 1};
     p_vkCmdSetViewport(cb, 0, 1, &vp);
-    size_t written = 0;
-    int first = 0;
-    if (s_motion_stats.departed_faces) {
-        /* Sky tiles overwrite colour but leave depth intact. Draw them before any recovered faces. */
-        first = s_now_scene.first_world_command;
-        replay_layer(cb, storage, &written, &s_now_scene, alpha, CURRENT_SCENE, 0, first);
-        replay_layer(cb, storage, &written, &s_last_scene, alpha, PREVIOUS_SURFACES, 0, s_last_scene.nc);
-    }
-    int recover_effects = s_motion_stats.departed_faces && s_last_scene.has_effects;
-    /* Even an unmasked STP pass writes stencil. Never let a historic flash mask a current HUD pixel. */
-    if (recover_effects) {
-        const VkHistoryCommand *commands = s_now_scene.commands.data;
-        for (int index = s_now_scene.world_end; index < s_now_scene.nc; ++index)
-            if (commands[index].check) { recover_effects = 0; break; }
-    }
-    if (recover_effects) {
-        /* Finish a disappearing flash against the current depth, before the HUD. */
-        replay_layer(cb, storage, &written, &s_now_scene, alpha, CURRENT_SCENE, first, s_now_scene.world_end);
-        replay_layer(cb, storage, &written, &s_last_scene, alpha, PREVIOUS_EFFECTS, 0, s_last_scene.nc);
-        first = s_now_scene.world_end;
-    }
-    replay_layer(cb, storage, &written, &s_now_scene, alpha, CURRENT_SCENE, first, s_now_scene.nc);
+    replay_scene_layers(cb, storage, alpha, prepared, region, &vp);
     p_vkCmdEndRenderPass(cb);
     ms_resolve_in(cb, i);
     s_between_source_y = s_now_scene.top;
@@ -950,10 +1460,12 @@ static int show_between(float alpha, int optional, int linear) {
     return shown;
 }
 int vk_renderer_set_interpolation(int enabled, double refresh, int requested, int mode) {
+    vkrt_barrier();
     if (enabled && (!s_present_fences || !s_live_extra_mode)) return 0;
     return vk_renderer_configure_interpolation(enabled,refresh,requested,mode);
 }
 int vk_renderer_configure_interpolation(int enabled, double refresh, int requested, int mode) {
+    vkrt_barrier();
 #ifdef PSX_DISABLE_FRAME_INTERPOLATION
     (void)refresh;
     (void)requested;
@@ -977,11 +1489,13 @@ int vk_renderer_configure_interpolation(int enabled, double refresh, int request
     return 1;
 #endif
 }
-int vk_renderer_records_geometry(void) { return between_recording() && use_geometry(); }
+int vk_renderer_records_geometry(void) {
+ return between_recording() && use_geometry(); }
 int vk_renderer_interpolation_enabled(void) {
     return between_recording();
 }
 void vk_renderer_interpolation_stats(uint64_t out[6]) {
+    vkrt_barrier();
     out[0] = s_base_count;
     out[1] = s_extra_count;
     out[2] = (uint64_t)s_now_scene.nt;
@@ -990,6 +1504,7 @@ void vk_renderer_interpolation_stats(uint64_t out[6]) {
     out[5] = s_skipped_extra;
 }
 int vk_renderer_shown_script(const PsxShownPicture *pictures, int count, uint64_t first, uint64_t period) {
+    vkrt_barrier();
     if (!s_ctx_ok || !s_between_on || !pictures || count <= 0 || !period)
         return 0;
     PsxShownPicture *copy = malloc((size_t)count * sizeof *copy);
@@ -1002,6 +1517,7 @@ int vk_renderer_shown_script(const PsxShownPicture *pictures, int count, uint64_
     return 1;
 }
 void vk_renderer_shown_counts(unsigned *shown, unsigned *missed, unsigned *late, unsigned *timeouts, unsigned *left) {
+    vkrt_barrier();
     if (shown)
         *shown = s_vk_script.shown;
     if (missed)
@@ -1059,6 +1575,7 @@ static int play_script(int surface, int y, int h, int linear) {
 }
 void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle, void (*wait_until)(uint64_t),
                              int allowed, int linear) {
+    vkrt_barrier();
     s_native_target = 0;
     s_vk_cycle = cycle;
     const int menu = allowed >= PSX_VK_PACE_MENU && between_recording() &&
@@ -1155,8 +1672,10 @@ void vk_renderer_before_pace(uint64_t deadline, double period_ms, uint64_t cycle
                 prepared = 1;
             }
             const uint64_t lead = phase ? step - step / 8 : psx_live_presentation_lead(step, guard, step / 8);
-            if (target > lead && SDL_GetPerformanceCounter() < target - lead)
+            if (target > lead && SDL_GetPerformanceCounter() < target - lead) {
+                if (use_geometry()) prepare_current_ranges(alpha, target - lead);
                 wait_until(target - lead);
+            }
             if (phase && alpha > 1.f / s_cadence.slots && !present_retire(1)) break;
             const uint64_t began = SDL_GetPerformanceCounter();
             if (began >= cutoff || cutoff - began <= guard || began >= target + step / 4) break;

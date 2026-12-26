@@ -25,8 +25,11 @@ static unsigned vk_ddgi_program(const char *vertex, const char *fragment) {
     return 0;
 }
 static DdgiFrame s_vk_light_before, s_vk_light_now;
+int psx_ddgi_vk_probe_view(void) { return s_ddgi_light_view; }
+
 int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int target_w, int target_h, int x, int y,
-                       int ao_mode, const GpuSceneLighting *light, int between, float alpha,
+                       int ao_mode, const GpuSceneLighting *light, const float uv[4], const float ao_grid[2],
+                       int between, float alpha,
                        int multisamples, const float clear[3]) {
     if (!ddgi_wanted())
         return 0;
@@ -48,14 +51,12 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
         ddgi_present_between(&s_vk_light_before, &s_vk_light_now, alpha);
     else
         s_ddgi_ctx[0].frame = s_vk_light_now;
-    const int top = between ? 0 : source_y;
-    const float lower = (float)top / VRAM_H, upper = (float)(top + height) / VRAM_H;
     const int w = width * scale, h = VRAM_H * scale;
     const PsxCameraProjection lens = light->lens;
     const float fx = light->projection[0], fy = light->projection[1];
     const float cx = light->projection[2], cy = light->centre_y;
-    ddgi_lamp_pass(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, fx, fy, cx, cy, w, h, scale, 0, lower, 1,
-                   upper, target_w, target_h, lens, light->teleport_warp, 0);
+    ddgi_lamp_pass(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, fx, fy, cx, cy, w, h, scale,
+                   uv[0], uv[1], uv[2], uv[3], target_w, target_h, lens, light->teleport_warp, 0);
     vk_light_fbo(PSXGL_FRAMEBUFFER, 0);
     vk_light_rect(0, x, y, target_w, target_h);
     vk_light_enable(GL_BLEND, 0);
@@ -68,7 +69,8 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     const DdgiGlow glow = multisamples > 1 ? (DdgiGlow){VK_LIGHT_COLOR_MS, multisamples} : (DdgiGlow){0, 0};
     const int mix =
         vk_light_ok() && ddgi_mix_begin(context, VK_LIGHT_COLOR, VK_LIGHT_DEPTH, glow, fx, fy, cx, cy,
-                                        w, h, scale, 0, lower, 1, upper, (float)x, (float)y, (float)ao_mode, 0, lens, 1.0f, 1.0f);
+                                        w, h, scale, uv[0], uv[1], uv[2], uv[3], (float)x, (float)y, (float)ao_mode, 0,
+                                        lens, ao_grid[0], ao_grid[1]);
     if (mix)
         vk_light_draw(0, 3);
     const int good = mix && vk_light_ok();

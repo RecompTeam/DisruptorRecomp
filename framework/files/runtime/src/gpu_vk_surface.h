@@ -3,6 +3,14 @@
 
 #include <vulkan/vulkan.h>
 
+/* Interpolate the edges first. Only the sampler knows the physical size of a supersampled texel. */
+static inline void vk_surface_uv(float uv[4], int x, int y, int width, int height, int image_width, int image_height) {
+    uv[0] = (float)x / image_width;
+    uv[1] = (float)y / image_height;
+    uv[2] = (float)(x + width) / image_width;
+    uv[3] = (float)(y + height) / image_height;
+}
+
 static inline int vk_surface_color_rank(VkFormat format) {
     switch (format) {
         case VK_FORMAT_B8G8R8A8_UNORM: return 0;

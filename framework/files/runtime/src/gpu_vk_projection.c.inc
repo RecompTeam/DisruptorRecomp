@@ -17,6 +17,22 @@ typedef struct {
 static GpuTemporalBuffer s_projection_scratch;
 static VkProjectedChunk *s_projected_replay[VK_FRAMES];
 static uint32_t s_projected_first[VK_TBUF_VERTS/3 + 1];
+static int s_projection_no_alloc, s_projection_prepare_failed;
+
+/* Rotate a homogeneous vertex around X without making a near corner divide by w. */
+static void rotate_scene_pitch(float focal_y, float centre_x, float from_y, float to_y,
+                                float sine, float cosine, float *x, float *y, float *w, float *z) {
+    if (sine == 0.f || focal_y <= 1.f)
+        return;
+    const float ray_y = (*y - from_y * *w) / focal_y;
+    const float next_w = cosine * *w - sine * ray_y;
+    const float difference = next_w - *w;
+    *x += centre_x * difference;
+    *y = to_y * next_w + focal_y * (cosine * ray_y + sine * *w);
+    if (*z != 0.f)
+        *z += difference;
+    *w = next_w;
+}
 
 static void projection_reset(VkProjectedChunk *chunk) {
     for (; chunk; chunk = chunk->next) chunk->used = 0;
@@ -46,6 +62,7 @@ static void projection_shutdown(void) {
 static VkProjectedChunk *projection_chunk(VkProjectedChunk **head, size_t bytes) {
     while (*head && (*head)->size - (*head)->used < bytes) head = &(*head)->next;
     if (*head) return *head;
+    if (s_projection_no_alloc) { s_projection_prepare_failed = 1; return NULL; }
     VkProjectedChunk *chunk = calloc(1,sizeof *chunk);
     if (!chunk) return NULL;
     chunk->size = SDL_max(bytes, 1024u * 1024u);
@@ -59,13 +76,22 @@ static VkProjectedChunk *projection_chunk(VkProjectedChunk **head, size_t bytes)
     return chunk;
 }
 
+/* Negative distances on one plane cannot contribute to any covered sample. */
+static int projected_outside_column(const TexVert vertices[3], int plane) {
+    const float a = vertices[0].v[plane], b = vertices[1].v[plane], c = vertices[2].v[plane];
+    return a < 0.f && b < 0.f && c < 0.f && isfinite(a + b + c);
+}
+
 static int project_vertices(VkProjectedChunk **page, const void *source, uint32_t count, int textured,
-                            float cx, float cy, int remap, VkProjectedRange *out) {
-    const PsxCameraProjection lens = vk_view_lens();
+                            float cx, float cy, int remap, const PsxCameraPresentBand *camera, VkProjectedRange *out) {
+    const int stored = camera && camera->valid && camera->fx > 1.f && camera->fy > 1.f;
+    const double fx = stored ? camera->fx : s_view.focal_x, fy = stored ? camera->fy : s_view.focal_y;
+    const double compression = psx_camera_compression(stored ? camera->mode : s_view_mode, s_wide_w * 0.5, fx);
+    const PsxCameraProjection lens = psx_camera_projection(0.0, fx, fy, s_wide_w * 0.5, compression);
     if (!lens.compression || !count || count % 3 || (remap && count > VK_TBUF_VERTS)) return 0;
     const int stride = textured ? TEXV : 10, place = textured ? 19 : 6, depth = textured ? 23 : 9;
     const size_t bytes = stride * sizeof(float);
-    const double half_width = s_wide_w / (2.0 * s_view.focal_x), half_height = 120.0 / s_view.focal_y;
+    const double half_width = s_wide_w / (2.0 * fx), half_height = 120.0 / fy;
     PsxViewCorner pieces[PSX_VIEW_PIECES_MAX];
     int reuse[PSX_VIEW_PIECES_MAX];
     uint32_t used = 0;
@@ -73,6 +99,13 @@ static int project_vertices(VkProjectedChunk **page, const void *source, uint32_
     for (uint32_t first = 0; first < count; first += 3) {
         if (remap) s_projected_first[first / 3] = used;
         const unsigned char *src = (const unsigned char *)source + first * bytes;
+        if (textured && s_ms_count == VK_SAMPLE_COUNT_1_BIT) {
+            const TexVert *triangle = (const TexVert *)src;
+            if (projected_outside_column(triangle, 25) || projected_outside_column(triangle, 26)) {
+                changed = 1;
+                continue;
+            }
+        }
         float tri[3][TEXV];
         for (int j = 0; j < 3; ++j) memcpy(tri[j], src + j*bytes, bytes);
         int world = textured ? tri[0][24] > 0.5f : tri[0][9] || tri[1][9] || tri[2][9];
@@ -81,8 +114,8 @@ static int project_vertices(VkProjectedChunk **page, const void *source, uint32_
         if (world) {
             for (int j = 0; j < 3; ++j) {
                 const double weight = tri[j][place+2];
-                rays[j] = (PsxCameraRay){(tri[j][place] - cx*weight)/s_view.focal_x,
-                                         (tri[j][place+1] - cy*weight)/s_view.focal_y,weight};
+                rays[j] = (PsxCameraRay){(tri[j][place] - cx*weight)/fx,
+                                         (tri[j][place+1] - cy*weight)/fy,weight};
                 if (!isfinite(rays[j].x+rays[j].y+weight)) return 0;
             }
             split = psx_view_split_triangle_reuse(rays,half_width,half_height,pieces,reuse);
@@ -92,6 +125,10 @@ static int project_vertices(VkProjectedChunk **page, const void *source, uint32_
         if (!produced) continue;
         const size_t need = ((size_t)used + produced) * bytes;
         if (need > 64u * 1024u * 1024u) return 0;
+        if (s_projection_no_alloc && s_projection_scratch.capacity < need) {
+            s_projection_prepare_failed = 1;
+            return 0;
+        }
         unsigned char *store = gpu_temporal_reserve(&s_projection_scratch, need);
         if (!store) return 0;
         unsigned char *dst = store + used*bytes;
@@ -118,8 +155,8 @@ static int project_vertices(VkProjectedChunk **page, const void *source, uint32_
                 }
             }
             const double weight = vertex[place+2];
-            const PsxCameraRay point = {(vertex[place]-cx*weight)/s_view.focal_x,
-                                        (vertex[place+1]-cy*weight)/s_view.focal_y,weight};
+            const PsxCameraRay point = split < 0 ? rays[j] : (PsxCameraRay){
+                (vertex[place]-cx*weight)/fx, (vertex[place+1]-cy*weight)/fy, weight};
             const PsxCameraPoint projected = psx_camera_project(lens,point);
             vertex[place] = (float)(cx*projected.depth + projected.x);
             vertex[place+1] = (float)(cy*projected.depth + projected.y);

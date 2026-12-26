@@ -5,6 +5,7 @@ static struct {
     int prior_x, prior_y, prior_first, valid;
 } s_fade = {.power = 1, .step = 1};
 void vk_renderer_set_fade(int on, int rows, float start, float step, float side, int power) {
+    vkrt_barrier();
     step = step > 0 ? step : 1;
     power = SDL_clamp(power, 1, 3);
     if (s_fade.on == (on != 0) && s_fade.rows == rows && s_fade.start == start && s_fade.step == step &&
@@ -21,6 +22,7 @@ void vk_renderer_set_fade(int on, int rows, float start, float step, float side,
     s_fade.power = power;
 }
 void vk_renderer_set_fade_blocks(const int *blocks, int count) {
+    vkrt_barrier();
     count = blocks ? SDL_clamp(count, 0, 64) : 0;
     size_t bytes = (size_t)count * 2 * sizeof(int);
     if (s_fade.count == count && (!bytes || !memcmp(s_fade.blocks, blocks, bytes)))

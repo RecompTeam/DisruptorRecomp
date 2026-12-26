@@ -3,6 +3,7 @@
 #include "gpu_render.h"
 #include "gpu_vk_renderer.h"
 #include "gpu_vk_surface.h"
+#include "gpu_vk_batch.h"
 #include "gpu_vk_light_graph.h"
 #include "gpu_vram_dirty.h"
 #include "host_osd.h"
@@ -10,6 +11,7 @@
 #include "psx_rewind.h"
 #include "psx_sdl.h"
 #include "video_telemetry.h"
+#include "vulkan_test_backend.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -53,8 +55,10 @@ void gpu_shown_snapshot_store(uint8_t *rgb, int w, int h, int sequence) {
     free(rgb);
 }
 void psx_ddgi_end_vk(void) {}
+int psx_ddgi_vk_probe_view(void) { return 0; }
 int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int target_w, int target_h, int x, int y,
-                       int mode, const GpuSceneLighting *light, int between, float alpha, int samples,
+                       int mode, const GpuSceneLighting *light, const float uv[4], const float ao_grid[2],
+                       int between, float alpha, int samples,
                        const float clear[3]) {
     (void)source_y;
     (void)height;
@@ -66,6 +70,8 @@ int psx_ddgi_render_vk(int source_y, int height, int width, int scale, int targe
     (void)y;
     (void)mode;
     (void)light;
+    (void)uv;
+    (void)ao_grid;
     (void)between;
     (void)alpha;
     (void)samples;
@@ -247,12 +253,19 @@ static int geometry(const GpuRenderBackend *gpu, int width) {
     gpu->set_precise_triangle(1, (150 << 16) + 16384, 8 << 16, (165 << 16) + 16384, 8 << 16, (150 << 16) + 16384,
                               23 << 16);
     gpu->draw_flat_triangle(120, 8, 135, 8, 120, 23, 0x001f);
+    gpu->draw_flat_rect(0, 48, 320, 4, 0x0129);
     if (!expect_pixel(gpu, 122, 10, 0x001f, "canonical triangle") ||
+        !expect_pixel(gpu, 160, 50, 0x0129, "canonical overlay") ||
         !expect_pixel(gpu, 152, 10, 0x2314, "display-only coordinates preserve previous VRAM"))
         return 0;
-    if (!read_display(gpu, width) || (display_pixel(width, margin + 152, 10) & 0x00ff0000) == 0 ||
+    if (!read_display(gpu, width) || display_pixel(width, margin + 152, 10) != 0xf80000u ||
         display_pixel(width, margin + 122, 10) != 0) {
         fprintf(stderr, "display-only geometry failed at width %d\n", width);
+        return 0;
+    }
+    if (display_pixel(width, 2, 50) != 0x484800u || display_pixel(width, width - 3, 50) != 0x484800u) {
+        fprintf(stderr, "flat overlay RGB at width %d: %06x / %06x\n", width,
+                display_pixel(width, 2, 50), display_pixel(width, width - 3, 50));
         return 0;
     }
     const uint16_t texels[] = {0x001f, 0x7c00};
@@ -389,14 +402,14 @@ static int pitched_wall(const GpuRenderBackend *gpu) {
     gpu->wide_clear(0, 0, 240, 0x2288);
     gpu->draw_flat_rect(310, 3, 1, 1, 0x7c00);
     vk_renderer_visit_view_link(face.before);
-    if (!read_display(gpu, 320) || display_pixel(320, 310, 3) != 0x0000ffu)
+    if (!read_display(gpu, 320) || display_pixel(320, 310, 3) != 0x0000f8u)
         return 0;
     vk_renderer_visit_view_link(face.bucket);
     vk_renderer_visit_view_link(face.before);
     if (!read_display(gpu, 320) || display_pixel(320, 310, 3) != 0xff0000u || gpu->vram_read(310, 3) != 0x7c00)
         return 0;
     gpu->draw_flat_rect(310, 3, 1, 1, 0x03e0);
-    if (!read_display(gpu, 320) || display_pixel(320, 310, 3) != 0x00ff00u)
+    if (!read_display(gpu, 320) || display_pixel(320, 310, 3) != 0x00f800u)
         return 0;
     gpu->wide_clear(0, 0, 240, 0x2288);
     vk_renderer_visit_view_link(face.bucket);
@@ -425,7 +438,181 @@ static int pitched_wall(const GpuRenderBackend *gpu) {
     return 1;
 }
 
+static int expect_wide_samples(int expected, const char *scenario) {
+    const int actual = vk_renderer_test_samples(0);
+    if (actual == expected) return 1;
+    fprintf(stderr, "%s used %d samples, expected %d\n", scenario, actual, expected);
+    return 0;
+}
+
+static int expect_resize_color(int x, int y, uint32_t expected, const char *scenario) {
+    /* The first subpixel can retain partial MSAA coverage at the vertical edge. */
+    const size_t center = display_offset(400, x, y) + scale / 2;
+    const uint32_t color = picture[center] & 0x00ffffff;
+    if (color == expected) return 1;
+    fprintf(stderr, "%s at %d,%d scale %d: expected %06x, got %06x\n", scenario, x, y, scale,
+            (unsigned)expected, (unsigned)color);
+    return 0;
+}
+
+static int expect_resize_pixel(const GpuRenderBackend *gpu, int samples, int x, int y, const char *scenario) {
+    if (!read_display(gpu, 400)) {
+        fprintf(stderr, "%s could not read the wide display at scale %d\n", scenario, scale);
+        return 0;
+    }
+    return expect_wide_samples(samples, scenario) && expect_resize_color(x, y, 0xf80000u, scenario);
+}
+
+static int sprite_depth(const GpuRenderBackend *gpu, int samples) {
+    const int width = 400, margin = 40, left = 96, right = 120, masked = 144, y = 24, band = 44;
+    const uint16_t texels[] = {0x001f, 0x801f, 0x7c00};
+    const float sides[4] = {0};
+    gpu->wide_configure(width, margin);
+    gpu->wide_set_target(0);
+    gpu->wide_clear(0, 0, 64, 0);
+    gpu->set_geometry_correction(1);
+    gpu->set_draw_area(0, 0, 319, 63);
+    gpu->set_draw_offset(0, 0);
+    gpu->set_presentation_yaw(0, 256, 160, 120, 160, 160);
+    gpu->set_texture_filter(0);
+    gpu->set_mask_bits(0, 0);
+    gpu->set_color_modulation(128, 128, 128, 1);
+    gpu->vram_transfer_in(640, 32, 3, 1, texels);
+    vk_renderer_set_sprite_depth_read(0);
+
+    gpu->set_semi_transparency(0, 0);
+    gpu->set_temporal_sprite(100.f, sides);
+    gpu->draw_textured_rect_scaled(left, y, 12, 8, 0, 32, 1, 33, 0, 0, 0x10a);
+    gpu->set_semi_transparency(1, 1);
+    gpu->set_temporal_sprite(100.f, sides);
+    gpu->draw_textured_rect_scaled(right, y, 12, 8, 1, 32, 2, 33, 0, 0, 0x10a);
+    gpu->set_semi_transparency(0, 0);
+    /* Set stencil without putting any foreground depth in front of either sprite. */
+    gpu->wide_clear(0, band, 4, 0x83e0);
+    gpu->set_mask_bits(1, 1);
+    gpu->set_temporal_sprite(100.f, sides);
+    gpu->draw_textured_rect_scaled(masked, band, 12, 8, 0, 32, 1, 33, 0, 0, 0x10a);
+    gpu->set_mask_bits(0, 0);
+    gpu->wide_disable_target();
+    gpu->wide_set_target(0);
+    gpu->set_semi_transparency(0, 0);
+    gpu->set_temporal_sprite(180.f, sides);
+    gpu->draw_textured_rect_scaled(left, y, 12, 8, 2, 32, 3, 33, 0, 0, 0x10a);
+    gpu->set_temporal_sprite(180.f, sides);
+    gpu->draw_textured_rect_scaled(right, y, 12, 8, 2, 32, 3, 33, 0, 0, 0x10a);
+    gpu->set_temporal_sprite(180.f, sides);
+    gpu->draw_textured_rect_scaled(masked, band, 12, 8, 2, 32, 3, 33, 0, 0, 0x10a);
+    const int readable = read_display(gpu, width);
+    if (readable) {
+        const uint32_t blocked = display_pixel(width, margin + masked + 4, band + 2);
+        const uint32_t accepted = display_pixel(width, margin + masked + 4, band + 6);
+        if (blocked != 0x0000ffu || accepted != 0xff0000u) {
+            fprintf(stderr, "Held sprite mask: expected blue/red, got %06x/%06x\n", (unsigned)blocked, (unsigned)accepted);
+            return 0;
+        }
+    }
+    const uint32_t opaque = readable ? display_pixel(width, margin + left + 4, y + 3) : 0;
+    const uint32_t translucent = readable ? display_pixel(width, margin + right + 4, y + 3) : 0;
+    const uint16_t native_left = gpu->vram_read(left + 4, y + 3), native_right = gpu->vram_read(right + 4, y + 3);
+    const int correct = readable && expect_wide_samples(samples, "Held sprite depth test") &&
+                        opaque == 0xff0000u && translucent == 0x0000ffu &&
+                        native_left == 0x7c00u && native_right == 0x7c00u;
+    vk_renderer_set_sprite_depth_read(1);
+    if (!correct)
+        fprintf(stderr, "Held sprite depth at scale %d, requested samples %d, readable %d: "
+                        "opaque %06x, translucent %06x, guest VRAM %04x/%04x\n",
+                scale, vk_renderer_multisampling(), readable, (unsigned)opaque, (unsigned)translucent,
+                (unsigned)native_left, (unsigned)native_right);
+    return correct;
+}
+
+static int sprite_draw_offset(const GpuRenderBackend *gpu) {
+    const int width = 400, margin = 40, x = 96, y = 136, first_row = 128;
+    const uint16_t red = 0x001f;
+    const float sides[4] = {0};
+    gpu->wide_configure(width, margin);
+    gpu->wide_set_target(0);
+    gpu->set_draw_area(0, 0, 319, 239);
+    gpu->set_draw_offset(0, 0);
+    gpu->set_geometry_correction(1);
+    gpu->set_presentation_yaw(0, 256, 160, 120, 160, 160);
+    gpu->set_mask_bits(0, 0);
+    gpu->set_semi_transparency(0, 0);
+    gpu->set_texture_filter(0);
+    gpu->set_color_modulation(128, 128, 128, 1);
+    gpu->vram_transfer_in(640, 32, 1, 1, &red);
+    gpu->wide_clear(0, 0, 240, 0);
+    gpu->set_world_triangle(1);
+    gpu->set_precise_triangle(1, x << 16, y << 16, (x + 24) << 16, y << 16, x << 16, (y + 24) << 16);
+    gpu->set_temporal_depth_triangle(1, 90.f, 90.f, 90.f);
+    gpu->draw_flat_triangle(x, y, x + 24, y, x, y + 24, 0x03e0);
+    vk_renderer_set_sprite_depth_read(1);
+    gpu->set_temporal_sprite(100.f, sides);
+    gpu->draw_textured_rect_scaled(x, y, 12, 8, 0, 32, 1, 33, 0, 0, 0x10a);
+    gpu->set_draw_offset(0, 240);
+
+    const int count = gpu->render_wide_display(picture, width * scale * 4, 0, first_row, 64);
+    const uint32_t color = count ? display_pixel(width, margin + x + 4, y + 3 - first_row) : 0;
+    gpu->set_draw_offset(0, 0);
+    if (color != 0xff0000u)
+        fprintf(stderr, "Pending sprite after draw offset change: %06x at scale %d\n", (unsigned)color, scale);
+    return color == 0xff0000u;
+}
+
+static int camera_band_latch(const GpuRenderBackend *gpu) {
+    const int width = 400, x = 112, y = 24, sample_x = 162;
+    const uint16_t red = 0x001f;
+    const float sides[4] = {0};
+    gpu->wide_configure(width, 40);
+    gpu->wide_set_target(0);
+    gpu->set_draw_area(0, 0, 319, 239);
+    gpu->set_draw_offset(0, 0);
+    gpu->set_geometry_correction(1);
+    gpu->set_presentation_yaw(0, 256, 160, 120, 128, 128);
+    gpu->set_texture_filter(0);
+    gpu->set_mask_bits(0, 0);
+    gpu->set_semi_transparency(0, 0);
+    gpu->set_color_modulation(128, 128, 128, 1);
+    gpu->vram_transfer_in(640, 32, 1, 1, &red);
+    for (int clear = 0; clear < 2; ++clear) {
+        gpu->wide_clear(0, 0, 240, 0);
+        gpu->set_presentation_yaw(0, 256, 160, 144.41731, 128, 128);
+        gpu->set_temporal_sprite(180.f, sides);
+        gpu->draw_textured_rect_scaled(x, y, 12, 8, 0, 32, 1, 33, 0, 0, 0x10a);
+        if (!read_display(gpu, width))
+            return 0;
+        const uint32_t old_position = display_pixel(width, sample_x, 27);
+        const uint32_t new_position = display_pixel(width, sample_x, 42);
+        if (old_position != (clear ? 0u : 0xff0000u) || new_position != (clear ? 0xff0000u : 0u)) {
+            fprintf(stderr, "Camera band clear %d at scale %d: old position %06x, new position %06x\n",
+                    clear, scale, (unsigned)old_position, (unsigned)new_position);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int texture_batch_ranges(void) {
+    const VkTextureSpan mixed[] = {{0,0,0}, {6,2,1}, {9,3,0}, {15,5,1}};
+    const uint16_t expected[] = {0,1,2,3,4,5,9,10,11,12,13,14};
+    uint16_t indices[18] = {0};
+    if (vk_canonical_indices(indices, mixed, 4, 18) != 12 || memcmp(indices, expected, sizeof expected))
+        return 0;
+    const VkTextureSpan single[] = {{0,0,1}, {3,1,0}, {6,2,1}};
+    const VkTextureSpan broken[] = {{0,0,0}, {4,1,1}, {6,2,0}};
+    return !vk_canonical_indices(indices, single, 3, 9) && !vk_canonical_indices(indices, broken, 3, 9) &&
+           !vk_canonical_indices(NULL, mixed, 4, 18) && !vk_canonical_indices(indices, mixed, 4, 65538) &&
+           vk_world_depth_in_range(40.f, 2.f, 20.f, 4.f) &&
+           !vk_world_depth_in_range(40.f, 2.f, 1.f, 0.999995f) &&
+           !vk_world_depth_in_range(40.f, 2.f, 1.f, -0.001f) &&
+           !vk_world_depth_in_range(40.f, 2.f, 0.f, 0.f) && !vk_world_depth_in_range(NAN, 2.f, 1.f, .5f);
+}
+
+int gpu_hd_textures_active(void) { return 0; }
+#include "recorder_packets.inc"
+
 int main(int argc, char **argv) {
+    if (!texture_batch_ranges()) return 1;
     const int require_capture = argc > 1 && strcmp(argv[1], "pixels") == 0;
     if (argc > 1 && strcmp(argv[1], "4") == 0)
         scale = 4;
@@ -440,6 +627,10 @@ int main(int argc, char **argv) {
                                           {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}};
     if (vk_surface_choose(formats, 3).format != VK_FORMAT_R8G8B8A8_UNORM)
         return 1;
+    float uv[4];
+    vk_surface_uv(uv, 64, 240, 320, 1, 1024, 512);
+    if (uv[0] != 64.f / 1024 || uv[1] != 240.f / 512 || uv[2] != 384.f / 1024 || uv[3] != 241.f / 512)
+        return 1;
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
         return 77;
     SDL_Window *window =
@@ -453,49 +644,99 @@ int main(int argc, char **argv) {
     gpu->init(vram);
     gpu->set_scale(scale);
     const int initialized = vk_renderer_init_context(window);
-    const int pixels = initialized && vk_renderer_snapshot_supported();
-    if (require_capture && initialized && !pixels) {
+    const int recorder_mode = argc > 1 && (!strcmp(argv[1], "recorder-on") || !strcmp(argv[1], "recorder-off"));
+    if (!initialized) {
+        const int unavailable = recorder_mode && vk_renderer_test_context_unavailable();
+        fprintf(stderr, "%s\n", unavailable ? "No compatible Vulkan adapter for the recorder test" :
+                                               "Vulkan renderer initialization failed");
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return unavailable ? 77 : 1;
+    }
+    if (recorder_mode) {
+        const int enabled = !strcmp(argv[1], "recorder-on");
+        const int ok = recorder_packet_regression(gpu, &display, enabled);
+        vk_renderer_shutdown();
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return ok ? 0 : 1;
+    }
+    if (scale == 4) {
+        const int supported = vk_renderer_test_supports_samples(4);
+        if (supported != 1) {
+            fprintf(stderr, "%s\n", supported == 0 ? "Vulkan adapter does not support the 4x MSAA test" :
+                                                      "Could not query Vulkan 4x MSAA support");
+            vk_renderer_shutdown();
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            return supported == 0 ? 77 : 1;
+        }
+    }
+    const int pixels = vk_renderer_snapshot_supported();
+    if (require_capture && !pixels) {
         fprintf(stderr, "Surface does not support Vulkan image capture\n");
         vk_renderer_shutdown();
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 77;
     }
-    int ok = initialized && gpu_packets(gpu) && geometry(gpu, 320) && geometry(gpu, 400);
-    if (ok && scale == 4 && vk_renderer_internal_scale_live_capable()) {
+    int ok = gpu_packets(gpu) && geometry(gpu, 320) && geometry(gpu, 400);
+    if (ok && scale == 4) {
         uint16_t before[24], after[24];
         gpu->vram_transfer_out(192, 39, 24, 1, before);
         vk_renderer_set_multisampling(4, 1);
+        gpu->wide_configure(400, 40);
         gpu->set_mask_bits(1, 0);
         gpu->wide_set_target(0);
         gpu->draw_flat_rect(8, 8, 2, 2, 0x801f);
-        ok = vk_renderer_set_internal_scale_live(2) == 2;
-        scale = 2;
-        if (ok)
-            ok = read_display(gpu, 400) && (display_pixel(400, 192, 10) & 0xff0000u) != 0;
+        /* MSAA retirement takes sample zero for stencil. Probe inside the rectangle, away from partial coverage. */
+        ok = expect_resize_pixel(gpu, 4, 49, 9, "Live resize input");
+        if (ok) {
+            const int resized = vk_renderer_set_internal_scale_live(2);
+            if (resized != 2) {
+                fprintf(stderr, "Could not resize the MSAA surface to scale 2, got %d\n", resized);
+                ok = 0;
+            } else {
+                scale = 2;
+                ok = expect_resize_pixel(gpu, 4, 49, 9, "Live resize output") &&
+                     expect_resize_color(192, 10, 0xf80000u, "Display-only geometry after live resize");
+            }
+        }
         vk_renderer_set_multisampling(1, 0);
+        gpu->wide_configure(400, 40);
         gpu->wide_set_target(0);
         gpu->set_mask_bits(0, 1);
-        gpu->draw_flat_rect(8, 8, 2, 2, 0x7c00);
+        gpu->draw_flat_rect(8, 8, 4, 2, 0x7c00);
         if (ok)
-            ok = read_display(gpu, 400) && (display_pixel(400, 48, 8) & 0xff0000u) != 0 &&
-                 (display_pixel(400, 48, 8) & 0xffu) == 0;
+            ok = expect_resize_pixel(gpu, 1, 49, 9, "Mask after disabling MSAA") &&
+                 expect_resize_color(50, 9, 0x0000f8u, "Unmasked draw after disabling MSAA") &&
+                 expect_resize_color(51, 9, 0x0000f8u, "Unmasked interior after disabling MSAA");
         gpu->set_mask_bits(0, 0);
         gpu->wide_copy_rows(0, 8, 8, 16, 8, 2, 2);
         gpu->set_mask_bits(0, 1);
-        gpu->draw_flat_rect(16, 8, 2, 2, 0x7c00);
+        gpu->draw_flat_rect(16, 8, 4, 2, 0x7c00);
         if (ok)
-            ok = read_display(gpu, 400) && (display_pixel(400, 56, 8) & 0xff0000u) != 0 &&
-                 (display_pixel(400, 56, 8) & 0xffu) == 0;
+            ok = expect_resize_pixel(gpu, 1, 57, 9, "Mask after copying the resized region") &&
+                 expect_resize_color(58, 9, 0x0000f8u, "Unmasked draw after copying the resized region") &&
+                 expect_resize_color(59, 9, 0x0000f8u, "Unmasked interior after copying the resized region");
         gpu->set_mask_bits(0, 0);
         gpu->draw_flat_rect(12, 8, 2, 2, 0x03e0);
-        if (ok)
-            ok = vk_renderer_set_internal_scale_live(4) == 4;
-        scale = 4;
+        if (ok) {
+            const int restored = vk_renderer_set_internal_scale_live(4);
+            if (restored == 4) scale = 4;
+            else {
+                fprintf(stderr, "Could not restore internal scale 4, got %d\n", restored);
+                ok = 0;
+            }
+        }
         gpu->vram_transfer_out(192, 39, 24, 1, after);
-        ok = ok && !memcmp(before, after, sizeof before);
-        if (!ok)
-            fprintf(stderr, "live scale lost a displayed triangle or guest VRAM words\n");
+        for (int i = 0; i < 24; ++i) {
+            if (before[i] == after[i]) continue;
+            fprintf(stderr, "Live resize changed guest VRAM at %d,39 from %04x to %04x\n", 192 + i,
+                    (unsigned)before[i], (unsigned)after[i]);
+            ok = 0;
+            break;
+        }
     }
     if (ok) {
         for (size_t i = 0; i < sizeof text_pixels / sizeof *text_pixels; ++i)
@@ -522,12 +763,24 @@ int main(int argc, char **argv) {
             ok = ok && milliseconds > 0;
         vk_renderer_gpu_busy_enable(0);
     }
+    draw_osd = 0;
+    if (ok)
+        ok = vk_renderer_test_prior_layer() && vk_renderer_test_replay_sprite_mask();
+    if (ok && require_capture)
+        ok = vk_renderer_test_present_strip();
     if (ok) {
-        draw_osd = 0;
-        ok = color_mode_case(gpu, 0, pixels) && color_mode_case(gpu, 1, pixels) && pitched_wall(gpu);
+        ok = color_mode_case(gpu, 0, pixels) && color_mode_case(gpu, 1, pixels) && pitched_wall(gpu) &&
+             sprite_depth(gpu, 1) && sprite_draw_offset(gpu);
     }
-    if (initialized)
-        vk_renderer_shutdown();
+    if (ok && scale == 4) {
+        vk_renderer_set_multisampling(4, 1);
+        ok = sprite_depth(gpu, 4);
+    }
+    if (ok) {
+        vk_renderer_set_multisampling(1, 0);
+        ok = camera_band_latch(gpu) && vk_renderer_test_camera_bands();
+    }
+    vk_renderer_shutdown();
     ok = ok && (!pixels || got_thumbnail);
     SDL_DestroyWindow(window);
     SDL_Quit();

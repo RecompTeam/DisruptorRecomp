@@ -108,7 +108,7 @@ static int color_resources(void) {
         VkDescriptorImageInfo images[2] = {
             {s_pp_near, s_color_images[1 - i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {s_pp_near, s_color_images[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-        effect_descriptors(s_color_images[i].set, images);
+        effect_descriptors(s_color_images[i].set, images, 2);
     }
     s_color_shader = make_module(spv_between_colors_frag, spv_between_colors_frag_size);
     if (!s_color_shader)
@@ -187,13 +187,11 @@ static int color_present(VkCommandBuffer cb, VkImage swap, uint32_t index, uint3
         int good;
         if (surface < 0) {
             vram_to(cb,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            good = pp_draw(cb,index,frame,s_vram_view,linear,dst,s_menu_x/(float)VRAM_W,top/(float)VRAM_H,
-                           (s_menu_x+s_menu_width)/(float)VRAM_W,(top+height)/(float)VRAM_H);
-            vram_to(cb,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            good = pp_draw(cb,index,frame,s_vram_view,linear,dst,s_menu_x,top,s_menu_width,height,VRAM_W,VRAM_H);
         } else {
             img_to(cb, s_wide_img[surface], &s_wide_layout[surface], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             good = ambient_present(cb,index,frame,surface,top,height,linear,dst) ||
-                   pp_draw(cb,index,frame,s_wide_view[surface],linear,dst,0,top/(float)VRAM_H,1,(top+height)/(float)VRAM_H);
+                   pp_draw(cb,index,frame,s_wide_view[surface],linear,dst,0,top,s_wide_w,height,s_wide_w,VRAM_H);
             img_to(cb, s_wide_img[surface], &s_wide_layout[surface], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         }
         s_pp_override = VK_NULL_HANDLE;

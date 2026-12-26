@@ -1,4 +1,4 @@
-"""Verify the synthetic host overlays on two images submitted to the swapchain."""
+"""Verify host overlays and the edges of a supersampled band on the swapchain."""
 
 import os
 import subprocess
@@ -14,7 +14,7 @@ def main() -> int:
             os.environ,
             PSX_GL_SHOWN_DUMP=directory,
             PSX_GL_SHOWN_DUMP_SKIP="0",
-            PSX_GL_SHOWN_DUMP_COUNT="2",
+            PSX_GL_SHOWN_DUMP_COUNT="3",
             PSX_GL_SHOWN_DUMP_WIDTH="320",
         )
         test = subprocess.run(
@@ -48,12 +48,21 @@ def main() -> int:
             (rewind_x + 4, menu_y + 11): rewind_color(menu_y + 11),
             (menu_x + 5, menu_y + 11): b"\xff\xff\x00",
         }
-        for index in range(2):
+        for index in range(3):
             file = folder / f"shown_{index:04d}.ppm"
             magic, dimensions, maximum, rgb = file.read_bytes().split(b"\n", 3)
             out_width, out_height = map(int, dimensions.split())
             if magic != b"P6" or maximum != b"255" or len(rgb) != out_width * out_height * 3:
                 raise ValueError(f"Invalid frame {index}")
+            if index == 2:
+                # Linear filtering at the two edges must not blend the neighbouring magenta rows.
+                rows = [1, *(out_height * step // 8 for step in (1, 3, 5, 7)), out_height - 2]
+                for row, color in zip(rows, (1, 1, 2, 4, 7, 7), strict=True):
+                    offset = 3 * (row * out_width + out_width // 2)
+                    pixel = rgb[offset : offset + 3]
+                    if any(abs(value - 255 * ((color >> channel) & 1)) > 12 for channel, value in enumerate(pixel)):
+                        raise ValueError(f"Band row {row}: expected RGB mask {color}, got {pixel.hex()}")
+                continue
             for (x, y), expected in samples.items():
                 dest_x = x * out_width // width
                 dest_y = y * out_height // height

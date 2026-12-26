@@ -110,10 +110,12 @@ static int vkb_wide_copy_frame(int src_base, int sy, int dst_base, int dy, int h
     const PsxCameraPresentBand *source_pose = psx_camera_present_find(s_present_bands[from],sy);
     if (source_pose && psx_camera_present_covers(*source_pose,sy,height)) {
         PsxCameraPresentBand pose = *source_pose;
+        s_band_views[to][dy >= PSX_CAMERA_FRAME_ROWS] = s_band_views[from][sy >= PSX_CAMERA_FRAME_ROWS];
         pose.top = dy;
         if (pose.projection_top >= 0) pose.projection_top += dy - sy;
         psx_camera_present_store(s_present_bands[to],pose);
     } else psx_camera_present_forget(s_present_bands[to],dy,height);
+    select_camera_view(s_wide_cur, s_da_y1);
     between_invalidate();
     return 1;
 }

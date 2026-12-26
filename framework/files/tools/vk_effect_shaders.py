@@ -66,12 +66,19 @@ def original_sources(root, compiler, temporary, sky):
             macros.append(line)
     names = {stage for pair in PROGRAMS.values() for stage in pair}
     declarations = shader_definitions(gl + "\n" + ddgi, names)
-    names.update(("camera", "atmosphere", "retail"))
+    names.update(("camera", "atmosphere", "retail", "ambient"))
     declarations["camera"] = "static const char *camera = PSX_CAMERA_RAY_GLSL;"
     declarations["atmosphere"] = "static const char *atmosphere = PSX_DYNAMIC_SKY_GLSL;"
+    declarations["ambient"] = shader_definitions(gl, {"SSAO_MIX_FS"})["SSAO_MIX_FS"].replace(
+        "SSAO_MIX_FS", "ambient", 1
+    )
     first = gl.index('    "int sky_texel(int u, int v, bool grown)')
-    last = gl.index('    "const vec2 kAround[8]', first)
-    declarations["retail"] = "#define PSX_HAS_GAME_HOST 1\nstatic const char *retail =\n" + gl[first:last] + ";"
+    begin_glyph = gl.index('    "const vec2 kAround[8]', first)
+    end_glyph = gl.index('    "void main(){', begin_glyph)
+    declarations["retail"] = "#define PSX_HAS_GAME_HOST 1\nstatic const char *retail =\n" + gl[first:begin_glyph] + ";"
+    # Repeating the generic material shader at every glyph tap makes cold pipeline compilation exceed 30 s.
+    glyph = gl[begin_glyph:end_glyph]
+    glyph = glyph[: glyph.index('    "bool sample_texture(')] + glyph[glyph.index('    "bool texel_in(') :]
 
     names.add("effects")
     begin_filter = gl.index('    "vec4 filter_tap(')
@@ -92,6 +99,7 @@ def original_sources(root, compiler, temporary, sky):
         + gl[begin_filter:end_filter]
         + f"FACTORY_WATER_FRAGMENT FACTORY_SIGN_FRAGMENT {materials}\n"
         + sample
+        + glyph.replace("sample_texture(", "nearest_texel(")
         + ";"
     )
     if declarations.keys() != names:
@@ -144,11 +152,16 @@ def uniforms(stages):
     return entries
 
 
+def core_texture_gather(source):
+    source = re.sub(r"#ifdef GL_ARB_texture_gather\n#extension[^#]+#endif", "", source)
+    return source.replace("#ifdef GL_ARB_texture_gather", "#if 1")
+
+
 def vulkan_stage(source, entries, stage, sunmap):
     source = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", " ", source)
     source = re.sub(r"^#version[^\n]*\n", "", source)
     source = re.sub(r"\bhalf\b", "probe_half", source)
-    source = re.sub(r"#ifdef GL_ARB_texture_gather\n#extension[^#]+#endif", "", source)
+    source = core_texture_gather(source)
     source = UNIFORM.sub("", source)
     block, textures = [], []
     offset, binding = 0, 1
@@ -206,6 +219,11 @@ def generate(args):
                 body = body.replace("uniform float u_factory_water_tick;", "")
                 body = body.replace("uniform usampler2D u_fortress_water_patch;", "")
                 body = body.replace("uniform bool u_fortress_water_patch_ready;", "")
+                ambient = core_texture_gather(originals["ambient"])
+                ambient = UNIFORM.sub("", ambient).replace("#version 330\n", "")
+                ambient = ambient.replace("in vec2 v_uv; out vec4 frag;", "")
+                ambient = ambient.replace("texture(u_depth, uv).r", "AO_DEPTH(uv)")
+                body = f"#ifdef VK_AMBIENT_MIX\n{ambient}\n#else\n{body}\n#endif\n"
             if key == "atmosphere" and not args.sky:
                 body = "#define PSX_NO_DYNAMIC_SKY\n#undef DYNAMIC_FIELD\n"
             if key == "atmosphere":
@@ -237,8 +255,16 @@ def generate(args):
             for ext, raw in zip(("vert", "frag"), stages, strict=True):
                 source, table, size, samplers = vulkan_stage(raw, entries, ext, program == "sunmap")
                 if program in {"mix", "mix_single"} and ext == "frag":
+                    source = source.replace("in vec2 v_uv;", "in vec2 screen_uv; vec2 v_uv;")
                     source = source.replace("void main()", "void shade_present()")
-                    source += "\nvoid main(){shade_present();frag.a=1.0;}\n"
+                    source += """
+void main() {
+    vec2 half_texel = 0.5 / vec2(textureSize(u_tex, 0));
+    v_uv = clamp(screen_uv, u_uv_rect.xy + half_texel, u_uv_rect.zw - half_texel);
+    shade_present();
+    frag.a = 1.0;
+}
+"""
                 path = temporary / f"{program}.{ext}"
                 path.write_text(source, encoding="utf-8")
                 spv = path.with_suffix("." + ext + ".spv")

@@ -3,7 +3,7 @@ layout(location = 1) noperspective in vec4  v_col;
 layout(location = 2) flat in ivec2 v_tpage;   /* texture page base, VRAM px */
 layout(location = 3) flat in ivec2 v_clut;    /* CLUT base, VRAM px */
 layout(location=4, component=0) flat in int   v_depth;   /* 0=4bit 1=8bit 2=15bit */
-layout(location=4, component=1) flat in int   v_raw;     /* 1 = no colour modulation */
+layout(location=4, component=1) flat in int   v_raw;     /* Bit 0 skips modulation, bits 2+ describe HUD strokes. */
 layout(location = 6) flat in ivec4 v_limits;  /* prim uv bounds (inclusive) */
 layout(location = 7) smooth in vec2 v_uv_p;   /* perspective-correct UV */
 layout(location=4, component=2) flat   in int  v_persp;  /* 1 = use v_uv_p, else affine */
@@ -61,6 +61,12 @@ int neighbour_texel(ivec2 base, ivec2 p) {
 vec3 col5(int raw) {
     return vec3(float(raw & 31), float((raw >> 5) & 31), float((raw >> 10) & 31)) / 31.0;
 }
+bool nearest_texel(vec2 uv, out vec3 rgb, out int stp) {
+    int value = fetch_texel(int(floor(uv.x)), int(floor(uv.y)));
+    rgb = col5(value);
+    stp = (value >> 15) & 1;
+    return value != 0;
+}
 vec2 g_dx,g_dy;
 ivec2 g_uv_page;
 int clamped_texel(ivec2 p) { return neighbour_texel(g_uv_page,p); }
@@ -69,7 +75,8 @@ layout(location=8) in vec2 g_lava_point;
 #define u_filter pc.u_filter
 #define u_twin pc.u_twin
 #define u_semimode pc.semi
-#define u_semipass pc.u_semipass
+// The sprite depth pass reads base texel coverage, including through animated effects.
+#define u_semipass (pc.grown.w == -5 ? 3 + pc.u_semipass : pc.u_semipass)
 #define u_blast_before v_material_animation.w
 #define u_factory_water_tick 0.
 layout(set=0,binding=1,std430) readonly buffer SurfaceData {
@@ -83,7 +90,9 @@ layout(set=0,binding=1,std430) readonly buffer SurfaceData {
 #define v_sampled v_limits
 int g_filter, g_water_family;
 float g_lava_footprint;
+#define u_visual float(pc.visual)
 #include "effects_shared.glsl"
+#undef u_visual
 #undef u_filter
 #undef u_twin
 #undef u_semipass
@@ -96,10 +105,7 @@ layout(location=12) flat in vec3 ground;
 #endif
 layout(constant_id=0) const bool nearest_only = false;
 bool material_sample(vec2 uv,out vec3 rgb,out int stp){
-    if(pc.visual==0 || nearest_only){
-        int value=fetch_texel(int(floor(uv.x)),int(floor(uv.y)));
-        rgb=col5(value);stp=(value>>15)&1;return value!=0;
-    }
+    if (pc.visual == 0 || nearest_only) return nearest_texel(uv,rgb,stp);
     float opacity;
     return sample_texture(uv,rgb,stp,opacity);
 }
@@ -110,7 +116,8 @@ void main() {
     if(any(lessThan(column_distances,vec2(0))))discard;
     vec2 uv=v_persp!=0?v_uv_p:v_uv;int stp;vec3 rgb;
     g_dx=dFdx(uv); g_dy=dFdy(uv); g_uv_page=ivec2(floor(uv));
-    g_filter=pc.u_filter;
+    int glyph = pc.visual != 0 && (pc.u_twin.x | pc.u_twin.y) == 0 ? v_raw >> 2 : 0;
+    g_filter=glyph != 0 ? 0 : pc.u_filter;
     g_lava_footprint=max(length(dFdx(g_lava_point)),length(dFdy(g_lava_point)));
     int tag=max(int(v_material_animation.x),0);
     g_factory_sign=(tag&3)==3 ? tag>>2 : -1;
@@ -125,14 +132,14 @@ void main() {
         palette_row=int(ground.z)+int(level);fraction=fract(level);
     }
 #endif
-    if(!material_sample(uv,rgb,stp))discard;
+    if (!material_sample(uv,rgb,stp) && (glyph == 0 || !glyph_edge(uv,glyph,rgb,stp))) discard;
     if(fraction>0. && pc.grown.w!=-2){
         ++palette_row;vec3 next;int next_stp;
         if(material_sample(uv,next,next_stp))rgb=mix(rgb,next,fraction);
     }
     if (pc.u_semipass == 1 && stp == 1) discard;
     if (pc.u_semipass == 2 && stp == 0) discard;
-    if (v_raw == 0) rgb = clamp(rgb * v_col.rgb * 2.0, 0.0, 1.0);
+    if ((v_raw & 1) == 0) rgb = clamp(rgb * v_col.rgb * 2.0, 0.0, 1.0);
     frag = vec4(rgb, (stp == 1 || pc.u_maskset == 1) ? 1.0 : 0.0);
     if (pc.visual != 0) {
         bool mask = frag.a > 0.5;

@@ -8,6 +8,7 @@ typedef struct {
 static VkViewFacePage s_view_pages[2], *s_view_writer;
 int vk_renderer_pending_view_links;
 void vk_renderer_begin_view_faces(int top, int game) {
+    vkrt_barrier();
     s_view_writer = NULL;
     if (top < 0 || top > VRAM_H - 240) {
         for (int i = 0; i < 2; ++i)
@@ -29,6 +30,7 @@ int vk_renderer_collecting_view_faces(void) {
     return s_view_writer != NULL;
 }
 int vk_renderer_view_bounds_intersect(const uint32_t screen[4]) {
+    vkrt_barrier();
     if (!s_view_writer)
         return 0;
     const PsxViewBounds b = s_view_writer->bounds;
@@ -42,6 +44,7 @@ int vk_renderer_view_bounds_intersect(const uint32_t screen[4]) {
     return common == 0;
 }
 void vk_renderer_stage_view_quad(const PsxViewQuad *face) {
+    vkrt_barrier();
     if (!s_view_writer || !face || !psx_view_opaque_quad(face->command))
         return;
     const float left = -(float)s_wide_offset - 1, right = (float)(s_wide_w - s_wide_offset) + 1;
@@ -192,6 +195,7 @@ static size_t first_link(const PsxViewQuad *items, size_t first, size_t end, uin
 }
 /* An OT insertion points at the previous head. Consecutive inserts sharing a head execute last-in first. */
 void vk_renderer_visit_view_link(uint32_t address) {
+    vkrt_barrier();
     address &= 0xffffffu;
     for (int i = 0; i < 2; ++i) {
         VkViewFacePage *p = &s_view_pages[i];

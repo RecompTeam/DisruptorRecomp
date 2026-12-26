@@ -32,6 +32,7 @@ static int scale_device_limit(void) {
     return SDL_clamp(limit, 1, 32);
 }
 int vk_renderer_internal_scale_live_capable(void) {
+    vkrt_barrier();
     return s_ready && s_ctx_ok && s_sample_depth;
 }
 static void scale_drop(VkScaleMove *move) {
@@ -270,6 +271,7 @@ static void scale_publish(VkScalePair *p) {
     ms_drop(&p->before);
 }
 int vk_renderer_set_internal_scale_live(int asked) {
+    vkrt_barrier();
     if (!vk_renderer_internal_scale_live_capable() || asked < 1)
         return 0;
     const int factor = SDL_min(asked, scale_device_limit());

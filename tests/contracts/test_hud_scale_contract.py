@@ -176,4 +176,18 @@ require(
     " only",
 )
 
+vk_renderer = read("psxrecomp/runtime/src/gpu_vk_renderer.c")
+vk_texture = read("psxrecomp/runtime/shaders/texture_body.glsl")
+vk_generator = read("psxrecomp/tools/vk_effect_shaders.py")
+require(
+    "raw_flags |= gpu_current_hud_glyph() << 2;" in vk_renderer
+    and "vp[13] = (float)raw_flags;" in vk_renderer
+    and "gl[begin_glyph:end_glyph]" in vk_generator
+    and 'glyph.replace("sample_texture(", "nearest_texel(")' in vk_generator
+    and "pc.visual != 0 && (pc.u_twin.x | pc.u_twin.y) == 0 ? v_raw >> 2 : 0" in vk_texture
+    and "!material_sample(uv,rgb,stp) && (glyph == 0 || !glyph_edge(uv,glyph,rgb,stp))" in vk_texture
+    and "if ((v_raw & 1) == 0)" in vk_texture,
+    "Vulkan must preserve HUD edges on the display without changing modulation, texture windows or emulated VRAM",
+)
+
 print("Disruptor HUD size source contract: PASS")

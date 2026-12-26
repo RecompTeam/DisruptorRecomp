@@ -487,12 +487,18 @@ if(BUILD_TESTING)
     disruptor_contract(far_rendering)
     if(PSX_ENABLE_VULKAN)
         disruptor_unit_test(disruptor_vulkan_renderer tests/unit/vulkan_renderer_test.c
-            SOURCES "${PSXRECOMP_ROOT}/runtime/src/gpu_vk_renderer.c" "${PSXRECOMP_ROOT}/runtime/src/gpu_sw_renderer.c"
+            SOURCES tests/unit/vulkan_test_backend.c "${PSXRECOMP_ROOT}/runtime/src/gpu_sw_renderer.c"
+                    "${PSXRECOMP_ROOT}/runtime/src/render_thread.c"
             INCLUDES "$<TARGET_PROPERTY:psx-runtime,INCLUDE_DIRECTORIES>" "${PSXRECOMP_ROOT}/runtime/src"
-            DEFINITIONS PSX_HAVE_VULKAN=1 PSX_VK_SHOWN_CAPTURE=1 "$<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>")
+            DEFINITIONS PSX_HAVE_VULKAN=1 PSX_VK_SHOWN_CAPTURE=1 PSX_VK_RENDERER_TEST=1
+                        "$<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>")
         target_link_libraries(disruptor-vulkan-renderer-test PRIVATE ${PSX_SDL_LIBRARIES})
         add_dependencies(disruptor-vulkan-renderer-test psx-runtime_vk_shaders)
         add_test(NAME disruptor_vulkan_renderer_4x COMMAND disruptor-vulkan-renderer-test 4)
+        add_test(NAME disruptor_vulkan_recorder_off COMMAND disruptor-vulkan-renderer-test recorder-off)
+        add_test(NAME disruptor_vulkan_recorder_on COMMAND disruptor-vulkan-renderer-test recorder-on)
+        set_tests_properties(disruptor_vulkan_recorder_off disruptor_vulkan_recorder_on
+                             PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
         set(DISRUPTOR_RENDER_PARITY_RUNNER "" CACHE FILEPATH "Optional local Python runner for paired GPU replays")
         if(DISRUPTOR_RENDER_PARITY_RUNNER)
             add_test(NAME disruptor_renderer_parity

@@ -43,14 +43,11 @@ void gl_renderer_set_archive_terminal(int frame, int32_t eye_x, int32_t eye_y, i
 
 static int archive_terminal_frame(uint16_t page, uint16_t clut_x, uint16_t clut_y,
                                   const int us[3], const int vs[3], const uint64_t identity[3]) {
-    if (!s_archive_frame || clut_x != 320u || clut_y != 336u) return 0;
-    if ((page & ~0x10u) != 0x008bu && page != 0x009au) return 0;
-    const int tile_left = us[0] & ~31, tile_top = vs[0] & ~31;
+    if (!s_archive_frame || !psx_game_archive_tile(page, clut_x, clut_y, us, vs)) return 0;
     int left = 0, right = 0;
     for (int i = 0; i < 3; ++i) {
         const uint64_t corner = identity[i];
-        if (corner >> 48 != 0x8000u || (us[i] != tile_left && us[i] != tile_left + 31) ||
-            (vs[i] != tile_top && vs[i] != tile_top + 31)) return 0;
+        if (corner >> 48 != 0x8000u) return 0;
         const int64_t x = (int16_t)corner + (int64_t)s_archive_eye[0];
         const int64_t y = (int16_t)(corner >> 16) + (int64_t)s_archive_eye[1];
         const int64_t z = (int16_t)(corner >> 32) + (int64_t)s_archive_eye[2];

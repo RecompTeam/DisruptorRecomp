@@ -1,8 +1,8 @@
-diff --git a/runtime\shaders\geo.vert b/runtime\shaders\geo.vert
-index f585932581ec0b0176b13f257045f5b4be055e25..9c7116868408dddf6a7315381c3574ff15a6091b 100644
---- a/runtime\shaders\geo.vert
-+++ b/runtime\shaders\geo.vert
-@@ -11,14 +11,21 @@
+diff --git a/runtime/shaders/geo.vert b/runtime/shaders/geo.vert
+index f585932581ec0b0176b13f257045f5b4be055e25..3760d36f0ef205ba6e95cd3412823a8f29c92aa2 100644
+--- a/runtime/shaders/geo.vert
++++ b/runtime/shaders/geo.vert
+@@ -11,14 +11,23 @@
   * native-wide x translation / clip half-extent (0 / 512 canonical; Phase 4). */
  layout(location = 0) in vec2 in_pos;
  layout(location = 1) in vec4 in_col;
@@ -21,6 +21,8 @@ index f585932581ec0b0176b13f257045f5b4be055e25..9c7116868408dddf6a7315381c3574ff
 +    gl_Position = vec4((pos.x + (pc.u_shift + pc.u_xoff) * pos.z) / pc.u_xhalf - pos.z,
 +                       (pos.y + pc.u_shift * pos.z) / 256.0 - pos.z, pc.visual != 0 ? visual_pos.w : 0.0, pos.z);
      v_col = in_col;
++    /* Display expands 5-bit channels by a left shift. Guest VRAM keeps the normalized /31 levels. */
++    if (pc.visual != 0 && in_col.a < 2.) v_col.rgb *= 248. / 255.;
 +    if (in_col.a >= 2.) {
 +        v_col.a = floor(in_col.a) - 2.;
 +        if (pc.visual != 0) v_col.rgb = step(vec3(.001),in_col.rgb) * fract(in_col.a);

@@ -247,26 +247,32 @@ static int ms_resources(VkSampleCountFlagBits samples) {
     return ok;
 }
 
+static VkResult ms_supported_counts(VkSampleCountFlags *supported) {
+    if (!s_sample_depth) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    VkImageFormatProperties color, ds;
+    const VkImageUsageFlags usage =
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    VkResult result = p_vkGetPhysicalDeviceImageFormatProperties(
+        s_phys, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+        usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, &color);
+    if (result != VK_SUCCESS) return result;
+    result = p_vkGetPhysicalDeviceImageFormatProperties(
+        s_phys, s_ds_format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+        usage | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &ds);
+    if (result == VK_SUCCESS) *supported = color.sampleCounts & ds.sampleCounts;
+    return result;
+}
+
 static void ms_apply(void) {
     const int asked = s_geometry_corrected ? s_ms_asked : 1;
     if (asked == s_ms_checked_count && s_ms_shading_asked == s_ms_checked_shading)
         return;
     s_ms_checked_count = asked;
     s_ms_checked_shading = s_ms_shading_asked;
-    VkImageFormatProperties color, ds;
     int wanted = 1;
-    if (asked > 1 && s_sample_depth &&
-        p_vkGetPhysicalDeviceImageFormatProperties(
-            s_phys, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                VK_IMAGE_USAGE_SAMPLED_BIT,
-            0, &color) == VK_SUCCESS &&
-        p_vkGetPhysicalDeviceImageFormatProperties(
-            s_phys, s_ds_format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT | (s_sample_depth ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
-            0, &ds) == VK_SUCCESS) {
-        for (wanted = asked; wanted > 1 && !(color.sampleCounts & ds.sampleCounts & wanted); wanted /= 2) {
+    VkSampleCountFlags supported;
+    if (asked > 1 && ms_supported_counts(&supported) == VK_SUCCESS) {
+        for (wanted = asked; wanted > 1 && !(supported & wanted); wanted /= 2) {
         }
     }
     const int shading = wanted > 1 && s_ms_shading_supported && s_ms_shading_asked;

@@ -24,6 +24,17 @@ enum {
 extern "C" {
 #endif
 
+/* The GL material resolver and Vulkan recorder must agree on potentially animated panels. */
+static inline int psx_game_archive_tile(uint16_t page, uint16_t clut_x, uint16_t clut_y,
+                                         const int us[3], const int vs[3]) {
+    if (clut_x != 320u || clut_y != 336u || ((page & ~0x10u) != 0x008bu && page != 0x009au)) return 0;
+    const int tile_left = us[0] & ~31, tile_top = vs[0] & ~31;
+    for (int i = 0; i < 3; ++i)
+        if ((us[i] != tile_left && us[i] != tile_left + 31) ||
+            (vs[i] != tile_top && vs[i] != tile_top + 31)) return 0;
+    return 1;
+}
+
 void gl_renderer_set_archive_terminal(int frame, int32_t eye_x, int32_t eye_y, int32_t eye_z);
 
 #ifdef __cplusplus

@@ -150,11 +150,13 @@ runtime/tests/test_ws_aspect_cone_math.c
 runtime/shaders/geo.vert
 runtime/shaders/geo_tex.frag
 runtime/shaders/geo_tex.vert
+runtime/shaders/present.frag
 +runtime/shaders/ambient.frag
 +runtime/shaders/ambient_ms.frag
 +runtime/shaders/between_colors.frag
 +runtime/shaders/lighting_depth.frag
 +runtime/shaders/ambient_compose.frag
++runtime/shaders/ambient_compose_ms.frag
 +runtime/shaders/ambient_core.glsl
 +runtime/shaders/ambient_mix.glsl
 +runtime/shaders/ms_seed.frag
@@ -206,6 +208,9 @@ runtime/tests/gpu_exec_stubs.inc
 +runtime/include/gpu_view_pitch.h
 +runtime/src/gpu_vk_capture.c.inc
 +runtime/src/gpu_vk_surface.h
++runtime/src/gpu_vk_batch.h
++runtime/src/gpu_vk_pipeline_cache.c.inc
++runtime/src/gpu_vk_recorder.c.inc
 tools/embed_spirv.py
 +runtime/shaders/sky_body.glsl
 +runtime/shaders/sky_plain.frag

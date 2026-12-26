@@ -1,20 +1,33 @@
-diff --git a/runtime\include\gpu_vk_renderer.h b/runtime\include\gpu_vk_renderer.h
-index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..0e658c1aae2a9474e1708f935440bf7ba0fe2282 100644
---- a/runtime\include\gpu_vk_renderer.h
-+++ b/runtime\include\gpu_vk_renderer.h
-@@ -12,6 +12,11 @@
-  *
+diff --git a/runtime/include/gpu_vk_renderer.h b/runtime/include/gpu_vk_renderer.h
+index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..fd238bd193178e2cc7d1ddfb197bfd0cb7697926 100644
+--- a/runtime/include/gpu_vk_renderer.h
++++ b/runtime/include/gpu_vk_renderer.h
+@@ -13,11 +13,24 @@
   * The backend supplies its vtable through vk_backend_get() (NULL until a context
   * is created and the pipeline is ready). */
-+
+ 
 +#include <stdint.h>
 +#include <stddef.h>
 +#include "display_scanout.h"
 +#include "gpu_presentation.h"
- 
++
  struct SDL_Window;
  
-@@ -38,7 +43,7 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
++
++/* The emulation thread brackets presentation and UI calls with enter/leave.
++ * Queued draws own their inputs and finish before a synchronous backend operation. */
++int vk_renderer_recorder_start(void);
++void vk_renderer_recorder_stop(void);
++int vk_renderer_recorder_enter(void);
++void vk_renderer_recorder_leave(int entered);
++void vk_renderer_recorder_frame_end(void);
+ 
+ /* Create the Vulkan instance/device/swapchain on a window made with
+  * SDL_WINDOW_VULKAN.  Returns 1 on success, 0 to fall back to software. */
+@@ -38,7 +51,7 @@
  /* Present an ARGB8888 image as a letterboxed quad (24-bit FMV frames and the
   * display-disabled clear). force_4_3 pillarboxes at native 4:3. */
  void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
@@ -23,7 +36,7 @@ index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..0e658c1aae2a9474e1708f935440bf7b
  void vk_renderer_present_blank(void);
  
  /* Sync the GPU VRAM image down into the CPU VRAM mirror (screenshots, debug
-@@ -51,7 +56,63 @@
+@@ -51,7 +64,65 @@
  /* Set the present policy: 1=tear-free, 0=IMMEDIATE (lowest latency, may tear),
   * -1=MAILBOX. Tear-free prefers MAILBOX because the frontend already paces
   * frames; unsupported modes fall back to FIFO (always available). */
@@ -82,6 +95,8 @@ index 7b09ea660725c0d668632bead9b99aa8b71b3e8a..0e658c1aae2a9474e1708f935440bf7b
 +void vk_renderer_snapshot_poll(void);
 +int vk_renderer_shown_script(const PsxShownPicture *pictures, int count, uint64_t first, uint64_t period);
 +void vk_renderer_shown_counts(unsigned *shown,unsigned *missed,unsigned *late,unsigned *timeouts,unsigned *left);
++/* Optional UTF-8 cache directory, set before device creation. */
++void vk_renderer_set_pipeline_cache_directory(const char *directory);
  void vk_renderer_set_present_mode(int mode);
 +void vk_renderer_set_hidden_rows(int rows, int drawable_height);
  void vk_renderer_set_display_aspect(int num, int den);

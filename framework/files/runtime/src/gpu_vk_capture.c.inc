@@ -6,7 +6,9 @@ typedef struct {
 } VkCaptureReadback;
 
 static int s_snapshot_capable;
-int vk_renderer_snapshot_supported(void) { return s_ctx_ok && s_swapchain && s_snapshot_capable; }
+int vk_renderer_snapshot_supported(void) {
+    vkrt_barrier();
+    return s_ctx_ok && s_swapchain && s_snapshot_capable; }
 #ifdef PSX_VK_SHOWN_CAPTURE
 static char s_capture_folder[512];
 static int s_capture_width, s_capture_index;
@@ -111,6 +113,7 @@ static struct {
     VkFormat format;
 } s_snapshot;
 void vk_renderer_snapshot_poll(void) {
+    vkrt_barrier();
     if(!s_snapshot.read.buffer || p_vkGetFenceStatus(s_dev,s_snapshot.fence)!=VK_SUCCESS)return;
     int w=0,h=0;
     uint8_t *rgb=vk_capture_rgb(s_snapshot.read.pixels,s_snapshot.w,s_snapshot.h,s_snapshot.format,s_snapshot.width,&w,&h);

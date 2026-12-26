@@ -1,3 +1,18 @@
+bool ao_reject_tap(float mark){
+  return (mark > 0.2 && mark < 0.3) || (mark > 0.7 && mark < 0.8); }
+
+#ifdef AO_WRITE_TAP_MASK
+uniform sampler2D u_tex;
+layout(location = 0) out uint mask;
+void main(){
+  ivec2 first = ivec2(gl_FragCoord.xy)*4, last = textureSize(u_tex, 0)-1;
+  uint bits = 0u;
+  for (int i = 0; i < 16; ++i) {
+    ivec2 pixel = min(first + ivec2(i & 3, i >> 2), last);
+    if (ao_reject_tap(texelFetch(u_tex, pixel, 0).a)) bits |= 1u << uint(i);
+  }
+  mask = bits; }
+#else
 #ifndef AO_DEPTH
 #define AO_DEPTH(uv) texture(u_depth,uv).r
 #endif
@@ -36,14 +51,24 @@ const vec2 kAoSpiral[16] = vec2[16](
   vec2(-0.673566585, -0.450064501), vec2(0.831501177, 0.165395868),
   vec2(-0.866900261, 0.172435314), vec2(0.763754750, -0.510322135),
   vec2(-0.528885990, 0.791536234), vec2(0.192016641, -0.965339116));
+#ifdef AO_READ_TAP_MASK
+uniform usampler2D u_tap_mask;
+#endif
+bool ao_excluded(vec2 uv){
+#ifdef AO_READ_TAP_MASK
+  if (u_span.w > 0.5 && all(equal(textureSize(u_tex, 0), ivec2(round(1.0/u_texel))))) {
+    // Match ao_mark's integer address. Sampling depth with these coordinates changes boundary pixels.
+    ivec2 size = textureSize(u_tex, 0);
+    ivec2 pixel = clamp(ivec2(uv*vec2(size)), ivec2(0), size-1);
+    uint bits = texelFetch(u_tap_mask, pixel >> 2, 0).r;
+    return (bits & (1u << uint((pixel.x & 3) + 4*(pixel.y & 3)))) != 0u;
+  }
+#endif
+  return ao_reject_tap(ao_mark(uv)); }
 float cam(vec2 uv){
   float half_pixel = 0.5*u_ao.w*u_texel.y;
   return ao_cam(uv, u_uv_rect, half_pixel); }
-/* The depth of a surface to shade by: none where a blended fragment or one without a whole depth is marked. */
-float surf(vec2 uv){
-  float mark = ao_mark(uv);
-  return ((mark > 0.2 && mark < 0.3) || (mark > 0.7 && mark < 0.8)) ? 0.0 : cam(uv); }
-/* The same for a pixel's normal: a sprite beside it, or a sliver of a polygon drawn on the game's own pixels, is not its surface. */
+/* For a pixel's normal, a sprite beside it, or a sliver of a polygon drawn on the game's own pixels, is not its surface. */
 float flat_surf(vec2 uv){
   return ao_flat_surf(uv, u_uv_rect, 0.5*u_ao.w*u_texel.y); }
 vec3 at(vec2 uv, float d){ vec2 p=uv/u_texel-u_proj.zw; return lens.w>0.5 ? camera_ray(p,u_proj.xy,lens.xyz)*d : vec3(p/u_proj.xy*d,d); }
@@ -91,12 +116,35 @@ void main(){
   // A single hit on a thin riser must not saturate the whole 16-sample estimate.
   float r2 = u_ao.x*u_ao.x, sum = 0.0;
   float limit = 0.82*r2*r2*r2/u_ao.x;
-  for (int i = 0; i < 16; ++i) {
-    vec2 uv = v_uv + (rotation*kAoSpiral[i])*reach*u_texel;
-    float ds = surf(uv);
-    if (ds == 0.0) continue;
-    vec3 v = at(uv, ds) - p;
-    float vv = dot(v, v), fall = max(r2 - vv, 0.0);
-    sum += min(limit,fall*fall*fall*max(((dot(v, n) - u_fade.z*sqrt(vv))/(1.0 - u_fade.z) - 0.012*u_ao.x - 0.0015*d)/(vv + 0.0001*r2), 0.0));
+  // Fetch independent depths and marks together, keeping the original order of the 16 contributions.
+#ifdef PSX_GL_AO_SKIP_OUTSIDE_RADIUS
+  bool radial_cutoff = u_span.z == 1.0 && u_fade.z >= 0.0 && u_fade.z < 1.0 &&
+                       u_ao.x > 0.0 && u_ao.x <= 1024.0 && d > 0.0 && d <= 1048576.0 &&
+                       all(lessThanEqual(abs(n), vec3(1.001)));
+#endif
+  const int batch = 8;
+  for (int first = 0; first < 16; first += batch) {
+    vec2 coords[batch];
+    float depths[batch];
+    for (int j = 0; j < batch; ++j) {
+      vec2 uv = v_uv + (rotation*kAoSpiral[first+j])*reach*u_texel;
+      coords[j] = uv;
+      float depth = cam(uv);
+      depths[j] = ao_excluded(uv) ? 0.0 : depth;
+    }
+    for (int j = 0; j < batch; ++j) {
+      vec2 uv = coords[j];
+      float ds = depths[j];
+      if (ds == 0.0) continue;
+      vec3 v = at(uv, ds) - p;
+      float vv = dot(v, v);
+#ifdef PSX_GL_AO_SKIP_OUTSIDE_RADIUS
+      // Outside the radius the finite contribution is multiplied by zero.
+      if (radial_cutoff && vv >= r2 && !isinf(vv)) continue;
+#endif
+      float fall = max(r2 - vv, 0.0);
+      sum += min(limit,fall*fall*fall*max(((dot(v, n) - u_fade.z*sqrt(vv))/(1.0 - u_fade.z) - 0.012*u_ao.x - 0.0015*d)/(vv + 0.0001*r2), 0.0));
+    }
   }
   frag.r = mix(1.0, max(0.4, 1.0 - u_ao.y*5.0*u_ao.x*sum/(r2*r2*r2*16.0)), clear*support); }
+#endif

@@ -126,6 +126,7 @@ static void timing_submit(uint32_t slot) {
     f->native = !s_timing.extra;
 }
 void vk_renderer_gpu_busy_enable(int enabled) {
+    vkrt_barrier();
     if (s_timing.enabled == (enabled != 0))
         return;
     if (s_timing.pool)
@@ -141,6 +142,7 @@ void vk_renderer_gpu_busy_enable(int enabled) {
             s_timing.frames[i].incomplete = 1;
 }
 double vk_renderer_gpu_busy_ms(int *count) {
+    vkrt_barrier();
     if (s_dev && s_timing.pool)
         timing_collect();
     uint64_t n = s_timing.complete - s_timing.seen;

@@ -7,29 +7,54 @@ static PsxVkUiDraw s_ui_draw;
 static PsxVkUiPrepare s_ui_prepare;
 static uint64_t s_ui_prepared_frame, s_ui_prepared_cycle;
 static int s_ui_prepared_ok, s_ui_width, s_ui_height;
-static void ui_prepare_native(void) {
+static int s_ui_display_y, s_ui_aspect_num, s_ui_aspect_den;
+
+static void ui_prepare_frame(int display_y, int force_4_3, int extra) {
     if (!s_ctx_ok || !s_ui_prepare)
         return;
     const uint64_t frame = (uint64_t)s_frame_idx + 1;
-    if (s_ui_prepared_frame == frame && s_ui_prepared_cycle == s_vk_cycle)
+    const int aspect_num = force_4_3 ? 4 : s_aspect_num;
+    const int aspect_den = force_4_3 ? 3 : s_aspect_den;
+    int width = (int)s_sc_extent.width, height = (int)s_sc_extent.height;
+    if (s_swapchain_stale || !width || !height) {
+#ifdef PSX_SDL3
+        SDL_GetWindowSizeInPixels(s_win, &width, &height);
+#else
+        SDL_Vulkan_GetDrawableSize(s_win, &width, &height);
+#endif
+    }
+    const int visible = s_ui_visible && s_ui_visible();
+    if (visible && s_ui_prepared_ok && s_ui_prepared_cycle == s_vk_cycle &&
+        s_ui_display_y == display_y && s_ui_aspect_num == aspect_num && s_ui_aspect_den == aspect_den &&
+        s_ui_width == width && s_ui_height == height && (extra || s_ui_prepared_frame == frame))
+        return;
+    s_ui_prepared_ok = 0;
+    if (!visible || width <= 0 || height <= 0 || !present_retire(!extra))
         return;
     s_ui_prepared_frame = frame;
     s_ui_prepared_cycle = s_vk_cycle;
-    s_ui_prepared_ok = 0;
-    if (!s_ui_visible || !s_ui_visible())
-        return;
-    present_retire(1);
-    s_ui_width = (int)s_sc_extent.width;
-    s_ui_height = (int)s_sc_extent.height;
-    if (s_swapchain_stale || !s_ui_width || !s_ui_height) {
-#ifdef PSX_SDL3
-        SDL_GetWindowSizeInPixels(s_win, &s_ui_width, &s_ui_height);
-#else
-        SDL_Vulkan_GetDrawableSize(s_win, &s_ui_width, &s_ui_height);
-#endif
+    s_ui_display_y = display_y;
+    s_ui_aspect_num = aspect_num;
+    s_ui_aspect_den = aspect_den;
+    s_ui_width = width;
+    s_ui_height = height;
+#ifdef PSX_HAS_GAME_HOST
+    if (display_y >= 0) {
+        uint64_t sight = psx_game_crosshair_present_snapshot(display_y);
+        if (sight) {
+            VkOffset3D picture[2];
+            letterbox(width, height, aspect_num, aspect_den, picture);
+            sight = psx_game_crosshair_scale_snapshot(sight, picture[1].x - picture[0].x,
+                                                      picture[1].y - picture[0].y, height);
+        }
+        psx_game_crosshair_use_snapshot(sight, 1);
     }
-    if (s_ui_width > 0 && s_ui_height > 0)
-        s_ui_prepared_ok = s_ui_prepare(s_ui_width, s_ui_height);
+#endif
+    s_ui_prepared_ok = s_ui_prepare(width, height);
+#ifdef PSX_HAS_GAME_HOST
+    if (display_y >= 0)
+        psx_game_crosshair_use_snapshot(0, 0);
+#endif
 }
 
 static void ui_release_framebuffers(void) {
@@ -72,6 +97,7 @@ static int ui_prepare_pass(void) {
 }
 
 int vk_renderer_ui_info(PsxVkUiInfo *out) {
+    vkrt_barrier();
     present_retire(1);
     if (!out || !s_ctx_ok || !s_swapchain || !ui_prepare_pass())
         return 0;
@@ -80,6 +106,7 @@ int vk_renderer_ui_info(PsxVkUiInfo *out) {
     return 1;
 }
 void vk_renderer_ui_bind(int (*visible)(void), PsxVkUiPrepare prepare, PsxVkUiDraw draw) {
+    vkrt_barrier();
     s_ui_prepare = prepare;
     s_ui_prepared_frame = 0;
     s_ui_prepared_ok = 0;
@@ -87,6 +114,7 @@ void vk_renderer_ui_bind(int (*visible)(void), PsxVkUiPrepare prepare, PsxVkUiDr
     s_ui_draw = draw;
 }
 void vk_renderer_ui_wait(void) {
+    vkrt_barrier();
     present_retire(1);
     if (s_dev)
         vk_require(p_vkDeviceWaitIdle(s_dev), "host UI shutdown");
